@@ -1,4 +1,9 @@
-# Capture button: design notes
+# Capture button: design notes (legacy)
+
+> **Historical, kept as written.** These are the original concept notes from when the board and case were
+> designed (November 2026, before any firmware). They aren't updated, so the status, the plans and some details
+> below are out of date. What the button does now is in the [user guide](guide.md); what's planned is in
+> [plans.md](plans.md); the board as built is in [hardware.md](hardware.md).
 
 A capture button for LARP objective points. It's an ESP32-C6 device that sits on top of a pole and works like a chess clock: hold the face to capture the point for your team, and the owning team's clock runs on its own 4-digit display.
 

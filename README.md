@@ -173,7 +173,8 @@ The format is raw 16-bit mono PCM at 48 kHz with a 16-byte header.
 | [`docs/ble-protocol.md`](docs/ble-protocol.md) | The Bluetooth protocol, if you want to write your own controller |
 | [`docs/hardware.md`](docs/hardware.md) | Pin map, power, displays, LEDs and audio, as built on board b43 |
 | [`docs/plans.md`](docs/plans.md) | What's planned, and what's been decided |
-| [`docs/design-notes.md`](docs/design-notes.md), [`design/`](design) | Design notes: early concepts and game ideas, and the detailed designs (network, lines, power, audio) |
+| [`design/`](design) | The detailed designs: network, lines and timeline, power, audio, Wi-Fi (parked) |
+| [`docs/design-notes.md`](docs/design-notes.md) | The original concept notes from the board design (legacy, not updated) |
 | [`pcb/`](pcb) | KiCad 10 project for board b43, and the JLC production files |
 | [`case/`](case) | Case STEP (lid, shell and sleeve, v43) as sent to JLC3DP |
 | [`docs/next-revision.md`](docs/next-revision.md) | **Read this before building your own:** what we'd change after the first boards and cases arrived, and the cost |
