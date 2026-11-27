@@ -8,17 +8,16 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 - **Lines (tug-of-war, forge-a-path):** a team can take a button only next to one it owns or at its end, with
   retake and advance times on the network clock; formed from the page or by holding several buttons to the reset.
-  Built, works in the page's demo, not yet tested on buttons. See `design/lines-timeline.md`.
+  See `design/lines-timeline.md`.
 - **Network time:** 64-bit, forward-only, carried across deep sleep and every reset but a power-on by the LP timer.
   "Identify all" starts at network time + 1 s, so how together they flash shows how well the clocks agree.
 - **Button-to-button network over BLE** (stages 1–4 of `design/ble-network.md`): Coded PHY (S=8) links between
   buttons and to phones, with legacy adverts kept for Chrome; network time; hot, slow and config streams with
   suppression and summaries; commands from any admin, delivered in order exactly once, with expiry and page
-  failover. Stage 1 is tested on hardware (a phone on Coded); stages 2–4 build and work in the demo, not yet
-  tested on buttons. It replaced the advert-only mesh first planned here, and 802.15.4 wasn't needed.
+  failover. It replaced the advert-only mesh first planned here, and 802.15.4 wasn't needed.
 - **Sounds:** an FM synth with a medieval set (the default) and a sci-fi set; a PC renderer
   (`tools/render_sounds.c`) to listen to them. See `design/audio.md`.
-- **Power lifecycle** (see `design/power-lifecycle.md` and the README "Power" section):
+- **Power lifecycle** (see `design/power-lifecycle.md` and the "Power" section of `docs/guide.md`):
   - states: on, auto-off (dark, still in the game and network), peek, off (legacy adverts every 2–2.5 s, phones
     only), and deep sleeps for shipping, low, dead and overdischarge; the game state kept across all of them;
   - battery levels from an open-circuit-voltage estimate (not instantaneous readings): low < 3.5 V, dead
@@ -43,41 +42,37 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Next stages
 
-1. **Test on buttons:** network stages 2–4 (button links, streams, commands and failover) and lines.
-2. **Timeline / audit log** (stage 3 of `design/lines-timeline.md`, which replaces the first plan here):
+1. **Timeline / audit log** (stage 3 of `design/lines-timeline.md`, which replaces the first plan here):
    - every button logs every button's events in a flash ring (6-byte records, with base records carrying the
      full network time), so any one button can give the whole night;
    - a page catches up from the button it's connected to, plus a "log tail" item for missed changes;
    - a row per button with time across, a who's-winning strip, a summary table, zoom;
+   - 64-bit time agreed through the HELLO high word, so every button's records share one time base;
    - still wanted from the first plan: which admin sent each command, a download (CSV/JSON), and a changes list
      on the page (not announced on the button, since balance tweaks should stay quiet).
-3. **Timing and sync:**
-   - remove the audio start jitter (half the spread in "identify all");
-   - ping round-trip sync for network time;
-   - 64-bit agreement through the HELLO high word, alongside the timeline.
-4. **Power, part 2:**
+2. **Power, part 2:**
    - measure the real currents in each state, then tune;
    - storage-charge management on USB (below);
    - the charge-hold rework;
    - a network-wide idle rule, and a shrinking network in auto-off for multi-day events (see
      `design/power-lifecycle.md`);
    - the awake LED: a hardware approach.
-5. **Audio:** 24 kHz output; the win and peek sounds wait until the button is properly on; a sound bank (several
+3. **Audio:** 24 kHz output; the win and peek sounds wait until the button is properly on; a sound bank (several
    ADPCM clips) for recorded horns, music or voice lines; calls for more than two teams.
-6. **Game clock in the page** (the wall clock and an all-buttons whistle exist):
+4. **Game clock in the page** (the wall clock and an all-buttons whistle exist):
    - round start and end, and a whistle gap (usually 5 min) with a countdown beside the wall clock;
    - optionally play the whistle on all buttons at each gap;
    - score a point per whistle for whoever owns each team-only button;
    - scores hidden from players by default.
-7. **The map** (out of scope for now; button GPS stamped from the phone is the likely start).
-8. **A quieter network:** a "quiet once settled" setting, and "known buttons" that stop scanning once every known
+5. **The map** (out of scope for now; button GPS stamped from the phone is the likely start).
+6. **A quieter network:** a "quiet once settled" setting, and "known buttons" that stop scanning once every known
    id is fresh. See `design/ble-network.md`.
-9. **Player proximity, shadow mode only:** per-button counts first, then tags and teams; log nearby BLE devices
+7. **Player proximity, shadow mode only:** per-button counts first, then tags and teams; log nearby BLE devices
    for post-game review, and never drive game mechanics from it until it's proven. See the notes below and
    `design/ble-network.md`.
 
-**Parked:** Wi-Fi and remote access. iPhones work through Bluefy (tested 2026-11-26); the other options are in
-`design/wifi.md`.
+**Parked:** Wi-Fi and remote access. iPhones work through Bluefy (tested 2026-11-26: it connects on 1M PHY at a
+30 ms interval); the other options are in `design/wifi.md`.
 
 ## Power: still open from the first design
 
@@ -115,4 +110,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 - **BLE TX power** as a setting.
 - **The speaker is good enough for music and voice:** voice lines for capture ("Purple has taken the gate") or lore cues from the audio partition.
 - **Pedals:** foot-switch capture for objectives that need hands free (they're wired and logged, not used yet).
+- **Music in sync across buttons** (stereo or a spread-out soundscape): buttons now start a sound together to
+  about 20 ms, mostly from where each one's audio DMA is in its buffer. Tight enough for music would need the
+  start aligned to the sample (removing that jitter) and ping round-trip sync for network time.
 - **Props:** contacts or a potentiometer on a flag or quest item, or servos, driving a button.
