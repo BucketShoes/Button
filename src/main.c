@@ -1374,7 +1374,7 @@ static bool countdown_running(void)
 // only gets to enumerate if the chip stays awake for a moment first. While on (or peeking) this
 // lock gives it USB_PLUG_MS after a boot, after turning on with USB there, and after USB power
 // appears; a BOOT press gives USB_BOOT_PRESS_MS. While off (or auto-off) it never holds.
-#define USB_PLUG_MS       10000
+#define USB_PLUG_MS       30000
 #define USB_BOOT_PRESS_MS (5 * 60 * 1000)
 static uint32_t s_usb_enum_until;
 static bool s_usb_seen;
