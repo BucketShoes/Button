@@ -18,3 +18,6 @@ pcb/*.kicad_prl
 pcb/*-backups/
 pcb/~*.lck
 pcb/fp-info-cache
+
+# Flash dumps read from buttons (binary, per board)
+dumps/
