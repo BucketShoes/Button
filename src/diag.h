@@ -5,8 +5,8 @@
 //  - a heartbeat written every loop pass and at each radio-start step (where it was if it stops);
 //  - what the brown-out interrupt saw (from IDF's brown-out ISR, just before its reset);
 //  - the radio-start guard: if BLE start-up hasn't finished in DIAG_RADIO_GUARD_MS, a snapshot of the
-//    radio and power registers, then abort() (a panic: core dump to flash, then a software reset, which
-//    starts the radio normally).
+//    radio and power registers, then abort() (a panic: core dump to flash, then a software reset; a
+//    software reset of a stuck unit, done over JTAG, started the radio normally).
 // tools/diag_read.py decodes it from an LP RAM dump (JTAG) or from the NVS copy.
 #pragma once
 #include <stdbool.h>
@@ -16,7 +16,7 @@ enum {
     DEV_BOOT = 1,   // a = esp_reset_reason, b = boot count
     DEV_COME,       // where the start went: a = pwr_t, b = DIAG_COME_* | restored pwr << 8 (0xff none)
     DEV_PWR,        // power_set: a = from, b = to
-    DEV_USB,        // a = 1 USB power appeared, 0 went, 2 D+ reconnect (no host frames), 3 lock on, 4 lock off; b = VBUS mV
+    DEV_USB,        // a = 1 USB power appeared, 0 went, 3 awake-for-USB lock on, 4 lock off; b = VBUS mV
     DEV_PWREN,      // a = PWR_EN level
     DEV_SOUND,      // a = slot, b = notes (0 = stop)
     DEV_RADIO,      // a = radio-start step (DIAG_RADIO_*)
@@ -47,8 +47,10 @@ void diag_persist(void);                                 // once NVS is up: the 
 void diag_ev(uint8_t kind, uint8_t a, uint16_t b);
 void diag_beat(uint8_t pwr, uint8_t flags);              // every loop pass
 void diag_radio(uint8_t step);                           // radio-start steps; DIAG_RADIO_DONE disarms the guard
-// Tests, asked for by writing diag_t.test (JTAG) or from the page: 1 = a real brown-out interrupt
-// (threshold raised above the rail), 2 = the software reset IDF's brown-out ISR does, with its hint.
+// Tests, asked for by writing diag_t.test over JTAG: 1 = the brown-out threshold raised to level 0, the
+// highest, for 500 ms (meant to make a real brown-out interrupt at a good supply, but on units 1 and 4
+// the rail is above even level 0, so it doesn't trip); 2 = the software reset IDF's brown-out ISR
+// does, with its hint (on unit 4 the radio then started normally).
 // Returns the test asked for (cleared), 0 none.
 int diag_test_take(void);
 void diag_test_run(int kind);

@@ -208,8 +208,9 @@ void diag_test_run(int kind)
 {
     diag_ev(DEV_BOD_TEST, (uint8_t)kind, 0);
     if (kind == 1) {
-        // A real brown-out interrupt at a good supply: the threshold above the rail (level 0, the highest;
-        // 2 is 3.27 V). The detector then acts as it would on a sag (RF and flash power-down), and IDF's ISR resets.
+        // Meant as a real brown-out interrupt at a good supply: level 0 is the highest threshold (2 is
+        // 3.27 V). If the rail is below it, the detector acts as on a sag (RF and flash power-down) and
+        // IDF's ISR resets; on units 1 and 4 the rail is above it and nothing happens.
         ESP_LOGW(TAG, "test: brown-out threshold raised to level 0");
         vTaskDelay(pdMS_TO_TICKS(50));
         brownout_ll_set_threshold(0);
