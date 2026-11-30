@@ -95,6 +95,25 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
      way) to make room for the loneliest; a lonely button could say so in its advert, so a full one frees a slot.
      More links can still mean fewer hops across the whole network, even if more of them run at S=8 and high
      power.
+   - **Negotiating after connecting,** rather than a flag in the advert: "your links are the same as mine and we're
+     both nearly full, let's drop this one to make room" or "you're the only one I can see, please keep me". Not
+     an issue until there are more than 6 or 7 buttons. Every button keeps room for at least one phone most of the
+     time; a phone can say "I'm a phone, don't drop me", and a well-connected button asks for less.
+   - **Airtime, to keep time spare for scanning trackers:** an idle link still sends a packet each way every
+     connection event, and S=8 with a big payload hurts most.
+     - Done: peripheral latency 1 on button links (the peripheral answers every other event when it has nothing
+       to send, and can send on any event).
+     - Finding and connecting stay on Coded. Per link, move to S=2, 1M or 2M when the RSSI doesn't need Coded and
+       there are good links to others, but balance how many links are short, so a button doesn't get stranded
+       on 2M by moving or a crowd (a 2M link that fades can't be stepped down; it drops and reconnects through
+       the Coded adverts). Step down early on a falling RSSI or missed events.
+     - Rely on our own freshness (3 s) more than a short supervision timeout: a working link will usually catch
+       a packet while a new one is sought.
+     - Latency makes links asymmetric (peripheral to central is fast, central to peripheral waits for the
+       peripheral to listen), so the central and peripheral directions could be chosen to keep the total latency
+       low where several paths exist.
+     - A "there's news" bit, or a digest or version, in the advert, so a button busy scanning sees the mismatch
+       and gives its links more time.
    - **Mobile buttons:** maybe solved by scanning harder when this button has recently seen a large network but
      has few direct links, especially just after dropping links (and most of all with no links while it knows a
      network is around).
@@ -145,7 +164,10 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   - **BLE RSSI:** free space gives about 14 dB between 1 m and 5 m, but a body in the way can cost as much or
     more, so a blocked 1 m can look like a clear 5 m. Worth measuring: the peak of a few seconds of readings
     (the least faded), several trackers per player taking the strongest, and both cases (1 m blocked, 5 m clear)
-    on the field.
+    on the field. Shielding (metal armour too) only takes signal away, so one strong reading (around −30 dBm)
+    reliably means close, but a weak one proves nothing. So "someone's here, don't let anyone capture" can work,
+    but a contested point won't always be seen. Mounting the tracker in a known spot (on a flag away from the
+    hands, or worn a set way by a boss) avoids calibrating each player.
   - **Magnetic (low-frequency) field:** a near-field dipole falls with the cube of the distance (125 times from
     1 m to 5 m), and bodies don't block it. Car keyless entry works this way: a 125 kHz coil on the car, a 3-axis
     LF wake-up receiver (such as the AS3933) in the fob in a pocket, and the answer over radio. It would need new
@@ -178,3 +200,5 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   the fixed buttons. Now a link that fades out lasts up to the 20 s supervision timeout, and a new one waits
   for the next scan (every 15 s ±20 % on each side, every 3 s in the first minute).
 - **BLE trackers on flags and props,** as well as on players.
+- **Vulnerable only with enough nearby:** a button can be taken only when enough resources, flags or trackers
+  are near it, or it becomes owned once a threshold is reached.
