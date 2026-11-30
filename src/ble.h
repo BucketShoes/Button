@@ -59,3 +59,7 @@ size_t ble_frame_max(uint16_t conn);                            // largest frame
 uint32_t ble_conn_itvl_ms(uint16_t conn);                       // 0 if not connected
 bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);
 void ble_drop(uint16_t conn);
+// What is at the other end of a link, as its network hello says. Button links and phone links are
+// run differently (parameters, and later PHY), so nothing is decided from who connected to whom.
+enum { LINK_UNKNOWN = 0, LINK_BUTTON = 1, LINK_PHONE = 2 };
+void ble_set_link_kind(uint16_t conn, int kind);

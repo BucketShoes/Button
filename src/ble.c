@@ -77,6 +77,7 @@ typedef struct {
     uint16_t svc_end;
     volatile bool coded;
     uint8_t param_tries;  // phone links: interval requests since the last change of speed
+    volatile uint8_t kind;  // LINK_*: what the other end said it is in its hello (ble_set_link_kind)
 } conn_t;
 
 static SemaphoreHandle_t s_mu;
@@ -577,7 +578,8 @@ static void param_check(struct ble_npl_event *ev)
 {
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
-        if (!c->used || c->central || c->param_tries >= PARAM_TRIES) continue;
+        // Phone links only, once the phone has said so (a button's link keeps the button parameters).
+        if (!c->used || c->kind != LINK_PHONE || c->param_tries >= PARAM_TRIES) continue;
         struct ble_gap_conn_desc d;
         if (ble_gap_conn_find(c->h, &d)) continue;
         uint16_t lo = s_slow ? CONN_ITVL_OFF_MIN : c->coded ? CONN_ITVL_CODED_MIN : CONN_ITVL_1M_MIN;
@@ -740,10 +742,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
     case BLE_GAP_EVENT_CONN_UPDATE_REQ:
     case BLE_GAP_EVENT_L2CAP_UPDATE_REQ: {
-        // We are central only to buttons. The peripheral button can't tell a button central from a
-        // phone, so it asks for phone parameters (param_check); answer with the button link's own.
+        // A button that asks a button link for other parameters (older firmware asked for the phone
+        // ones, not knowing what was at the other end) gets the button link's own.
         conn_t *c = conn_get(ev->conn_update_req.conn_handle);
-        if (c && c->central) {
+        if (c && c->kind == LINK_BUTTON) {
             struct ble_gap_upd_params *u = ev->conn_update_req.self_params;
             u->itvl_min = BTN_ITVL_MIN;
             u->itvl_max = BTN_ITVL_MAX;
@@ -924,6 +926,16 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy)
         *rssi = 127;
     }
     return true;
+}
+
+void ble_set_link_kind(uint16_t conn, int kind)
+{
+    for (int i = 0; i < MAX_CONN; i++) {
+        conn_t *c = &s_conn[i];
+        if (!c->used || c->h != conn || c->kind == kind) continue;
+        c->kind = (uint8_t)kind;
+        ESP_LOGI(TAG, "conn %d: %s link", conn, kind == LINK_BUTTON ? "button" : kind == LINK_PHONE ? "phone" : "unknown");
+    }
 }
 
 void ble_drop(uint16_t conn)

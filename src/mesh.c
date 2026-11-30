@@ -604,6 +604,7 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
         }
         // A button we already have a working link to (both connected at once): ble.c drops one.
         bool fresh_l = !l->ready || l->peer != id;
+        ble_set_link_kind(l->conn, LINK_BUTTON);
         l->kind = K_BUTTON;
         l->peer = id;
         l->ready = true;
@@ -614,6 +615,7 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
         }
     } else if (kind == K_ADMIN) {
         bool was = l->ready && l->active;
+        ble_set_link_kind(l->conn, LINK_PHONE);
         l->kind = K_ADMIN;
         l->peer = id;
         l->ready = true;
