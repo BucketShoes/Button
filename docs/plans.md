@@ -103,6 +103,11 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
      connection event, and S=8 with a big payload hurts most.
      - Done: peripheral latency 1 on button links (the peripheral answers every other event when it has nothing
        to send, and can send on any event).
+     - Done: each link knows what's at the other end from its network hello (button or phone), not from who
+       connected to whom, so button and phone links can be run differently. Phone links stay on S=8 (phones move
+       about, and a browser may not like much renegotiating); only button links would change PHY.
+     - Higher TX power with short (fast-PHY) packets reaches as far as low power on slow ones, with less radio
+       time, which leaves more for scanning: so power and PHY go together.
      - Finding and connecting stay on Coded. Per link, move to S=2, 1M or 2M when the RSSI doesn't need Coded and
        there are good links to others, but balance how many links are short, so a button doesn't get stranded
        on 2M by moving or a crowd (a 2M link that fades can't be stepped down; it drops and reconnects through
