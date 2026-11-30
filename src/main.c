@@ -2092,6 +2092,7 @@ static void ble_service(uint32_t now)
 #define BROWNOUT_CAP_VOL 85
 #define BOOT_CAP_LED     177
 #define BOOT_CAP_VOL     74
+#define USB_FULL_CAP_VOL 80   // -8 dB: on USB with the battery reading over 90 % (see usb_maybe_no_cell)
 static int led_curve(int setting)
 {
     int v = (int)(255.0f * LED_MIN_FRAC * powf(1.0f / LED_MIN_FRAC, setting / 255.0f) + 0.5f);
@@ -2104,10 +2105,22 @@ static int led_setting(void)
     int v = s_cfg.led_level;
     return s_in[IN_BOOT].state && v > BOOT_CAP_LED ? BOOT_CAP_LED : v;
 }
+// On USB with the estimate above 90 % (or none yet), there may be no cell: VSYS is then the charger's
+// output, which collapses under a loud sound fast enough to drop the chip to a power-on reset, past the
+// brown-out detector (so the brown-out cap never runs). There's no way to see the cell directly, but
+// with no cell the estimate always reads full, so below 90 % (or off USB) there is a cell and the
+// setting applies as it is. A full cell on charge is capped too, which costs little.
+static bool usb_maybe_no_cell(void) { return on_usb() && (!s_batt_mv || batt_percent(s_batt_mv) > 90); }
 static void volume_apply(void)
 {
+    static int applied = -1;
     int v = s_cfg.volume;
-    audio_set_volume(s_in[IN_BOOT].state && v > BOOT_CAP_VOL ? BOOT_CAP_VOL : v);
+    if (s_in[IN_BOOT].state && v > BOOT_CAP_VOL) v = BOOT_CAP_VOL;
+    if (usb_maybe_no_cell() && v > USB_FULL_CAP_VOL) v = USB_FULL_CAP_VOL;
+    if (v == applied) return;
+    if (applied >= 0) ESP_LOGI(TAG, "volume %d (setting %d)", v, s_cfg.volume);
+    applied = v;
+    audio_set_volume(v);
 }
 static int led_level(void)
 {
@@ -3004,6 +3017,7 @@ void app_main(void)
         s_usb = sense_vbus_present();
         if (was_usb != s_usb) batt_forget();  // charging lifts the terminal voltage, and it falls when USB goes: start again
         pwr_en_apply();  // charging hold follows USB and the battery level
+        volume_apply();  // the USB-full cap follows USB and the battery estimate
         // No sound at all in dead or overdischarge: the speaker is the largest load, on a cell that can't take it.
         static bool muted;
         if ((batt_level() >= BATT_DEAD) != muted) {
