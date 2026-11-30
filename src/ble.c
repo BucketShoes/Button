@@ -45,6 +45,10 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 // Button-to-button links (we are central): slower, since state is only sent when it changes.
 #define BTN_ITVL_MIN 180        // 225 ms
 #define BTN_ITVL_MAX 220        // 275 ms
+// Peripheral latency on button links: with nothing to send the peripheral answers only every other
+// event, but it can send on any event, so its data still goes at once; data to it waits up to one
+// more interval. (The central still transmits every event.)
+#define BTN_LATENCY 1
 
 // Coded scans for other buttons: 600 ms of listening (more than one 500-550 ms advert interval),
 // often for the first minute after boot, then every 15 s or so. Not while powered off.
@@ -469,7 +473,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
         .scan_window = BLE_GAP_SCAN_WIN_MS(100),
         .itvl_min = BTN_ITVL_MIN,
         .itvl_max = BTN_ITVL_MAX,
-        .latency = 0,
+        .latency = BTN_LATENCY,
         .supervision_timeout = CONN_SUPERVISION,
     };
     rc = ble_gap_ext_connect(s_own_addr_type, a, CONNECT_TIMEOUT_MS, BLE_GAP_LE_PHY_CODED_MASK, NULL, NULL, &cp,
@@ -732,6 +736,20 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
                      phy_name(ev->phy_updated.rx_phy));
         if (c) c->coded = coded;
         if (c && !c->central) request_params(h, coded);
+        break;
+    }
+    case BLE_GAP_EVENT_CONN_UPDATE_REQ:
+    case BLE_GAP_EVENT_L2CAP_UPDATE_REQ: {
+        // We are central only to buttons. The peripheral button can't tell a button central from a
+        // phone, so it asks for phone parameters (param_check); answer with the button link's own.
+        conn_t *c = conn_get(ev->conn_update_req.conn_handle);
+        if (c && c->central) {
+            struct ble_gap_upd_params *u = ev->conn_update_req.self_params;
+            u->itvl_min = BTN_ITVL_MIN;
+            u->itvl_max = BTN_ITVL_MAX;
+            u->latency = BTN_LATENCY;
+            u->supervision_timeout = CONN_SUPERVISION;
+        }
         break;
     }
     case BLE_GAP_EVENT_CONN_UPDATE:
