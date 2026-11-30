@@ -1509,7 +1509,10 @@ static void sleep_now(deep_t kind, bool back);
 static void deep_sleep(deep_t kind)
 {
     if (kind == DEEP_OVER) s_running = false;  // nothing keeps time any more
-    game_save();
+    // Saved as off: a deep-sleep wake ignores the saved power state, but a later reset (a brown-out at a
+    // wake's reading, a USB reset) restores it, and on or auto-off from before the sleep (going dark from
+    // on) turned it straight back on.
+    game_save_as(PWR_OFF);
     game_save_flash();
     sleep_now(kind, false);
 }
@@ -1540,7 +1543,7 @@ static void sleep_now(deep_t kind, bool back)
     // the opposite level again goes back with the opposite armed (see app_main). Overdischarge: see below.
     // Every LP pad (IO0..IO7) is set for the sleep and held (app_main releases them at every start):
     //   lid switches IO2, IO6, IO7 (to GND, no external pulls): as a wake source, inputs with the LP
-    //     pull-up; in overdischarge (USB only) isolated, so a held lid draws no pull-up current
+    //     pull-up; in overdischarge (USB only), or still closed, isolated, so a held lid draws no pull-up current
     //   pedals IO0, IO1 (no external pulls, never a wake source), VSYS sense IO3 (divider from the switched
     //     VSYS): isolated
     //   PWR_EN IO5: driven high and held while charging (charge_hold), else isolated (its 100k pull-down
@@ -1565,7 +1568,9 @@ static void sleep_now(deep_t kind, bool back)
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
     uint64_t mask = 0;
     for (int i = 0; i < 3; i++) {
-        if (press_wake) {
+        // A switch still closed after the 5 s wait isn't a wake source (isolated, no pull-up current):
+        // ext1 is a level wake, so it woke at once, every time.
+        if (press_wake && gpio_get_level(face[i])) {
             rtc_gpio_init(face[i]);
             rtc_gpio_set_direction(face[i], RTC_GPIO_MODE_INPUT_ONLY);
             rtc_gpio_pullup_en(face[i]);
@@ -1703,7 +1708,8 @@ static void power_tick_on(uint32_t now)
             power_set(PWR_ON, now);
             return;
         }
-        if (s_face.state || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
+        // (Held, only a press made in the peek keeps it showing: the one that opened it, held or stuck, doesn't.)
+        if ((s_face.state && s_peek_hold) || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
         if ((int32_t)(now - s_batt_until) >= 0) {
             // Back to what it was left in: off, or deep sleep for shipping (or off with a low cell).
             power_set(PWR_OFF, now);
@@ -1825,10 +1831,25 @@ static void wake_init(void)
     esp_sleep_enable_gpio_wakeup();
 }
 
+// A switch held closed (something resting on the lid, a stuck switch) has its light-sleep wake turned
+// off until it opens: a low-level wake on a pin that stays low ends every light sleep at once, so the
+// chip never slept. The loop then looks every second for it opening (see the loop's period).
+static uint8_t s_wake_held;  // WAKE_PINS whose wake is off while held (bit i)
 static void wake_rearm(void)
 {
-    for (int i = 0; i < 4; i++)
-        if (gpio_get_level(WAKE_PINS[i])) gpio_intr_enable(WAKE_PINS[i]);
+    for (int i = 0; i < 4; i++) {
+        bool held = !gpio_get_level(WAKE_PINS[i]);
+        if (held && !(s_wake_held & 1u << i)) {
+            gpio_wakeup_disable(WAKE_PINS[i]);
+            s_wake_held |= 1u << i;
+        } else if (!held) {
+            if (s_wake_held & 1u << i) {
+                gpio_wakeup_enable(WAKE_PINS[i], GPIO_INTR_LOW_LEVEL);
+                s_wake_held &= ~(1u << i);
+            }
+            gpio_intr_enable(WAKE_PINS[i]);
+        }
+    }
     gpio_wakeup_enable(PIN_VBUS_SENSE, gpio_get_level(PIN_VBUS_SENSE) ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
     gpio_intr_enable(PIN_VBUS_SENSE);
 }
@@ -2930,8 +2951,7 @@ void app_main(void)
         diag_ev(DEV_COME, 0, DIAG_COME_DEEP | (uint16_t)(press | plugged << 1) << 8);
         if (plugged && kind != DEEP_SHIP && s_intent == INTENT_ON) power_set(PWR_AUTO, last);
         else if (plugged) power_set(PWR_PEEK, last);
-        else if (press && kind != DEEP_DEAD && batt_level() < BATT_DEAD) power_set(PWR_PEEK, last);
-        else if (press) show_low_and_sleep((deep_t)kind);
+        else if (press) power_set(PWR_PEEK, last);  // (from dead too, once a reading is back above dead)
         else deep_sleep((deep_t)kind);  // the battery check (still not overdischarged), or USB gone
     } else {
         bool coming_on = restored >= 0 ? restored != PWR_OFF : new_firmware || s_intent == INTENT_ON;
@@ -2948,6 +2968,12 @@ void app_main(void)
     ESP_LOGI(TAG, "VSYS %d mV, VBUS %d mV, display NAKs %lu/%lu", s_vsys_mv, s_vbus_mv,
              (unsigned long)display_nak_count(0), (unsigned long)display_nak_count(1));
 
+    // The press that woke it from deep sleep doesn't count in the peek: if it's still held, it's the
+    // face's press already (a held lid at a deep wake used to count, and held on, turned it on).
+    if (s_pwr == PWR_PEEK && any_face_raw()) {
+        s_face.state = true;
+        s_face.press_ms = s_face.last_active_ms = last;
+    }
     uint32_t boot_skip_press = 0;
     uint32_t next_led = 0, next_disp = 0, next_adc = 0, next_status = 0, next_refresh = 0, next_ble = 0;
     bool ignore_face = false;
@@ -2975,6 +3001,7 @@ void app_main(void)
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
         }
+        if (s_wake_held && period > 1000) period = 1000;  // a switch held closed: watch for it opening
         int32_t edge = ident_next_ms(t);  // identify: wake on its start and each flash edge
         if (edge >= 0 && (uint32_t)edge < period) period = edge < 1 ? 1 : (uint32_t)edge;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(period));
