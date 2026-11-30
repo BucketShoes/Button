@@ -1105,6 +1105,14 @@ static bool s_peek_hold;
 #define OVER_SOON_MV         3700   // at least this: charging, not there yet: look again in OVER_SOON_MS
 #define OVER_SOON_MS         (60u * 1000)
 #define OVER_RETRY_MS        (15u * 60 * 1000)       // otherwise, or a USB that came and went: the only wake
+// Into overdischarge: only from dead sleep, once its rest readings (taken at its wakes, before anything
+// is powered) have all been under BATT_OVER_MV for OVER_CONFIRM_MS, OVER_CONFIRM_N of them at least.
+// Meanwhile dead sleep wakes every OVER_VOTE_MS (every DEAD_USB_CHECK_MS on USB). Anything else that
+// reads that low (a start after a reset, an on, peek or off check) goes to dead, which a press or USB
+// still wakes.
+#define OVER_VOTE_MS         (10u * 60 * 1000)
+#define OVER_CONFIRM_MS      (20u * 60 * 1000)
+#define OVER_CONFIRM_N       3
 #define OFF_BLE_MAX_MS       (8ULL * 24 * 3600 * 1000)    // off with BLE lasts this long at most
 #define BATT_WARN_EVERY_MS   30000              // low battery while on: the battery shows briefly, with a beep
 #define BATT_WARN_MS         900
@@ -1123,7 +1131,9 @@ static bool s_peek_hold;
 //                   press shows "bAtt Lo" at the lowest brightness and sleeps again. Only USB (or a new
 //                   cell) brings it back: on USB it comes back in auto-off (or off).
 //   overdischarge < 3.1  the cell is unprotected, so this is the only cut-out: deep sleep with only
-//                   USB as a wake source, no timer. The clocks stop.
+//                   USB as a wake source, no timer. The clocks stop. Not a level a reading gives:
+//                   a reading this low is dead, and only dead sleep's own readings, under it for
+//                   OVER_CONFIRM_MS, go on into overdischarge (see over_vote).
 typedef enum { BATT_NORMAL, BATT_LOW, BATT_DEAD, BATT_OVER } batt_level_t;
 static const char *const BATT_LEVEL_NAME[] = {"normal", "low", "dead", "overdischarge"};
 #define BATT_LOW_MV        3500
@@ -1164,8 +1174,12 @@ static const char *const DEEP_NAME[] = {"shipping", "low battery", "dead battery
 static RTC_NOINIT_ATTR uint64_t s_off_since_rtc;
 static RTC_NOINIT_ATTR uint32_t s_off_since_check;
 static RTC_NOINIT_ATTR uint32_t s_deep_kind, s_deep_check;
+// Overdischarge is entered only from dead sleep, after its wake readings have all been under BATT_OVER_MV
+// for a while (see over_vote): the readings so far, and the LP time of the first.
+static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_check;
 #define OFF_SINCE_CHECK 0x0FF51ACEu
 #define DEEP_CHECK 0xDEE95EEFu
+#define OVER_CHECK 0x0BE2C0DEu
 static void off_since_mark(void)
 {
     s_off_since_rtc = esp_rtc_get_time_us();
@@ -1250,6 +1264,31 @@ static size_t wake_log_read(uint8_t *buf, size_t max)
     return 8 + n * sizeof(wake_log_t);
 }
 static int deep_kind_saved(void) { return s_deep_check == (s_deep_kind ^ DEEP_CHECK) && s_deep_kind <= DEEP_OVER ? (int)s_deep_kind : -1; }
+static uint32_t over_votes(void) { return s_over_check == (s_over_n ^ s_over_first_ms ^ OVER_CHECK) ? s_over_n : 0; }
+static void over_votes_set(uint32_t n, uint32_t first)
+{
+    s_over_n = n;
+    s_over_first_ms = first;
+    s_over_check = n ^ first ^ OVER_CHECK;
+}
+// A dead-sleep wake's rest reading (mv, 0 = failed: no vote either way). True: overdischarge is
+// confirmed (OVER_CONFIRM_N readings at least, all under BATT_OVER_MV, over OVER_CONFIRM_MS at least).
+static bool over_vote(int mv)
+{
+    if (!mv) return false;
+    uint32_t now = (uint32_t)(esp_rtc_get_time_us() / 1000), n = over_votes();
+    if (mv >= BATT_OVER_MV) {
+        if (n) diag_ev(DEV_OVER, 0, (uint16_t)mv);
+        over_votes_set(0, 0);
+        return false;
+    }
+    if (!n) over_votes_set(1, now);
+    else over_votes_set(n + 1, s_over_first_ms);
+    uint32_t span = now - s_over_first_ms;
+    ESP_LOGW(TAG, "dead: %d mV, under overdischarge %lu time(s) over %lu s", mv, (unsigned long)s_over_n, (unsigned long)(span / 1000));
+    diag_ev(DEV_OVER, (uint8_t)(s_over_n > 255 ? 255 : s_over_n), (uint16_t)mv);
+    return s_over_n >= OVER_CONFIRM_N && span >= OVER_CONFIRM_MS;
+}
 
 static uint32_t s_next_batt_check, s_next_batt_warn, s_next_flash, s_flash_until;
 static int s_low_readings;
@@ -1336,7 +1375,6 @@ static void batt_loaded(int mv, uint32_t now)
 static void batt_forget(void) { s_batt_nv = 0; s_batt_mv = s_batt_avg_uv = s_batt_avg_mv = 0; }
 static batt_level_t level_at(int mv, int avg)
 {
-    if (mv < BATT_OVER_MV) return BATT_OVER;
     if (mv < BATT_DEAD_MV || (avg && avg < BATT_SAG_OVER_MV)) return BATT_DEAD;
     if (mv < BATT_LOW_MV) return BATT_LOW;
     return BATT_NORMAL;
@@ -1550,7 +1588,8 @@ static void sleep_now(deep_t kind, bool back)
     } else {
         esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, on_usb() ? ESP_EXT1_WAKEUP_ANY_LOW : ESP_EXT1_WAKEUP_ANY_HIGH);
         if (kind == DEEP_DEAD)
-            esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS : DEAD_CHECK_MS) * 1000);
+            esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS
+                                                     : over_votes() ? OVER_VOTE_MS : DEAD_CHECK_MS) * 1000);
         if (kind == DEEP_LOW) esp_sleep_enable_timer_wakeup((uint64_t)LOW_DEEP_CHECK_MS * 1000);
     }
     esp_deep_sleep_start();
@@ -1574,8 +1613,7 @@ static void show_low_and_sleep(deep_t kind)
 static int batt_deep(bool off)
 {
     batt_level_t l = batt_level();
-    if (l == BATT_OVER) return DEEP_OVER;
-    if (l == BATT_DEAD) return DEEP_DEAD;  // (a press there shows "bAtt Lo", never a peek)
+    if (l >= BATT_DEAD) return DEEP_DEAD;  // (overdischarge only from dead sleep: over_vote)  // (a press there shows "bAtt Lo", never a peek)
     if (off && (l == BATT_LOW || (!on_usb() && long_off()))) return DEEP_LOW;
     return -1;
 }
@@ -1750,7 +1788,7 @@ static void power_tick_off(uint32_t now)
         s_next_batt_check = now + OFF_BATT_CHECK_MS;
         return;
     }
-    if (++s_low_readings < 2) {  // (overdischarge too: one reading is never enough to go where only USB wakes it)
+    if (++s_low_readings < 2) {  // (a second reading a minute later, before a deep sleep)
         s_next_batt_check = now + OFF_RECHECK_MS;
         return;
     }
@@ -2828,6 +2866,7 @@ void app_main(void)
         wake_record(!from_deep, cause == ESP_SLEEP_WAKEUP_TIMER ? WAKE_TIMER : press ? WAKE_LID : usb_pin ? WAKE_USB
                                 : cause == ESP_SLEEP_WAKEUP_EXT1 ? WAKE_EXT1_NONE : WAKE_OTHER);
         int kind = deep_kind_saved();
+        if (!from_deep || kind != DEEP_DEAD) over_votes_set(0, 0);  // the readings must all be dead sleep's, in a row
         wake_log_start(s_reset_reason, (uint8_t)cause, (uint8_t)pins, (uint8_t)((from_deep && kind >= 0 ? kind : 0xF) | s_intent << 4));
         if (from_deep && kind == DEEP_OVER) over_wake(usb_pin);  // (never returns)
         if (from_deep && kind >= 0) {
@@ -2840,7 +2879,7 @@ void app_main(void)
             batt_level_t l = batt_level();
             bool appeared = usb_pin && on_usb();
             ESP_LOGI(TAG, "%s sleep: battery %d mV (%s), wake %lu", DEEP_NAME[kind], s_batt_mv, BATT_LEVEL_NAME[l], (unsigned long)s_wakes);
-            if (l == BATT_OVER) sleep_now(DEEP_OVER, true);
+            if (kind == DEEP_DEAD && over_vote(s_batt_mv)) sleep_now(DEEP_OVER, true);
             if (l == BATT_DEAD && !press) sleep_now(DEEP_DEAD, true);  // (dead with a press: "bAtt Lo", below)
             if (!press && !appeared) sleep_now(kind == DEEP_DEAD ? DEEP_LOW : (deep_t)kind, true);
         }
@@ -2874,7 +2913,6 @@ void app_main(void)
     ESP_LOGI(TAG, "power choice %s%s, battery %d mV (%s)", INTENT_NAME[s_intent], new_firmware ? ", new firmware" : "",
              s_batt_mv, BATT_LEVEL_NAME[batt_level()]);
     s_pwr = PWR_PEEK;  // nothing set up yet, so the first power_set does it all (quietly: peripherals are off)
-    if (batt_level() == BATT_OVER) deep_sleep(DEEP_OVER);
     if (from_deep) {
         int kind = deep_kind_saved();
         if (kind < 0) kind = s_intent == INTENT_SHIP ? DEEP_SHIP : s_intent == INTENT_ON ? DEEP_DEAD : DEEP_LOW;

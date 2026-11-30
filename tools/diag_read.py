@@ -46,6 +46,7 @@ def event(kind, a, b):
     if kind == 10: return 'RADIO START HUNG at %s (start after reset %s)' % (name(RADIO, a), name(RESET, b))
     if kind == 11: return 'test %d' % a
     if kind == 12: return 'volume %d' % b
+    if kind == 13: return 'dead: %d mV, %s' % (b, 'under overdischarge, reading %d in a row' % a if a else 'over it again: count cleared')
     return 'kind %d: %d %d' % (kind, a, b)
 
 

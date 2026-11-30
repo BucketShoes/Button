@@ -17,7 +17,7 @@ Notes on how the button moves between power states, what each state keeps runnin
 | Off | dark | legacy adverts every 2–2.5 s, phones only | clocks paused (teams owner stays) | lid → peek; page → on; low battery or 8 days → low sleep |
 | Shipping (deep) | off | none | saved | lid or USB appearing → peek → shipping again; USB going → sleeps again |
 | Low (deep) | off | none | saved | lid → peek (can turn on); USB → peek → off; timer every 6 h; PWR_EN held while on USB |
-| Dead (deep) | off | none | saved, clocks run on the LP timer | lid → "bAtt Lo" (no sound) → sleeps again; never peeks or turns on; a reading at every wake: hourly, every minute on USB; up to low → low sleep, down → overdischarge; PWR_EN held while on USB |
+| Dead (deep) | off | none | saved, clocks run on the LP timer | lid → "bAtt Lo" (no sound) → sleeps again; never peeks or turns on; a reading at every wake: hourly, every minute on USB; up to low → low sleep; below 3.1 V → the next reading in 10 min (1 min on USB), and only readings all below 3.1 V for 20 min, three at least, → overdischarge (one above, a reset, or any other start clears the count); PWR_EN held while on USB |
 | Overdischarge (deep) | off | none | saved, clocks stop | PWR_EN never on, no reading of the cell. No USB: USB appearing only. USB: a timer only (1 or 15 min), then VSYS with PWR_EN off (the charger's output): ≥ 3.9 V → dead, first reading 15 s later; ≥ 3.7 V → again in 1 min; else 15 min. USB gone after a USB wake → 15 min timer only |
 
 Every deep sleep writes the game to RTC RAM and to flash. RTC RAM and the LP timer survive deep sleep and every reset but a power-on, so the clocks advance by the time away. After a power-on (the cell swapped) the flash copy comes back with the clocks paused. The flash copy is cleared whenever it's on or auto-off again, so a later power-on never brings back a stale game.
@@ -44,13 +44,15 @@ A deep-sleep wake that isn't a lid press or USB present (the battery check, the 
 | Normal | ≥ 3.5 V | as usual | BLE (legacy, slow) |
 | Low | < 3.5 V | as usual, battery flash + beep every 30 s (not within 10 s of another sound), auto-off after 11 min idle at most | no BLE (low sleep) |
 | Dead | < 3.3 V (0 %) | goes dark at once into the dead sleep; won't turn on | low sleep; a press shows "bAtt Lo" |
-| Overdischarge | < 3.1 V | cut-out: deep sleep, USB only | the same |
+| Overdischarge | < 3.1 V, for 20 min of dead-sleep readings | cut-out: deep sleep, USB only | the same |
 
-The cell is unprotected, so the 3.1 V cut-out is the firmware's job. Deep sleep with everything off plus the LDO should be well under 30 µA, comparable to self-discharge. The RTC slow clock and RTC RAM keep running in every deep sleep (they can't be stopped on the C6); the overdischarge sleep just has no timer armed.
+The cell is unprotected, so the 3.1 V cut-out is the firmware's job. Overdischarge ignores the lid and, on USB, VBUS (a supply that reads high but can't charge mustn't keep waking it), so a false entry leaves an unresponsive button. So it's entered only from the dead sleep, which still wakes on a press or USB: a reading below 3.1 V anywhere else goes to dead, and dead's own rest readings (taken at each wake before anything is powered) must all stay below 3.1 V for 20 min, at least three of them, before it goes on.
+
+Deep sleep with everything off plus the LDO should be well under 30 µA, comparable to self-discharge. The RTC slow clock and RTC RAM keep running in every deep sleep (they can't be stopped on the C6); the overdischarge sleep just has no timer armed.
 
 The brown-out detector stays at the IDF default (2.51 V on the 3.3 V rail). It's only a backstop for sag under load. A brown-out reset doesn't save power over deep sleep (the chip keeps restarting as the rail recovers), so a high level would just turn load dips into reboot loops.
 
-Shipping has no timer, as asked: only a press or USB wakes it. That's the same as the overdischarge sleep, except that the lid can wake it. So if shipping drifts below 3.1 V, nothing changes until someone taps it. That wake reads the cell and goes straight into the overdischarge sleep, with no peek. A year in shipping at about 30 µA is about 260 mAh, so a cell put away near empty can still sit below 3.1 V unnoticed until then.
+Shipping has no timer, as asked: only a press or USB wakes it. That's the same as the overdischarge sleep, except that the lid can wake it. So if shipping drifts below 3.1 V, nothing changes until someone taps it. That wake reads the cell and goes into the dead sleep, with no peek, and from there into overdischarge once its readings confirm it. A year in shipping at about 30 µA is about 260 mAh, so a cell put away near empty can still sit below 3.1 V unnoticed until then.
 
 The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in every deep sleep. IDF can't power them down on this chip (there's no RTC memory power-down option for it). They're part of the deep-sleep current, not something added on top. Nothing else runs in shipping or overdischarge: no timer wake, no ULP, no peripherals, no radio.
 
