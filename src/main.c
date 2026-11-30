@@ -1030,6 +1030,7 @@ static void apply_name(void)
 
 
 static void awake_led_set(bool on);
+static void volume_apply(void);  // the volume setting, capped while BOOT is held
 
 static void apply_config(const config_t *in, uint32_t now)
 {
@@ -1042,7 +1043,7 @@ static void apply_config(const config_t *in, uint32_t now)
     // once; mid-game they wait for the next reset (or use set time).
     if (structural || s_fresh) game_reset(now);
     if (strcmp(old.name, s_cfg.name) != 0) apply_name();
-    audio_set_volume(s_cfg.volume);
+    volume_apply();
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
     awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
     ble_publish_config(&s_cfg, sizeof s_cfg);
@@ -2085,19 +2086,37 @@ static void ble_service(uint32_t now)
 // Displays (GN1650, steps 1..8): 1/8 at the bottom, full from 30 % of the slider up, so they keep
 // up with the LEDs, which outshine them at the same setting.
 #define LED_MIN_FRAC 0.02f
+// Caps in setting units. LED settings go through led_curve: 210 = 50 % duty, 177 = 30 %. Volume
+// settings are dB (100 = 0 dB, 0.4 dB a step): 85 = -6 dB (half amplitude), 74 = -10.4 dB (30 %).
+#define BROWNOUT_CAP_LED 210
+#define BROWNOUT_CAP_VOL 85
+#define BOOT_CAP_LED     177
+#define BOOT_CAP_VOL     74
 static int led_curve(int setting)
 {
     int v = (int)(255.0f * LED_MIN_FRAC * powf(1.0f / LED_MIN_FRAC, setting / 255.0f) + 0.5f);
     return v < 1 ? 1 : v > 255 ? 255 : v;
 }
+// The LED setting in use: while BOOT is held, at most BOOT_CAP_LED. A brown-out with BOOT down restarts
+// into the ROM loader (IO9 is a strapping pin), which only a power cycle leaves, so a hold mustn't sag VSYS.
+static int led_setting(void)
+{
+    int v = s_cfg.led_level;
+    return s_in[IN_BOOT].state && v > BOOT_CAP_LED ? BOOT_CAP_LED : v;
+}
+static void volume_apply(void)
+{
+    int v = s_cfg.volume;
+    audio_set_volume(s_in[IN_BOOT].state && v > BOOT_CAP_VOL ? BOOT_CAP_VOL : v);
+}
 static int led_level(void)
 {
-    int v = led_curve(s_cfg.led_level);
+    int v = led_curve(led_setting());
     return s_dim && s_pwr != PWR_AUTO && v > DIM_LEVEL ? DIM_LEVEL : v;
 }
 static int disp_max(void)
 {
-    int m = 1 + (s_cfg.led_level * 7 + 38) / 77;  // 77 = 30 % of 255
+    int m = 1 + (led_setting() * 7 + 38) / 77;  // 77 = 30 % of 255
     if (m > DISP_FULL) m = DISP_FULL;
     return s_dim && s_pwr != PWR_AUTO && m > 2 ? 2 : m;
 }
@@ -2746,11 +2765,11 @@ void app_main(void)
     bool new_firmware = config_firmware_changed();
     awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
     if (s_reset_reason == ESP_RST_BROWNOUT) {
-        // Don't brown out again on the startup sound: 50 % volume and brightness
+        // Don't brown out again on the startup sound: half amplitude (-6 dB) and 50 % LED duty
         // until changed (not saved, so the stored settings are untouched).
-        if (s_cfg.volume > 50) s_cfg.volume = 50;
-        if (s_cfg.led_level > 128) s_cfg.led_level = 128;
-        ESP_LOGW(TAG, "brown-out reset: volume and brightness capped at 50 %% for now");
+        if (s_cfg.volume > BROWNOUT_CAP_VOL) s_cfg.volume = BROWNOUT_CAP_VOL;
+        if (s_cfg.led_level > BROWNOUT_CAP_LED) s_cfg.led_level = BROWNOUT_CAP_LED;
+        ESP_LOGW(TAG, "brown-out reset: volume -6 dB and LEDs 50 %% for now");
     }
     inputs_init();
     sense_init();
@@ -2791,7 +2810,7 @@ void app_main(void)
     display_init();
     leds_init();
     audio_init();
-    audio_set_volume(s_cfg.volume);
+    volume_apply();
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
     s_vbus_mv = sense_vbus_mv();
     pm_init();
@@ -2888,6 +2907,7 @@ void app_main(void)
             if (i <= IN_FACE3) any_face |= raw;
             int e = input_update(&s_in[i], raw, now);
             if (e) ESP_LOGI(TAG, "%s %s", s_in[i].name, e > 0 ? "down" : "up");
+            if (e && i == IN_BOOT) volume_apply();  // the BOOT-held cap on or off (the LEDs read it per frame)
             if (e > 0 && i <= IN_FACE3 && s_pwr == PWR_ON && !medieval()) AUDIO_PLAY(SLOT_SW1 + i, SND_SW[i]);
             if (e > 0 && i == IN_BOOT && audio_pcm_playing()) {
                 audio_pcm_stop();

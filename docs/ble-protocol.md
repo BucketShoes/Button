@@ -100,7 +100,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 4 | u8 | show numbers (0/1) |
 | 5 | u8 | owner after reset: 0 uncaptured, 1 team 1, 2 team 2 |
 | 6 | u8 | first capture of an uncaptured button with no taps: 0 random, 1, 2 |
-| 7 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 80, -8 dB; a brown-out reset caps it at 50 until changed). Version 3 was 0..255 for 0..100 % |
+| 7 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 80, -8 dB; a brown-out reset caps it at 85 until changed). Version 3 was 0..255 for 0..100 % |
 | 8 | u16 | hold ms (500..60000); after a capture, once its call has finished: pause at +4 s, reset at +9 s, power off at +14 s |
 | 10 | u8 | LED brightness 0..255 (default 128) |
 | 11 | u8 | debug options: bit0 awake LED (the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off) |
