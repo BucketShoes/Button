@@ -1374,17 +1374,12 @@ static bool countdown_running(void)
     return s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner) && !s_cfg.count_up;
 }
 
-// USB. IDF holds its own no-light-sleep lock while a host is sending USB frames
-// (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION), but only once the host has enumerated it, and light sleep takes
-// the USB pad down: the host sees an attach at each wake, asks for the descriptor, and the chip is
-// asleep again before it answers ("a USB device has malfunctioned", code 43), after which Windows stops
-// trying. USB power isn't USB data (a power bank on the shelf mustn't be flattened by a button waiting
-// for a host that isn't there), so this lock only gives a host a window: USB_PLUG_MS after a boot, after
-// turning on with USB there, after USB power appears, and (on, with no host frames) after any press; a
-// BOOT press gives USB_BOOT_PRESS_MS. Only on or peeking: off (or auto-off) it never holds. Each time
-// the lock is taken with no host frames arriving, D+ is dropped for a moment (usb_reconnect), so the
-// host sees a fresh attach while the chip is awake to answer. Once a host is sending frames, IDF's own
-// lock keeps it awake.
+// USB power alone (a power bank) shouldn't keep the chip awake; a USB host (the serial console,
+// flashing) does. IDF holds its own no-light-sleep lock for as long as the host is sending USB
+// frames (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION). But light sleep takes the USB pad down, so a host
+// only gets to enumerate if the chip stays awake for a moment first. While on (or peeking) this
+// lock gives it USB_PLUG_MS after a boot, after turning on with USB there, and after USB power
+// appears; a BOOT press gives USB_BOOT_PRESS_MS. While off (or auto-off) it never holds.
 #define USB_PLUG_MS       30000
 #define USB_BOOT_PRESS_MS (5 * 60 * 1000)
 static uint32_t s_usb_enum_until;
@@ -1398,15 +1393,6 @@ static void usb_enum_window(uint32_t now, uint32_t ms)
     ESP_LOGI(TAG, "USB: staying awake %lu s for a host to connect", (unsigned long)(ms / 1000));
 }
 
-// D+'s pull-up off for 20 ms: the host sees a detach, then an attach, and enumerates now.
-static void usb_reconnect(void)
-{
-    usb_serial_jtag_pull_override_vals_t v = {0};
-    usb_serial_jtag_ll_phy_enable_pull_override(&v);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    usb_serial_jtag_ll_phy_disable_pull_override();
-}
-
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
@@ -1414,21 +1400,12 @@ static void usb_lock_update(uint32_t now)
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
     if (usb && !s_usb_seen && usb_lock_mode()) usb_enum_window(now, USB_PLUG_MS);
     s_usb_seen = usb;
-    bool want = usb && usb_lock_mode() && (int32_t)(s_usb_enum_until - now) > 0;
+    bool want = usb_lock_mode() && usb && (int32_t)(s_usb_enum_until - now) > 0;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
     diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
-    if (!want) {
-        esp_pm_lock_release(s_usb_lock);
-        return;
-    }
-    esp_pm_lock_acquire(s_usb_lock);
-    // IDF's connection monitor needs a few awake ticks to see whether frames are arriving.
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (!usb_serial_jtag_is_connected()) {
-        diag_ev(DEV_USB, 2, (uint16_t)s_vbus_mv);
-        usb_reconnect();
-    }
+    if (want) esp_pm_lock_acquire(s_usb_lock);
+    else esp_pm_lock_release(s_usb_lock);
 }
 
 // PWR_EN also closes QBAT1, the charger's (TP4057 on VSYS) only full path into the cell: with it open the
@@ -2975,10 +2952,7 @@ void app_main(void)
             if (i <= IN_FACE3) any_face |= raw;
             int e = input_update(&s_in[i], raw, now);
             if (e) ESP_LOGI(TAG, "%s %s", s_in[i].name, e > 0 ? "down" : "up");
-            if (e && i == IN_BOOT) volume_apply();
-            // On, on USB power with no host talking: a press gives a host another window (usb_lock_update).
-            if (e > 0 && i <= IN_FACE3 && s_pwr == PWR_ON && on_usb() && !usb_serial_jtag_is_connected())
-                usb_enum_window(now, USB_PLUG_MS);  // the BOOT-held cap on or off (the LEDs read it per frame)
+            if (e && i == IN_BOOT) volume_apply();  // the BOOT-held cap on or off (the LEDs read it per frame)
             if (e > 0 && i <= IN_FACE3 && s_pwr == PWR_ON && !medieval()) AUDIO_PLAY(SLOT_SW1 + i, SND_SW[i]);
             if (e > 0 && i == IN_BOOT && audio_pcm_playing()) {
                 audio_pcm_stop();

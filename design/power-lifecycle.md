@@ -62,8 +62,7 @@ The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in eve
   - in light sleep it's read whenever something else wakes the chip.
   A power bank, a charger and a computer all look the same here.
 - **USB data** means a computer has enumerated the button and sends it a frame every millisecond. Only the awake states care about it:
-  - **On and peek:** the button holds itself awake for a while, so a computer can enumerate it: 30 s after a boot, after turning on and after USB power appears, and 5 min after a BOOT press. While on, with USB power and no host frames, any press gives another 30 s. USB power alone never keeps it awake past that (a power bank mustn't be run down).
-  - Each time it takes the hold with no host frames arriving, it drops D+ for 20 ms (usb_reconnect), so the host sees a fresh attach while the chip is awake to answer. Light sleep takes the USB pad down, so without the hold a host sees an attach at each wake, asks for the descriptor while the chip is asleep again, reports code 43 ("a USB device has malfunctioned"), and stops trying until a replug.
+  - **On and peek:** the button holds itself awake for a while, so a computer can enumerate it: 30 s after a boot, after turning on and after USB power appears, and 5 min after a BOOT press.
   - **On, peek, auto-off and off:** while a computer is sending frames, ESP-IDF keeps the chip out of light sleep (`CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION`). In auto-off and off a computer only gets there if it enumerated the button while it was awake, because light sleep takes the USB pad down. Once it has, it keeps the chip awake (not on) for as long as it stays connected, which is harmless on a computer's power.
   - **Deep sleeps:** data counts for nothing. The USB peripheral is off and only the VBUS rail can wake the chip.
 
