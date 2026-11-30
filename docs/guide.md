@@ -138,7 +138,7 @@ The protocol is in [ble-protocol.md](ble-protocol.md).
   - A press or USB appearing peeks; USB going just sleeps again. After the peek it goes back to shipping, unless the peek turned it on.
 - **Peek:**
   - A lid press while off or shipping shows the battery for about 6 s.
-  - A lid held closed (something resting on it, a stuck switch) doesn't keep it awake: that switch wakes it on opening instead of on a press (a wake that isn't a press: it sleeps again), in light and deep sleep alike; before a deep sleep the lid must also have been open for 50 ms (a bounce would wake it), and the press that woke it never counts towards turning on or keeps the battery showing.
+  - A lid held closed (something resting on it, a stuck switch) doesn't keep it awake: that switch stops being a wake source until it opens, and the press that woke it never counts towards turning on or keeps the battery showing.
   - It turns on only on a clear intent, so a bump doesn't wake it: two more presses during the peek, or a press started during the peek and held for 1.5 s (the ring fills white). The press that woke it doesn't count.
   - Otherwise it goes back to off, or shipping.
 - **Battery levels** (on USB too). The battery figure is an estimate of the open-circuit voltage: the highest recent reading, falling at most 30 mV a minute under load, so it stays near the highest reading of the last minute or so (a moment with the LEDs, speaker and radio quiet) but follows a real fall within minutes, or up to 100 mV a minute while the one-minute loaded average is more than 150 mV below it (small cells). A one-minute average of the loaded reading below 3.0 V also counts as dead.
