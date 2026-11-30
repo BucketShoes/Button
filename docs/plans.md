@@ -49,7 +49,15 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
    - a row per button with time across, a who's-winning strip, a summary table, zoom;
    - 64-bit time agreed through the HELLO high word, so every button's records share one time base;
    - still wanted from the first plan: which admin sent each command, a download (CSV/JSON), and a changes list
-     on the page (not announced on the button, since balance tweaks should stay quiet).
+     on the page (not announced on the button, since balance tweaks should stay quiet);
+   - **rewind (seek while paused), for a medical pause:** a medical pause is a game-balance thing, not a safety
+     one: it lets people deal with it without their side losing while they're away, and nobody wants to be on
+     their phone when it comes up. So while paused, seek back and forth to a network-wide game state, then
+     resume from that state, now: owners, the clocks (up or down), vulnerability, and possibly modes too, in
+     case someone changed something by accident during the pause. Once resumed, anything that happened "in the
+     future" of the chosen point is ignored. It doesn't touch network time, and probably not the timeline,
+     which still shows what really happened. A local stop (only the players near one button) could leave
+     inconsistent states, so that one is probably just the normal pause and edit tools.
 2. **Power, part 2:**
    - measure the real currents in each state, then tune;
    - storage-charge management on USB (below);
@@ -63,7 +71,13 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
    - round start and end, and a whistle gap (usually 5 min) with a countdown beside the wall clock;
    - optionally play the whistle on all buttons at each gap;
    - score a point per whistle for whoever owns each team-only button;
-   - scores hidden from players by default.
+   - scores hidden from players by default;
+   - **the buttons as the game's timing whistles:** sometimes the admins change the game timing ad hoc, but
+     sometimes it's a consistent timing, and then the buttons can just run the whistles (the page could also
+     play sounds on a timer for it);
+   - **button logic tied to the whistles,** either from that consistent timing or from an admin's press at each
+     whistle: for example in a line, whoever holds a button at the whistle advances, instead of "30 s since it
+     became vulnerable". Running the whistles also answers how advancing would know when the whistle is.
 5. **The map** (out of scope for now; button GPS stamped from the phone is the likely start).
 6. **A quieter network:** a "quiet once settled" setting, and "known buttons" that stop scanning once every known
    id is fresh. See `design/ble-network.md`.
@@ -114,3 +128,15 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   about 20 ms, mostly from where each one's audio DMA is in its buffer. Tight enough for music would need the
   start aligned to the sample (removing that jitter) and ping round-trip sync for network time.
 - **Props:** contacts or a potentiometer on a flag or quest item, or servos, driving a button.
+  - **Input:** a physical flag on an axis with a potentiometer. The pedal pins (IO0, IO1) are ADC1 channels
+    0 and 1 on the C6, but JPED1/2 carry only the signal and GND: a pot needs 3V3 wired from elsewhere, or
+    it's used as a variable resistor against the internal pull-up (nonlinear).
+  - **Output:** a servo to flip a flag up and down (PWM from a spare pin; it needs VSYS wired out, and its
+    current peaks can brown out USB-only power).
+- **Capture by holding two or more points at once:** the same mechanism as holding several together to form
+  a line (each sees the others holding in their hot items, and resets within ±1 s of each other count).
+- **A mobile button on a carried flag** (a button, or an ESP like it). A "mobile" setting could make its links
+  change faster: scan more often, a shorter supervision timeout on its links, and a slot kept free for it on
+  the fixed buttons. Now a link that fades out lasts up to the 20 s supervision timeout, and a new one waits
+  for the next scan (every 15 s ±20 % on each side, every 3 s in the first minute).
+- **BLE trackers on flags and props,** as well as on players.
