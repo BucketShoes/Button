@@ -1509,10 +1509,7 @@ static void sleep_now(deep_t kind, bool back);
 static void deep_sleep(deep_t kind)
 {
     if (kind == DEEP_OVER) s_running = false;  // nothing keeps time any more
-    // Saved as off: a deep-sleep wake ignores the saved power state, but a later reset (a brown-out at a
-    // wake's reading, a USB reset) restores it, and on or auto-off from before the sleep (going dark from
-    // on) turned it straight back on.
-    game_save_as(PWR_OFF);
+    game_save();
     game_save_flash();
     sleep_now(kind, false);
 }
