@@ -80,7 +80,30 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
      became vulnerable". Running the whistles also answers how advancing would know when the whistle is.
 5. **The map** (out of scope for now; button GPS stamped from the phone is the likely start).
 6. **A quieter network:** a "quiet once settled" setting, and "known buttons" that stop scanning once every known
-   id is fresh. See `design/ble-network.md`.
+   id is fresh. See `design/ble-network.md`. Also, mainly for many buttons together:
+   - **BLE TX power and coding as settings.** Button links are Coded now (the controller picks S=2 or S=8;
+     phones are moved to S=8). S=2 slots in easily: a different coding preference on the same links, about a
+     quarter of S=8's airtime, and Coded receivers take either. 1M or 2M links would be a bigger change, because
+     buttons find each other only by Coded adverts: moving a link to 1M or 2M after it connects is simple, but a
+     whole network on 1M would need finding and connecting on 1M too.
+   - **How links are made, so every button gets on somewhere** (getting everyone on matters more than fewer
+     hops): now a button connects out to any button it hears until it has 7 button links, still advertises on
+     Coded until all 9 connections are used (so incoming buttons can take the 2 phone slots), and at 9 stops
+     advertising, so a 10th or 11th in a room of mutually linked buttons couldn't join. There's no "help, I'm
+     alone" request and nothing drops a link to make room. Ideas: a well-linked button stops connecting out at
+     about 4 but keeps accepting; a slow churn that drops the most redundant links (both ends reachable another
+     way) to make room for the loneliest; a lonely button could say so in its advert, so a full one frees a slot.
+     More links can still mean fewer hops across the whole network, even if more of them run at S=8 and high
+     power.
+   - **Mobile buttons:** maybe solved by scanning harder when this button has recently seen a large network but
+     has few direct links, especially just after dropping links (and most of all with no links while it knows a
+     network is around).
+   - **Other boards as nodes:** ESP32-C6 devkits or Seeed boards running the same firmware could join the network
+     the same way, without the button's clocks, lights and owner. A Seeed board also needs its RF switch pins set.
+   - **How data spreads now** (for reference): not a shortest-path tree. Each item goes over every link except
+     to a neighbour that has a fresh direct link to the item's origin (the suppression rule), and summaries fill
+     any gaps. The relay tree in `design/ble-network.md` picks exactly one path, but isn't built: still to be
+     tried with a large number of devices.
 7. **Player proximity, shadow mode only:** per-button counts first, then tags and teams; log nearby BLE devices
    for post-game review, and never drive game mechanics from it until it's proven. See the notes below and
    `design/ble-network.md`.
@@ -116,12 +139,27 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   - a tiny web/app advertiser that players opt into;
   - devices "seen at team X's respawn" being tagged X for the next N minutes (heuristic; fine for shadow logging).
 - Start with raw logging (address, RSSI, time, manufacturer-data type) at the respawn buttons and an objective, then look at the data after a game.
+- **What's needed close in:** only "under 1 m" (holding the flag, or guarding the objective) from "over 5 m"
+  (fighting to get to it), with the tracker just in a pocket, even with the body between the tracker and the
+  button.
+  - **BLE RSSI:** free space gives about 14 dB between 1 m and 5 m, but a body in the way can cost as much or
+    more, so a blocked 1 m can look like a clear 5 m. Worth measuring: the peak of a few seconds of readings
+    (the least faded), several trackers per player taking the strongest, and both cases (1 m blocked, 5 m clear)
+    on the field.
+  - **Magnetic (low-frequency) field:** a near-field dipole falls with the cube of the distance (125 times from
+    1 m to 5 m), and bodies don't block it. Car keyless entry works this way: a 125 kHz coil on the car, a 3-axis
+    LF wake-up receiver (such as the AS3933) in the fob in a pocket, and the answer over radio. It would need new
+    hardware on both sides.
+  - **IR, for some things only:** a special boss monster with 38 kHz IR in its eyes (or placed around it),
+    picked up by a TSOP38238 on the button, or the same on a flag. Not for every player: even a sash would be
+    messy. Several receivers can face different ways on one line: their outputs are active low with internal
+    pull-ups, so in parallel any one that hears it pulls the line low. The sender must send bursts (a code),
+    not a steady carrier, which the receivers' gain control would suppress.
 
 ## Smaller ideas
 
 - **Admin interference:** a hardcoded game PIN only if cheating becomes a problem. A PIN set from the page could lock one admin out by another. The audit log covers "you will be caught".
 - **Remember paired buttons** (`navigator.bluetooth.getDevices()`, where Chrome supports it) and reconnect on page load.
-- **BLE TX power** as a setting.
 - **The speaker is good enough for music and voice:** voice lines for capture ("Purple has taken the gate") or lore cues from the audio partition.
 - **Pedals:** foot-switch capture for objectives that need hands free (they're wired and logged, not used yet).
 - **Music in sync across buttons** (stereo or a spread-out soundscape): buttons now start a sound together to

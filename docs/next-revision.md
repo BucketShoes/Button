@@ -35,6 +35,8 @@ Rounded to the nearest A$5.
 - The two long thin arms bend more than the thick single arm and let the turnaround rotate; that rotation seems to be most of the movement (design aimed roughly 50/50).
 - Field-trial idea on existing units: glue the turnaround to the lid (with the lid assembled, so the existing preload is kept and only the rate rises), or glue the two arms mid-way.
 - Switch click is audible but barely tactile.
+- Next revision, probably: a stronger press force and a stiffer return spring, maybe metal springs instead of the
+  printed case springs.
 
 ## Rattle / sound
 - Clack and rattle are at initial engagement and when moving the lid around, not at the endstops: lid side play and rotation hitting the slots/notches/top rest. Sounds like an empty thin-walled box.
