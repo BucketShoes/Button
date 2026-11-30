@@ -1105,14 +1105,21 @@ static bool s_peek_hold;
 #define OVER_SOON_MV         3700   // at least this: charging, not there yet: look again in OVER_SOON_MS
 #define OVER_SOON_MS         (60u * 1000)
 #define OVER_RETRY_MS        (15u * 60 * 1000)       // otherwise, or a USB that came and went: the only wake
-// Into overdischarge: only from dead sleep, once its rest readings (taken at its wakes, before anything
-// is powered) have all been under BATT_OVER_MV for OVER_CONFIRM_MS, OVER_CONFIRM_N of them at least.
-// Meanwhile dead sleep wakes every OVER_VOTE_MS (every DEAD_USB_CHECK_MS on USB). Anything else that
-// reads that low (a start after a reset, an on, peek or off check) goes to dead, which a press or USB
-// still wakes.
-#define OVER_VOTE_MS         (10u * 60 * 1000)
-#define OVER_CONFIRM_MS      (20u * 60 * 1000)
-#define OVER_CONFIRM_N       3
+// The overdischarge sleep with USB arms the timer and nothing else, not even USB: USB betrayal. VBUS can
+// read digitally high from a supply too weak to charge the cell (through the body diode, with PWR_EN
+// off), and if that could wake it, every wake would cost the cell a start's worth of energy and put
+// nothing back. So with USB present it only looks again on the timer (OVER_SOON_MS while VSYS says it's
+// charging, OVER_RETRY_MS otherwise), and a USB that came and went is ignored the same way.
+// Into overdischarge: a reading under BATT_OVER_MV is the dead level (below BATT_DEAD_MV) like any other;
+// overdischarge needs OVER_CONFIRM_N rest readings in a row under BATT_OVER_MV, each OVER_SPACING_MS at
+// least after the last one counted, the last OVER_CONFIRM_MS at least after the first (over_note). Every
+// rest reading counts (each dead wake takes one, whatever woke it), so on a shelf it takes about as many
+// hourly dead wakes (on USB, a reading a minute: about 10 min); in use it can be quicker. A reading at or
+// over BATT_OVER_MV clears the count; nothing else does (not a reset, not USB appearing). Overdischarge
+// itself is unchanged by this (over_wake).
+#define OVER_CONFIRM_N       10
+#define OVER_SPACING_MS      (10u * 1000)
+#define OVER_CONFIRM_MS      (10u * 60 * 1000)
 #define OFF_BLE_MAX_MS       (8ULL * 24 * 3600 * 1000)    // off with BLE lasts this long at most
 #define BATT_WARN_EVERY_MS   30000              // low battery while on: the battery shows briefly, with a beep
 #define BATT_WARN_MS         900
@@ -1132,13 +1139,13 @@ static bool s_peek_hold;
 //                   cell) brings it back: on USB it comes back in auto-off (or off).
 //   overdischarge < 3.1  the cell is unprotected, so this is the only cut-out: deep sleep with only
 //                   USB as a wake source, no timer. The clocks stop. Not a level a reading gives:
-//                   a reading this low is dead, and only dead sleep's own readings, under it for
-//                   OVER_CONFIRM_MS, go on into overdischarge (see over_vote).
+//                   a reading this low is dead, and only OVER_CONFIRM_N readings in a row, spread
+//                   over OVER_CONFIRM_MS, go on into overdischarge (see over_note).
 typedef enum { BATT_NORMAL, BATT_LOW, BATT_DEAD, BATT_OVER } batt_level_t;
 static const char *const BATT_LEVEL_NAME[] = {"normal", "low", "dead", "overdischarge"};
 #define BATT_LOW_MV        3500
 #define BATT_DEAD_MV       3300
-#define BATT_OVER_MV       3100
+#define BATT_OVER_MV       3150  // (3.10 V until the entry needed a run of readings: OVER_CONFIRM_N)
 #define BATT_HYST_MV       50    // a level is left upwards only this far above its threshold (see batt_level)
 #define BATT_SAG_OVER_MV   3000  // the 1 min average of the loaded reading this low counts as overdischarge-near: dead
 #define BATT_FALL_NV_PER_MS 500  // the OCV estimate falls at most 30 mV a minute (see batt_loaded)...
@@ -1174,9 +1181,9 @@ static const char *const DEEP_NAME[] = {"shipping", "low battery", "dead battery
 static RTC_NOINIT_ATTR uint64_t s_off_since_rtc;
 static RTC_NOINIT_ATTR uint32_t s_off_since_check;
 static RTC_NOINIT_ATTR uint32_t s_deep_kind, s_deep_check;
-// Overdischarge is entered only from dead sleep, after its wake readings have all been under BATT_OVER_MV
-// for a while (see over_vote): the readings so far, and the LP time of the first.
-static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_check;
+// The run of readings under BATT_OVER_MV (see over_note): how many, the LP time of the first and of the
+// last counted. Kept in NVS too ("over"), so a power-on (the cell's connection lost) doesn't restart it.
+static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_over_check;
 #define OFF_SINCE_CHECK 0x0FF51ACEu
 #define DEEP_CHECK 0xDEE95EEFu
 #define OVER_CHECK 0x0BE2C0DEu
@@ -1264,31 +1271,55 @@ static size_t wake_log_read(uint8_t *buf, size_t max)
     return 8 + n * sizeof(wake_log_t);
 }
 static int deep_kind_saved(void) { return s_deep_check == (s_deep_kind ^ DEEP_CHECK) && s_deep_kind <= DEEP_OVER ? (int)s_deep_kind : -1; }
-static uint32_t over_votes(void) { return s_over_check == (s_over_n ^ s_over_first_ms ^ OVER_CHECK) ? s_over_n : 0; }
-static void over_votes_set(uint32_t n, uint32_t first)
+static bool over_valid(void) { return s_over_check == (s_over_n ^ s_over_first_ms ^ s_over_last_ms ^ OVER_CHECK); }
+static void over_set(uint32_t n, uint32_t first, uint32_t last)
 {
     s_over_n = n;
     s_over_first_ms = first;
-    s_over_check = n ^ first ^ OVER_CHECK;
+    s_over_last_ms = last;
+    s_over_check = n ^ first ^ last ^ OVER_CHECK;
 }
-// A dead-sleep wake's rest reading (mv, 0 = failed: no vote either way). True: overdischarge is
-// confirmed (OVER_CONFIRM_N readings at least, all under BATT_OVER_MV, over OVER_CONFIRM_MS at least).
-static bool over_vote(int mv)
+typedef struct {
+    uint32_t n, span_ms;  // readings in the run, and from its first to its last
+} over_nv_t;
+static void over_save(void)
 {
-    if (!mv) return false;
-    uint32_t now = (uint32_t)(esp_rtc_get_time_us() / 1000), n = over_votes();
-    if (mv >= BATT_OVER_MV) {
-        if (n) diag_ev(DEV_OVER, 0, (uint16_t)mv);
-        over_votes_set(0, 0);
-        return false;
-    }
-    if (!n) over_votes_set(1, now);
-    else over_votes_set(n + 1, s_over_first_ms);
-    uint32_t span = now - s_over_first_ms;
-    ESP_LOGW(TAG, "dead: %d mV, under overdischarge %lu time(s) over %lu s", mv, (unsigned long)s_over_n, (unsigned long)(span / 1000));
-    diag_ev(DEV_OVER, (uint8_t)(s_over_n > 255 ? 255 : s_over_n), (uint16_t)mv);
-    return s_over_n >= OVER_CONFIRM_N && span >= OVER_CONFIRM_MS;
+    over_nv_t v = {s_over_n, s_over_last_ms - s_over_first_ms};
+    config_blob_save("over", &v, sizeof v);
 }
+// At the start: the RTC copy, or after a power-on (or a bad check word) the NVS copy, its times moved to
+// end just now (the next reading counts from OVER_SPACING_MS after the start).
+static void over_restore(void)
+{
+    if (s_reset_reason != ESP_RST_POWERON && over_valid()) return;
+    over_nv_t v;
+    uint32_t now = (uint32_t)(esp_rtc_get_time_us() / 1000);
+    if (config_blob_load("over", &v, sizeof v) && v.n && v.n < 100000 && v.span_ms < 0x80000000u) over_set(v.n, now - v.span_ms, now);
+    else over_set(0, 0, 0);
+}
+// Every rest reading: a reading under BATT_OVER_MV adds to the run (if OVER_SPACING_MS after the last
+// one counted), one at or over it ends it.
+static void over_note(int mv)
+{
+    uint32_t now = (uint32_t)(esp_rtc_get_time_us() / 1000);
+    if (mv >= BATT_OVER_MV) {
+        if (s_over_n) {
+            ESP_LOGI(TAG, "%d mV: the run of %lu readings under overdischarge ended", mv, (unsigned long)s_over_n);
+            diag_ev(DEV_OVER, 0, (uint16_t)mv);
+            over_set(0, 0, 0);
+            over_save();
+        }
+        return;
+    }
+    if (s_over_n && now - s_over_last_ms < OVER_SPACING_MS) return;  // too soon after the last to count
+    if (!s_over_n) over_set(1, now, now);
+    else over_set(s_over_n + 1, s_over_first_ms, now);
+    over_save();
+    ESP_LOGW(TAG, "%d mV: under overdischarge %lu time(s) in a row, over %lu s", mv, (unsigned long)s_over_n,
+             (unsigned long)((now - s_over_first_ms) / 1000));
+    diag_ev(DEV_OVER, (uint8_t)(s_over_n > 255 ? 255 : s_over_n), (uint16_t)mv);
+}
+static bool over_confirmed(void) { return s_over_n >= OVER_CONFIRM_N && s_over_last_ms - s_over_first_ms >= OVER_CONFIRM_MS; }
 
 static uint32_t s_next_batt_check, s_next_batt_warn, s_next_flash, s_flash_until;
 static int s_low_readings;
@@ -1343,6 +1374,7 @@ static void batt_rest(int mv, uint32_t now)
     }
     wake_log_batt(mv);
     diag_ev(DEV_BATT, 0, (uint16_t)mv);
+    over_note(mv);
     s_batt_nv = mv * 1000000LL;
     s_batt_mv = mv;
     s_batt_avg_uv = s_batt_avg_mv = 0;
@@ -1485,12 +1517,15 @@ static void periph_power(bool on)
 }
 
 // Unloaded battery reading while dark: power VSYS just long enough to read it.
+// Averaged over REST_SAMPLES conversions (a few ms): the start that comes before it costs far more,
+// and the overdischarge run counts these (over_note).
+#define REST_SAMPLES 256
 static int read_batt_rest(void)
 {
     if (s_periph_on) return sense_vsys_mv();
     gpio_set_level(PIN_PWR_EN, 1);
     vTaskDelay(pdMS_TO_TICKS(50));  // divider filter is ~5 ms; the LED caps charge too
-    int mv = sense_vsys_mv();  // (PWR_EN on: VSYS is the cell)
+    int mv = sense_vsys_mv_n(REST_SAMPLES);  // (PWR_EN on: VSYS is the cell)
     pwr_en_apply();
     return mv;
 }
@@ -1508,6 +1543,7 @@ static void batt_check_rest(uint32_t now)
 static void sleep_now(deep_t kind, bool back);
 static void deep_sleep(deep_t kind)
 {
+    if (kind == DEEP_DEAD && over_confirmed()) kind = DEEP_OVER;  // (see OVER_CONFIRM_N)
     if (kind == DEEP_OVER) s_running = false;  // nothing keeps time any more
     game_save();
     game_save_flash();
@@ -1518,6 +1554,11 @@ static void deep_sleep(deep_t kind)
 static uint32_t s_over_timer_ms;  // the next overdischarge sleep's only wake (0: by rule, see sleep_now)
 static void sleep_now(deep_t kind, bool back)
 {
+    if (kind == DEEP_DEAD && over_confirmed()) kind = DEEP_OVER;  // (see OVER_CONFIRM_N)
+    if (kind == DEEP_OVER && s_over_n) {  // in: the run that brought it here is done with
+        over_set(0, 0, 0);
+        over_save();
+    }
     if (kind == DEEP_OVER) s_cell_lvl = BATT_OVER;  // (before anything below looks at charge_hold)
     diag_ev(DEV_DEEP, (uint8_t)kind, back);
     s_deep_kind = kind;
@@ -1580,16 +1621,15 @@ static void sleep_now(deep_t kind, bool back)
     // The awake LED (IO23) keeps its level through deep sleep: off, or it stays lit (a few mA) all night.
     gpio_set_level(PIN_STAT_LED, 0);
     if (kind == DEEP_OVER) {
-        // One wake only. With USB: the timer (a supply that reads high but can't charge can't keep waking
-        // it). Without: USB appearing, or the timer after a USB that came and went (a flickering supply).
+        // One wake only. With USB: the timer, and not USB (USB betrayal: see OVER_RETRY_MS; a supply that
+        // reads high but can't charge can't keep waking it). Without: USB appearing, or the timer after a USB that came and went (a flickering supply).
         uint32_t t = s_over_timer_ms ? s_over_timer_ms : on_usb() ? OVER_RETRY_MS : 0;
         if (t) esp_sleep_enable_timer_wakeup((uint64_t)t * 1000);
         else esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, ESP_EXT1_WAKEUP_ANY_HIGH);
     } else {
         esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, on_usb() ? ESP_EXT1_WAKEUP_ANY_LOW : ESP_EXT1_WAKEUP_ANY_HIGH);
         if (kind == DEEP_DEAD)
-            esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS
-                                                     : over_votes() ? OVER_VOTE_MS : DEAD_CHECK_MS) * 1000);
+            esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS : DEAD_CHECK_MS) * 1000);
         if (kind == DEEP_LOW) esp_sleep_enable_timer_wakeup((uint64_t)LOW_DEEP_CHECK_MS * 1000);
     }
     esp_deep_sleep_start();
@@ -1613,7 +1653,7 @@ static void show_low_and_sleep(deep_t kind)
 static int batt_deep(bool off)
 {
     batt_level_t l = batt_level();
-    if (l >= BATT_DEAD) return DEEP_DEAD;  // (overdischarge only from dead sleep: over_vote)  // (a press there shows "bAtt Lo", never a peek)
+    if (l >= BATT_DEAD) return DEEP_DEAD;  // (overdischarge only after a run of readings: deep_sleep; a press there shows "bAtt Lo")
     if (off && (l == BATT_LOW || (!on_usb() && long_off()))) return DEEP_LOW;
     return -1;
 }
@@ -2838,6 +2878,7 @@ void app_main(void)
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
+    over_restore();  // (before the first reading)
     diag_persist();
     if (!config_blob_load("line", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     s_intent = (intent_t)config_load_power();
@@ -2866,7 +2907,6 @@ void app_main(void)
         wake_record(!from_deep, cause == ESP_SLEEP_WAKEUP_TIMER ? WAKE_TIMER : press ? WAKE_LID : usb_pin ? WAKE_USB
                                 : cause == ESP_SLEEP_WAKEUP_EXT1 ? WAKE_EXT1_NONE : WAKE_OTHER);
         int kind = deep_kind_saved();
-        if (!from_deep || kind != DEEP_DEAD) over_votes_set(0, 0);  // the readings must all be dead sleep's, in a row
         wake_log_start(s_reset_reason, (uint8_t)cause, (uint8_t)pins, (uint8_t)((from_deep && kind >= 0 ? kind : 0xF) | s_intent << 4));
         if (from_deep && kind == DEEP_OVER) over_wake(usb_pin);  // (never returns)
         if (from_deep && kind >= 0) {
@@ -2879,7 +2919,6 @@ void app_main(void)
             batt_level_t l = batt_level();
             bool appeared = usb_pin && on_usb();
             ESP_LOGI(TAG, "%s sleep: battery %d mV (%s), wake %lu", DEEP_NAME[kind], s_batt_mv, BATT_LEVEL_NAME[l], (unsigned long)s_wakes);
-            if (kind == DEEP_DEAD && over_vote(s_batt_mv)) sleep_now(DEEP_OVER, true);
             if (l == BATT_DEAD && !press) sleep_now(DEEP_DEAD, true);  // (dead with a press: "bAtt Lo", below)
             if (!press && !appeared) sleep_now(kind == DEEP_DEAD ? DEEP_LOW : (deep_t)kind, true);
         }
