@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "board.h"
+#include "diag.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -261,6 +262,7 @@ void audio_set_allowed(bool on)
 void audio_play(int slot, const note_t *notes, int n)
 {
     if (slot < 0 || slot >= SLOT_COUNT || !s_q) return;
+    diag_ev(DEV_SOUND, (uint8_t)slot, (uint16_t)n);
     cmd_t c = {.slot = slot, .notes = notes, .n = n};
     xQueueSend(s_q, &c, 0);
     if (s_task) xTaskNotifyGive(s_task);

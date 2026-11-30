@@ -1,5 +1,6 @@
 #include "ble.h"
 #include <string.h>
+#include "diag.h"
 #include "esp_bt.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -813,7 +814,9 @@ void ble_init(const char *name)
     s_q = xQueueCreate(8, sizeof(ble_msg_t));
     s_evq = xQueueCreate(16, sizeof(ble_ev_t));
 
+    diag_radio(DIAG_RADIO_PORT);
     esp_err_t err = nimble_port_init();
+    diag_radio(DIAG_RADIO_PORT_DONE);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble init failed: %s", esp_err_to_name(err));
         return;
@@ -826,6 +829,7 @@ void ble_init(const char *name)
     int rc = ble_gatts_count_cfg(SVCS);
     if (rc == 0) rc = ble_gatts_add_svcs(SVCS);
     if (rc) ESP_LOGE(TAG, "gatt setup failed: %d", rc);
+    diag_radio(DIAG_RADIO_GATT);
     rc = ble_svc_gap_device_name_set(name);
     if (rc) ESP_LOGW(TAG, "set name: %d", rc);
 
@@ -834,6 +838,7 @@ void ble_init(const char *name)
     ble_npl_callout_init(&s_adv_co, nimble_port_get_dflt_eventq(), adv_retry_fn, NULL);
     ble_npl_callout_init(&s_param_co, nimble_port_get_dflt_eventq(), param_check, NULL);
     nimble_port_freertos_init(host_task);
+    diag_radio(DIAG_RADIO_HOST);
 }
 
 // Before deep sleep: the host stopped and the controller disabled and freed, as IDF asks (the radio is

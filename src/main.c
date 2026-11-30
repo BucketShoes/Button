@@ -44,6 +44,9 @@
 #include "esp_random.h"
 #include "esp_rom_crc.h"
 #include "esp_rtc_time.h"
+#include "driver/usb_serial_jtag.h"
+#include "hal/usb_serial_jtag_ll.h"
+#include "diag.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -1258,6 +1261,7 @@ static bool s_usb_lock_held;
 static void startup_test(void);
 static uint16_t awake_permille(void);
 static void game_save(void);
+static void game_save_as(pwr_t pwr);
 static void game_save_flash(void);
 static void game_flash_clear(void);
 static uint8_t s_last_frame_valid;
@@ -1299,6 +1303,7 @@ static void batt_rest(int mv, uint32_t now)
         return;
     }
     wake_log_batt(mv);
+    diag_ev(DEV_BATT, 0, (uint16_t)mv);
     s_batt_nv = mv * 1000000LL;
     s_batt_mv = mv;
     s_batt_avg_uv = s_batt_avg_mv = 0;
@@ -1391,11 +1396,14 @@ static void usb_enum_window(uint32_t now, uint32_t ms)
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
-    if (on_usb() && !s_usb_seen && usb_lock_mode()) usb_enum_window(now, USB_PLUG_MS);
-    s_usb_seen = on_usb();
-    bool want = usb_lock_mode() && on_usb() && (int32_t)(s_usb_enum_until - now) > 0;
+    bool usb = on_usb();
+    if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
+    if (usb && !s_usb_seen && usb_lock_mode()) usb_enum_window(now, USB_PLUG_MS);
+    s_usb_seen = usb;
+    bool want = usb_lock_mode() && usb && (int32_t)(s_usb_enum_until - now) > 0;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
+    diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
     if (want) esp_pm_lock_acquire(s_usb_lock);
     else esp_pm_lock_release(s_usb_lock);
 }
@@ -1406,7 +1414,14 @@ static void usb_lock_update(uint32_t now)
 // there: the diode charges the cell regardless).
 static bool s_dead_first;  // this start came out of overdischarge: the first dead sleep keeps PWR_EN off
 static bool charge_hold(void) { batt_level(); return on_usb() && s_cell_lvl != BATT_OVER && !s_dead_first; }
-static void pwr_en_apply(void) { gpio_set_level(PIN_PWR_EN, s_periph_on || charge_hold()); }
+static bool s_pwr_en_level;
+static void pwr_en_apply(void)
+{
+    bool on = s_periph_on || charge_hold();
+    gpio_set_level(PIN_PWR_EN, on);
+    if (on != s_pwr_en_level) diag_ev(DEV_PWREN, on, 0);
+    s_pwr_en_level = on;
+}
 
 static void periph_power(bool on)
 {
@@ -1466,6 +1481,7 @@ static uint32_t s_over_timer_ms;  // the next overdischarge sleep's only wake (0
 static void sleep_now(deep_t kind, bool back)
 {
     if (kind == DEEP_OVER) s_cell_lvl = BATT_OVER;  // (before anything below looks at charge_hold)
+    diag_ev(DEV_DEEP, (uint8_t)kind, back);
     s_deep_kind = kind;
     s_deep_check = kind ^ DEEP_CHECK;
     bool press_wake = kind != DEEP_OVER;
@@ -1575,11 +1591,18 @@ static void power_set(pwr_t to, uint32_t now)
         return;
     }
     ESP_LOGI(TAG, "power %s -> %s", PWR_NAME[from], PWR_NAME[to]);
+    diag_ev(DEV_PWR, (uint8_t)from, (uint16_t)to);
     if (to == PWR_ON) intent_set(INTENT_ON);
     if (to == PWR_ON || to == PWR_AUTO) game_flash_clear();  // the live state is the truth again
     if (to == PWR_OFF && (from == PWR_ON || from == PWR_AUTO)) {
         intent_set(INTENT_OFF);
         off_since_mark();
+    }
+    if (to == PWR_OFF) {
+        // Saved as off before the off sound: a reset during it (a brown-out on a loud sound) must come
+        // back off, not as the last loop pass left it (on).
+        if (s_cfg.mode != MODE_TEAMS) s_running = false;  // clocks pause while off
+        game_save_as(PWR_OFF);
     }
     if (to == PWR_OFF || to == PWR_AUTO) {
         if (s_periph_on && to == PWR_OFF && from != PWR_AUTO) {
@@ -1598,9 +1621,7 @@ static void power_set(pwr_t to, uint32_t now)
         } else {
             ble_set_slow(true);
             mesh_set_off(true);
-            if (s_cfg.mode != MODE_TEAMS) s_running = false;  // clocks pause while off
-            game_save();
-            game_save_flash();
+            game_save_flash();  // (the RTC copy was saved as off above)
         }
     } else {
         periph_power(true);
@@ -2120,6 +2141,7 @@ static void volume_apply(void)
     if (v == applied) return;
     if (applied >= 0) ESP_LOGI(TAG, "volume %d (setting %d)", v, s_cfg.volume);
     applied = v;
+    diag_ev(DEV_VOL, 0, (uint16_t)v);
     audio_set_volume(v);
 }
 static int led_level(void)
@@ -2632,16 +2654,17 @@ static RTC_NOINIT_ATTR saved_game_t s_saved;
 
 static uint32_t game_crc(const saved_game_t *g) { return esp_rom_crc32_le(0, (const uint8_t *)g, offsetof(saved_game_t, crc)); }
 
-static void game_save(void)
+static void game_save_as(pwr_t pwr)
 {
     s_saved = (saved_game_t){
-        .magic = SAVED_MAGIC, .mode = s_cfg.mode, .count_up = s_cfg.count_up, .pwr = (uint8_t)s_pwr,
+        .magic = SAVED_MAGIC, .mode = s_cfg.mode, .count_up = s_cfg.count_up, .pwr = (uint8_t)pwr,
         .running = s_running, .fresh = s_fresh, .game_paused = s_game_paused, .game_was_running = s_game_was_running,
         .owner = (int8_t)s_owner, .winner = (int8_t)s_winner, .next_pick = (int8_t)s_next_pick,
         .val = {s_val[0], s_val[1]}, .owned_since = s_owned_since, .rtc_us = esp_rtc_get_time_us(),
     };
     s_saved.crc = game_crc(&s_saved);
 }
+static void game_save(void) { game_save_as(s_pwr); }
 // (rtc_us zeroed in the flash copy, so an unchanged game isn't written again at every sleep.)
 static void game_save_flash(void)
 {
@@ -2713,10 +2736,13 @@ static void radio_start(void)
     if (s_cfg.name[0]) snprintf(name, sizeof name, "%s", s_cfg.name);
     else default_name(name, sizeof name);
     ESP_LOGI(TAG, "radio on (%s)", PWR_NAME[s_pwr]);
+    diag_radio(DIAG_RADIO_START);  // (arms the guard: see diag.h)
     ble_init(name);
+    diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
     mesh_init(on_mesh_cmd);
     publish_config_items();
+    diag_radio(DIAG_RADIO_DONE);
 }
 
 // A wake from overdischarge (app_main, before anything starts). PWR_EN stays off and nothing else is
@@ -2755,6 +2781,7 @@ void app_main(void)
         s_restart_rtc_us = esp_rtc_get_time_us();
     }
     s_boot_check = s_boot_count ^ s_restart_reason ^ BOOT_CHECK;
+    diag_init(s_reset_reason, s_boot_count);
     // Any wake from deep sleep (low battery or shipping mode) counts, whatever woke it: one that
     // isn't a lid press or USB must not come up on.
     bool from_deep = s_reset_reason == ESP_RST_DEEPSLEEP;
@@ -2773,6 +2800,7 @@ void app_main(void)
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
+    diag_persist();
     if (!config_blob_load("line", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     s_intent = (intent_t)config_load_power();
     bool new_firmware = config_firmware_changed();
@@ -2861,6 +2889,7 @@ void app_main(void)
             if (press) show_low_and_sleep(DEEP_DEAD);
             deep_sleep(DEEP_DEAD);
         }
+        diag_ev(DEV_COME, 0, DIAG_COME_DEEP | (uint16_t)(press | plugged << 1) << 8);
         if (plugged && kind != DEEP_SHIP && s_intent == INTENT_ON) power_set(PWR_AUTO, last);
         else if (plugged) power_set(PWR_PEEK, last);
         else if (press && kind != DEEP_DEAD && batt_level() < BATT_DEAD) power_set(PWR_PEEK, last);
@@ -2870,6 +2899,9 @@ void app_main(void)
         bool coming_on = restored >= 0 ? restored != PWR_OFF : new_firmware || s_intent == INTENT_ON;
         int d = batt_deep(!coming_on);
         if (d >= 0) deep_sleep((deep_t)d);
+        diag_ev(DEV_COME, (uint8_t)s_intent, (uint16_t)((restored >= 0 ? DIAG_COME_RESTORED : new_firmware ? DIAG_COME_NEW_FW
+                                               : s_intent == INTENT_ON ? DIAG_COME_INTENT_ON : s_intent == INTENT_SHIP ? DIAG_COME_SHIP
+                                               : DIAG_COME_INTENT_OFF) | (uint16_t)(uint8_t)restored << 8));
         if (restored >= 0) power_set((pwr_t)restored, last);  // a crash, brown-out or USB reset: carry on
         else if (new_firmware || s_intent == INTENT_ON) power_set(PWR_ON, last);
         else if (s_intent == INTENT_SHIP) deep_sleep(DEEP_SHIP);
@@ -3071,5 +3103,11 @@ void app_main(void)
             status_line(now);
         }
         game_save();
+        diag_beat((uint8_t)s_pwr, (uint8_t)((on_usb() ? DIAG_F_USB : 0) | (s_periph_on ? DIAG_F_PERIPH : 0) |
+                                            (s_pwr_en_level ? DIAG_F_PWREN : 0) | (s_last_sound == now ? DIAG_F_AUDIO : 0) |
+                                            (s_radio ? DIAG_F_RADIO : 0) | (s_usb_lock_held ? DIAG_F_USB_LOCK : 0) |
+                                            (usb_serial_jtag_is_connected() ? DIAG_F_USB_HOST : 0)));
+        int test = diag_test_take();
+        if (test) diag_test_run(test);
     }
 }

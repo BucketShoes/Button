@@ -17,6 +17,16 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_BROWNOUT_DET=y
 CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y
 
+# Faults nobody is watching leave a record (src/diag.c keeps events in RTC RAM). The task watchdog
+# panics instead of only printing: a task that keeps the idle task from running for 10 s (the radio
+# start spinning in libphy after a brown-out did, for hours, awake, until the cell was flat) becomes a
+# panic, a core dump to flash (the coredump partition: read it with esptool + esp-coredump), and a
+# software reset. Before, its hardware stage could still reset (TASK_WDT) with nothing saved.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+
 
 
 CONFIG_PARTITION_TABLE_CUSTOM=y

@@ -1,0 +1,54 @@
+// Diagnostics for faults nobody is watching: kept in RTC RAM (through every reset but a power-on), and
+// copied to NVS (key "diag") at the start after an abnormal reset, so a later cell swap doesn't lose it.
+//  - a ring of recent events (power changes, USB, PWR_EN, sounds, radio start, battery readings, deep
+//    sleeps, what each start decided), each with the LP timer in ms;
+//  - a heartbeat written every loop pass and at each radio-start step (where it was if it stops);
+//  - what the brown-out interrupt saw (from IDF's brown-out ISR, just before its reset);
+//  - the radio-start guard: if BLE start-up hasn't finished in DIAG_RADIO_GUARD_MS, a snapshot of the
+//    radio and power registers, then abort() (a panic: core dump to flash, then a software reset, which
+//    starts the radio normally).
+// tools/diag_read.py decodes it from an LP RAM dump (JTAG) or from the NVS copy.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+enum {
+    DEV_BOOT = 1,   // a = esp_reset_reason, b = boot count
+    DEV_COME,       // where the start went: a = pwr_t, b = DIAG_COME_* | restored pwr << 8 (0xff none)
+    DEV_PWR,        // power_set: a = from, b = to
+    DEV_USB,        // a = 1 USB power appeared, 0 went, 2 D+ reconnect (no host frames), 3 lock on, 4 lock off; b = VBUS mV
+    DEV_PWREN,      // a = PWR_EN level
+    DEV_SOUND,      // a = slot, b = notes (0 = stop)
+    DEV_RADIO,      // a = radio-start step (DIAG_RADIO_*)
+    DEV_BATT,       // b = rest reading, mV
+    DEV_DEEP,       // a = deep_t, b = 1 straight back
+    DEV_HANG,       // radio start didn't finish: a = step
+    DEV_BOD_TEST,   // a = test kind
+    DEV_VOL,        // b = volume applied
+};
+enum { DIAG_COME_RESTORED = 1, DIAG_COME_NEW_FW, DIAG_COME_INTENT_ON, DIAG_COME_INTENT_OFF, DIAG_COME_SHIP, DIAG_COME_DEEP };
+enum {
+    DIAG_RADIO_START = 1,  // radio_start, before ble_init
+    DIAG_RADIO_PORT,       // before nimble_port_init (controller + PHY start)
+    DIAG_RADIO_PORT_DONE,  // nimble_port_init returned
+    DIAG_RADIO_GATT,       // services registered
+    DIAG_RADIO_HOST,       // host task started
+    DIAG_RADIO_MESH,       // ble_init returned, before mesh_init
+    DIAG_RADIO_DONE,
+};
+// Heartbeat flags.
+enum {
+    DIAG_F_USB = 1, DIAG_F_PERIPH = 2, DIAG_F_PWREN = 4, DIAG_F_AUDIO = 8, DIAG_F_RADIO = 16,
+    DIAG_F_USB_LOCK = 32, DIAG_F_USB_HOST = 64,
+};
+
+void diag_init(int reset_reason, uint32_t boot_count);  // first thing in app_main
+void diag_persist(void);                                 // once NVS is up: the NVS copy after an abnormal reset
+void diag_ev(uint8_t kind, uint8_t a, uint16_t b);
+void diag_beat(uint8_t pwr, uint8_t flags);              // every loop pass
+void diag_radio(uint8_t step);                           // radio-start steps; DIAG_RADIO_DONE disarms the guard
+// Tests, asked for by writing diag_t.test (JTAG) or from the page: 1 = a real brown-out interrupt
+// (threshold raised above the rail), 2 = the software reset IDF's brown-out ISR does, with its hint.
+// Returns the test asked for (cleared), 0 none.
+int diag_test_take(void);
+void diag_test_run(int kind);

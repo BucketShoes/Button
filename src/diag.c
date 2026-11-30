@@ -1,0 +1,225 @@
+// Diagnostics in RTC RAM: see diag.h.
+#include "diag.h"
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_attr.h"
+#include "esp_brownout.h"
+#include "esp_log.h"
+#include "esp_private/esp_clk.h"
+#include "esp_private/system_internal.h"
+#include "esp_rom_sys.h"
+#include "esp_rtc_time.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hal/brownout_ll.h"
+#include "soc/lp_timer_reg.h"
+#include "soc/rtc.h"
+#include "soc/soc.h"
+#include "sdkconfig.h"
+#include "config.h"
+
+static const char *TAG = "diag";
+
+#define DIAG_RING 48
+#define DIAG_MAGIC 0xD1A90003u  // changes with the layout (tools/diag_read.py)
+#define DIAG_RADIO_GUARD_MS 6000
+
+typedef struct {
+    uint32_t ms;  // LP timer
+    uint8_t kind, a;
+    uint16_t b;
+} diag_ev_t;
+
+typedef struct {
+    uint32_t ms;  // LP timer at the last loop pass or radio step
+    uint8_t pwr, step, flags, pad;
+} diag_hb_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t check;  // magic ^ head ^ count << 16 ^ bod_n ^ hang_n << 8
+    uint16_t head, count;
+    uint32_t boot_reset;    // reset reason of this start
+    diag_ev_t ev[DIAG_RING];
+    diag_hb_t hb;
+    // The last brown-out interrupt (IDF's ISR calls diag_bod just before its software reset).
+    uint32_t bod_n;         // since power-on
+    uint64_t bod_ticks;     // LP timer then, raw (converted at the next start: bod_ms)
+    uint32_t bod_ms;
+    diag_hb_t bod_hb;       // the heartbeat then
+    uint16_t bod_head, bod_pad;
+    uint32_t bod_regs[2];   // brown-out control, raw interrupt
+    // The last radio-start hang.
+    uint32_t hang_n;
+    uint32_t hang_ms;
+    uint8_t hang_step, hang_reset, hang_pad[2];
+    uint32_t hang_regs[8];  // see HANG_REGS
+    uint32_t test;          // a test asked for (diag_test_take), written over JTAG
+} diag_t;
+
+// tools/diag_read.py reads these offsets.
+_Static_assert(offsetof(diag_t, ev) == 16 && offsetof(diag_t, hb) == 400 && offsetof(diag_t, bod_n) == 408 &&
+                   offsetof(diag_t, bod_ticks) == 416 && offsetof(diag_t, bod_hb) == 428 && offsetof(diag_t, bod_head) == 436 &&
+                   offsetof(diag_t, bod_regs) == 440 && offsetof(diag_t, hang_n) == 448 && offsetof(diag_t, hang_regs) == 460 &&
+                   offsetof(diag_t, test) == 492,
+               "diag_t layout changed: update tools/diag_read.py and DIAG_MAGIC");
+static RTC_NOINIT_ATTR diag_t s_diag;
+static bool s_persist;
+static esp_timer_handle_t s_guard;
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static const uint32_t HANG_REGS[8] = {
+    0x600A00C0, 0x600A00CC,  // the RF register libphy polls (bit 8 of 0xCC never set in the hang)
+    0x600B2C00, 0x600B2C10,  // LP_ANA: brown-out mode0 control, raw interrupts
+    0x60096110,              // PCR SYSCLK_CONF
+    0x600AF018,              // MODEM_LPCON clock config
+    0x600B0068, 0x600B007C,  // PMU (differed between the stuck and the healthy state)
+};
+
+static inline IRAM_ATTR uint32_t seal_of(void)
+{
+    return s_diag.magic ^ s_diag.head ^ ((uint32_t)s_diag.count << 16) ^ s_diag.bod_n ^ (s_diag.hang_n << 8);
+}
+static inline IRAM_ATTR void seal(void) { s_diag.check = seal_of(); }
+
+static uint32_t lp_ms(void) { return (uint32_t)(esp_rtc_get_time_us() / 1000); }
+
+// From IDF's brown-out ISR (IRAM, flash may be off: registers and RTC RAM only).
+static void IRAM_ATTR diag_bod(void)
+{
+    REG_SET_BIT(LP_TIMER_UPDATE_REG, LP_TIMER_MAIN_TIMER_UPDATE);
+    uint32_t lo = REG_READ(LP_TIMER_MAIN_BUF0_LOW_REG), hi = REG_READ(LP_TIMER_MAIN_BUF0_HIGH_REG) & 0xFFFF;
+    s_diag.bod_ticks = ((uint64_t)hi << 32) | lo;
+    s_diag.bod_ms = 0;
+    s_diag.bod_hb = s_diag.hb;
+    s_diag.bod_head = s_diag.head;
+    s_diag.bod_regs[0] = REG_READ(0x600B2C00);
+    s_diag.bod_regs[1] = REG_READ(0x600B2C10);
+    s_diag.bod_n++;
+    seal();
+}
+
+static void print(void)
+{
+    if (s_diag.bod_n)
+        ESP_LOGW(TAG, "brown-outs since power-on %lu; the last at %lu ms: pwr %d, step %d, flags 0x%02x, beat %lu ms",
+                 (unsigned long)s_diag.bod_n, (unsigned long)s_diag.bod_ms, s_diag.bod_hb.pwr, s_diag.bod_hb.step,
+                 s_diag.bod_hb.flags, (unsigned long)s_diag.bod_hb.ms);
+    if (s_diag.hang_n)
+        ESP_LOGW(TAG, "radio-start hangs %lu; the last at %lu ms, step %d, after reset %d; 0x600A00CC %08lx",
+                 (unsigned long)s_diag.hang_n, (unsigned long)s_diag.hang_ms, s_diag.hang_step, s_diag.hang_reset,
+                 (unsigned long)s_diag.hang_regs[1]);
+    int n = s_diag.count < 16 ? s_diag.count : 16;
+    for (int i = n; i > 0; i--) {
+        const diag_ev_t *e = &s_diag.ev[(s_diag.head + DIAG_RING - i) % DIAG_RING];
+        ESP_LOGI(TAG, "  %10lu ms  ev %d  %d  %d", (unsigned long)e->ms, e->kind, e->a, e->b);
+    }
+}
+
+void diag_init(int reset_reason, uint32_t boot_count)
+{
+    bool valid = s_diag.magic == DIAG_MAGIC && s_diag.check == seal_of() && s_diag.head < DIAG_RING &&
+                 s_diag.count <= DIAG_RING;
+    if (reset_reason == ESP_RST_POWERON || !valid) {
+        memset(&s_diag, 0, sizeof s_diag);
+        s_diag.magic = DIAG_MAGIC;
+        seal();
+    }
+    // A brown-out's LP time, raw in the ISR, in ms now that the slow clock's calibration is known.
+    if (s_diag.bod_n && !s_diag.bod_ms && s_diag.bod_ticks)
+        s_diag.bod_ms = (uint32_t)((((s_diag.bod_ticks >> 8) * esp_clk_slowclk_cal_get()) >> (RTC_CLK_CAL_FRACT - 8)) / 1000);
+    s_persist = reset_reason == ESP_RST_BROWNOUT || reset_reason == ESP_RST_PANIC || reset_reason == ESP_RST_INT_WDT ||
+                reset_reason == ESP_RST_TASK_WDT || reset_reason == ESP_RST_WDT;
+    s_diag.boot_reset = (uint32_t)reset_reason;
+    s_diag.hb.step = 0;
+    diag_ev(DEV_BOOT, (uint8_t)reset_reason, (uint16_t)boot_count);
+    esp_brownout_register_callback(diag_bod);
+    print();
+}
+
+void diag_persist(void)
+{
+    if (!s_persist) return;
+    s_persist = false;
+    config_blob_save("diag", &s_diag, sizeof s_diag);
+    ESP_LOGW(TAG, "abnormal reset (%lu): diagnostics copied to NVS", (unsigned long)s_diag.boot_reset);
+}
+
+void diag_ev(uint8_t kind, uint8_t a, uint16_t b)
+{
+    uint32_t ms = lp_ms();
+    taskENTER_CRITICAL(&s_mux);
+    s_diag.ev[s_diag.head] = (diag_ev_t){.ms = ms, .kind = kind, .a = a, .b = b};
+    s_diag.head = (s_diag.head + 1) % DIAG_RING;
+    if (s_diag.count < DIAG_RING) s_diag.count++;
+    seal();
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+void diag_beat(uint8_t pwr, uint8_t flags)
+{
+    s_diag.hb.ms = lp_ms();
+    s_diag.hb.pwr = pwr;
+    s_diag.hb.flags = flags;
+}
+
+// The guard (esp_timer task, above the game loop's priority, so it runs while that spins).
+static void guard_fired(void *arg)
+{
+    s_diag.hang_n++;
+    s_diag.hang_ms = lp_ms();
+    s_diag.hang_step = s_diag.hb.step;
+    s_diag.hang_reset = (uint8_t)s_diag.boot_reset;
+    for (int i = 0; i < 8; i++) s_diag.hang_regs[i] = REG_READ(HANG_REGS[i]);
+    seal();
+    diag_ev(DEV_HANG, s_diag.hang_step, (uint16_t)s_diag.boot_reset);
+    ESP_LOGE(TAG, "radio start hung at step %d (start after reset %lu): 0x600A00CC = %08lx; aborting for a core dump",
+             s_diag.hang_step, (unsigned long)s_diag.boot_reset, (unsigned long)s_diag.hang_regs[1]);
+    abort();
+}
+
+void diag_radio(uint8_t step)
+{
+    s_diag.hb.step = step == DIAG_RADIO_DONE ? 0 : step;
+    s_diag.hb.ms = lp_ms();
+    diag_ev(DEV_RADIO, step, 0);
+    if (step == DIAG_RADIO_START) {
+        if (!s_guard) {
+            const esp_timer_create_args_t a = {.callback = guard_fired, .name = "radio_guard"};
+            esp_timer_create(&a, &s_guard);
+        }
+        if (s_guard) esp_timer_start_once(s_guard, DIAG_RADIO_GUARD_MS * 1000ULL);
+    } else if (step == DIAG_RADIO_DONE && s_guard) {
+        esp_timer_stop(s_guard);
+    }
+}
+
+int diag_test_take(void)
+{
+    int t = (int)s_diag.test;
+    if (t) s_diag.test = 0;
+    return t >= 1 && t <= 2 ? t : 0;
+}
+
+void diag_test_run(int kind)
+{
+    diag_ev(DEV_BOD_TEST, (uint8_t)kind, 0);
+    if (kind == 1) {
+        // A real brown-out interrupt at a good supply: the threshold above the rail (level 0, the highest;
+        // 2 is 3.27 V). The detector then acts as it would on a sag (RF and flash power-down), and IDF's ISR resets.
+        ESP_LOGW(TAG, "test: brown-out threshold raised to level 0");
+        vTaskDelay(pdMS_TO_TICKS(50));
+        brownout_ll_set_threshold(0);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        brownout_ll_set_threshold(CONFIG_ESP_BROWNOUT_DET_LVL);
+        ESP_LOGW(TAG, "test: no brown-out at level 0 (the rail is above it); threshold back to %d", CONFIG_ESP_BROWNOUT_DET_LVL);
+    } else if (kind == 2) {
+        ESP_LOGW(TAG, "test: the software reset IDF's brown-out ISR does, with its hint");
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_reset_reason_set_hint(ESP_RST_BROWNOUT);
+        esp_rom_software_reset_system();
+    }
+}
