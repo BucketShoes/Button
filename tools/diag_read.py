@@ -1,7 +1,8 @@
 """Decode the button's diagnostics (src/diag.c, diag_t) from an LP RAM dump or the NVS copy.
 
     py tools/diag_read.py lp.bin            LP RAM read over JTAG (0x50000000, any length that holds it)
-    py tools/diag_read.py diag_blob.bin     the "diag" NVS blob, as bytes
+    py tools/diag_read.py nvs.bin           the NVS partition (esptool read-flash 0x9000 0x6000 nvs.bin):
+                                            the fault list, each entry with its wake log
 
 The record is found by its magic, so the address doesn't matter. Keep the layout in step with diag.c.
 """
@@ -53,15 +54,38 @@ def event(kind, a, b):
     return 'kind %d: %d %d' % (kind, a, b)
 
 
-def main(path):
-    d = open(path, 'rb').read()
-    o = d.find(struct.pack('<I', MAGIC))
-    if o < 0:
-        sys.exit('no diagnostics record in %s' % path)
-    b = d[o:]
+WLOG_DEEP = ['ship', 'low', 'dead', 'over']
+
+
+def went(w):
+    r = ' +radio' if w & 0x80 else ''
+    w &= 0x7f
+    if w == 0: return 'running' + r
+    if 1 <= w <= 4: return 'deep ' + WLOG_DEEP[w - 1] + r
+    if 5 <= w <= 8: return 'back ' + WLOG_DEEP[w - 5] + r
+    return {9: 'peek', 10: 'on', 11: 'off', 12: 'auto'}.get(w, str(w)) + r
+
+
+def wake_log(b):
+    """The wake log characteristic's value (main.c wake_log_read): v1, count, size, 0, LP ms now, entries."""
+    if len(b) < 8 or b[0] != 1:
+        print('  (no wake log)')
+        return
+    n, size = b[1], b[2]
+    now, = struct.unpack_from('<I', b, 4)
+    print('  wake log, LP time then %.1f s, oldest first:' % (now / 1000))
+    for i in range(n):
+        ms, rs, cause, pins, frm, w, mv10, awake = struct.unpack_from('<IBBBBBBH', b, 8 + i * size)
+        print('    %9.1f s  reset %-10s cause %2d pins %02x from %x/%d  went %-14s %s  awake %d ms'
+              % (ms / 1000, name(RESET, rs), cause, pins, frm & 15, frm >> 4, went(w),
+                 '%d mV' % (2500 + mv10 * 10) if mv10 else '-', awake))
+
+
+def diag(b):
     magic, check, head, count, boot_reset = struct.unpack_from('<IIHHI', b, 0)
     if head >= RING or count > RING:
-        sys.exit('record looks corrupt (head %d, count %d)' % (head, count))
+        print('record looks corrupt (head %d, count %d)' % (head, count))
+        return
     print('this start: reset %s; %d events' % (name(RESET, boot_reset), count))
     print('heartbeat: %s' % hb(b, 400))
     bod_n, = struct.unpack_from('<I', b, 408)
@@ -82,6 +106,32 @@ def main(path):
         ms, kind, a, bb = struct.unpack_from('<IBBH', b, 16 + 8 * ((head + RING - count + i) % RING))
         mark = '  <- brown-out after this' if bod_n and (head + RING - count + i + 1) % RING == bod_head and i < count else ''
         print('  %10.1f s  %s%s' % (ms / 1000, event(kind, a, bb), mark))
+
+
+
+FAULT_MAGIC = 0xFA017001
+FAULT_WLOG = 256
+
+
+def main(path):
+    d = open(path, 'rb').read()
+    faults = []
+    o = d.find(struct.pack('<I', FAULT_MAGIC))
+    while o >= 0:
+        faults.append(o)
+        o = d.find(struct.pack('<I', FAULT_MAGIC), o + 4)
+    if faults:
+        for o in sorted(faults, key=lambda o: struct.unpack_from('<I', d, o + 4)[0]):
+            index, wlen = struct.unpack_from('<II', d, o + 4)
+            print('=== fault %d' % (index + 1))
+            wake_log(d[o + 12:o + 12 + wlen])
+            diag(d[o + 12 + FAULT_WLOG:])
+            print()
+        return
+    o = d.find(struct.pack('<I', MAGIC))
+    if o < 0:
+        sys.exit('no diagnostics record or fault list in %s' % path)
+    diag(d[o:])
 
 
 if __name__ == '__main__':

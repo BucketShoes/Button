@@ -1,5 +1,6 @@
 // Diagnostics for faults nobody is watching: kept in RTC RAM (through every reset but a power-on), and
-// copied to NVS (key "diag") at the start after an abnormal reset, so a later cell swap doesn't lose it.
+// added to a fault list in NVS at the start after an abnormal reset (the first 10 kept, then nothing more
+// written), so a later cell swap doesn't lose it and a repeating fault doesn't overwrite how it started.
 //  - a ring of recent events (power changes, USB, PWR_EN, sounds, radio start, battery readings, deep
 //    sleeps, what each start decided), each with the LP timer in ms;
 //  - a heartbeat written every loop pass and at each radio-start step (where it was if it stops);
@@ -10,6 +11,7 @@
 // tools/diag_read.py decodes it from an LP RAM dump (JTAG) or from the NVS copy.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 enum {
@@ -53,7 +55,10 @@ enum {
 };
 
 void diag_init(int reset_reason, uint32_t boot_count);  // first thing in app_main
-void diag_persist(void);                                 // once NVS is up: the NVS copy after an abnormal reset
+// Once NVS is up: after an abnormal reset, add the record and the wake log (wlog: its characteristic value)
+// to the fault list in NVS, if it isn't full (the first 10 since it was cleared are kept; see diag.c).
+void diag_persist(const uint8_t *wlog, size_t wlog_len);
+void diag_clear(void);  // the RTC record and the fault list: a new firmware image, default settings
 void diag_ev(uint8_t kind, uint8_t a, uint16_t b);
 void diag_beat(uint8_t pwr, uint8_t flags);              // every loop pass
 void diag_radio(uint8_t step);                           // radio-start steps; DIAG_RADIO_DONE disarms the guard

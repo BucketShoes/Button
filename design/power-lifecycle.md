@@ -112,3 +112,5 @@ What the firmware does now (`s_rec_n` in `src/main.c`, each step a `DEV_REC` dia
 - The radio starting clears the count. So does turning it on with a press, which tries the radio again.
 
 PWR_EN (IO5) is at the weakest pad drive (about 5 mA), awake and in the deep-sleep hold, to rule out a hard step on VSYS and 3V3_SW.
+
+Fault list (diagnostics): each abnormal reset (brown-out, panic, watchdog) adds the RTC diagnostics record and the wake log, as they were at that reset, to a list in NVS (`f0`..`f9`). It keeps the first 10 and then writes nothing more, so a repeating fault can't wear the flash and the first one, which shows how it started, is kept. A new firmware image and default settings (BOOT 8 s, or the page) clear it, with the RTC record and the wake log. It replaces the single "diag" copy, which every abnormal reset overwrote. Read it with `esptool read-flash 0x9000 0x6000 nvs.bin` and `tools/diag_read.py nvs.bin`.

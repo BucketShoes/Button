@@ -140,12 +140,60 @@ void diag_init(int reset_reason, uint32_t boot_count)
     print();
 }
 
-void diag_persist(void)
+// The fault list in NVS: the first FAULT_MAX abnormal resets since it was last cleared, each with the
+// diagnostics record and the wake log as they were at that reset. A list, not a ring: once full nothing more
+// is written, so a fault that repeats forever can't wear the flash, and the first faults (the ones that
+// say how it started) are kept. Cleared by diag_clear (a new firmware image, default settings).
+// Keys "f0".."f9", and "fn" the number used. tools/diag_read.py finds the entries by FAULT_MAGIC in a dump
+// of the NVS partition (blob data sits contiguous in it).
+#define FAULT_MAGIC 0xFA017001u
+#define FAULT_MAX 10
+#define FAULT_WLOG 256
+typedef struct {
+    uint32_t magic, index, wlog_len;
+    uint8_t wlog[FAULT_WLOG];  // the wake log characteristic's value (main.c wake_log_read)
+    diag_t diag;
+} fault_t;
+
+void diag_persist(const uint8_t *wlog, size_t wlog_len)
 {
     if (!s_persist) return;
     s_persist = false;
-    config_blob_save("diag", &s_diag, sizeof s_diag);
-    ESP_LOGW(TAG, "abnormal reset (%lu): diagnostics copied to NVS", (unsigned long)s_diag.boot_reset);
+    uint8_t n = 0;
+    config_blob_load("fn", &n, 1);
+    if (n >= FAULT_MAX) {
+        ESP_LOGW(TAG, "abnormal reset (%lu): the fault list is full (%d), not saved", (unsigned long)s_diag.boot_reset, n);
+        return;
+    }
+    fault_t *f = calloc(1, sizeof *f);
+    if (!f) return;
+    f->magic = FAULT_MAGIC;
+    f->index = n;
+    f->wlog_len = wlog_len > FAULT_WLOG ? FAULT_WLOG : wlog_len;
+    if (wlog) memcpy(f->wlog, wlog, f->wlog_len);
+    f->diag = s_diag;
+    char key[4] = {'f', (char)('0' + n), 0};
+    config_blob_save(key, f, sizeof *f);
+    free(f);
+    n++;
+    config_blob_save("fn", &n, 1);
+    ESP_LOGW(TAG, "abnormal reset (%lu): saved as fault %d of %d in NVS", (unsigned long)s_diag.boot_reset, n, FAULT_MAX);
+}
+
+void diag_clear(void)
+{
+    memset(&s_diag, 0, sizeof s_diag);
+    s_diag.magic = DIAG_MAGIC;
+    seal();
+    s_persist = false;
+    char key[4] = {'f', '0', 0};
+    for (int i = 0; i < FAULT_MAX; i++) {
+        key[1] = (char)('0' + i);
+        config_blob_erase(key);
+    }
+    config_blob_erase("fn");
+    config_blob_erase("diag");  // (the single copy before the list)
+    ESP_LOGI(TAG, "diagnostics and the fault list cleared");
 }
 
 void diag_ev(uint8_t kind, uint8_t a, uint16_t b)

@@ -1252,6 +1252,12 @@ static void wake_log_went(int went)
     int64_t ms = esp_timer_get_time() / 1000;
     s_wlog_cur->awake_ms = ms > 65535 ? 65535 : (uint16_t)ms;
 }
+static void wake_log_clear(void)
+{
+    s_wlog_head = s_wlog_count = 0;
+    s_wlog_check = WLOG_CHECK;
+    s_wlog_cur = NULL;
+}
 static void wake_log_batt(int mv)
 {
     if (s_wlog_cur && mv > 2500) s_wlog_cur->mv10 = mv >= 5050 ? 255 : (uint8_t)((mv - 2500) / 10);
@@ -2072,6 +2078,8 @@ static void factory_reset(uint32_t now)
     config_blob_save("line", &s_line, sizeof s_line);
     apply_config(&d, now);
     game_reset(now);
+    diag_clear();  // the diagnostics start clean with the settings
+    wake_log_clear();
     AUDIO_PLAY(SLOT_EVENT, SND_FACTORY);
     ESP_LOGI(TAG, "default settings restored");
 }
@@ -2951,22 +2959,14 @@ void app_main(void)
     s_boot_check = s_boot_count ^ s_restart_reason ^ BOOT_CHECK;
     diag_init(s_reset_reason, s_boot_count);
     diag_set_hang_hook(rec_on_hang);
-    // Radio-start fault recovery (see s_rec_n). The start after the fault's panic reset deep-sleeps first,
-    // before anything else is started (no radio, PWR_EN off, the LED pad reset to an input), waking only on
-    // the timer; its wake carries on as that panic reset would have.
+    // Radio-start fault recovery (see s_rec_n). The start after the fault's panic reset deep-sleeps (below,
+    // once the fault is saved), waking only on the timer; that wake carries on as the panic reset would have.
     if (s_reset_reason == ESP_RST_POWERON || !rec_valid()) rec_set(0, 0);
     if (s_reset_reason == ESP_RST_DEEPSLEEP && s_rec_slept == 1) {
         rec_set(s_rec_n, 2);
         diag_ev(DEV_REC, DIAG_REC_WOKE, (uint16_t)s_rec_n);
         ESP_LOGW(TAG, "radio fault %lu: out of the recovery sleep", (unsigned long)s_rec_n);
         s_reset_reason = ESP_RST_PANIC;
-    } else if (s_rec_n && s_rec_slept == 0 && s_reset_reason != ESP_RST_DEEPSLEEP) {
-        rec_set(s_rec_n, 1);
-        diag_ev(DEV_REC, DIAG_REC_SLEEP, (uint16_t)s_rec_n);
-        ESP_LOGW(TAG, "radio fault %lu in a row: recovery deep sleep %d ms", (unsigned long)s_rec_n, REC_SLEEP_MS);
-        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-        esp_sleep_enable_timer_wakeup((uint64_t)REC_SLEEP_MS * 1000);
-        esp_deep_sleep_start();
     }
     // Any wake from deep sleep (low battery or shipping mode) counts, whatever woke it: one that
     // isn't a lid press or USB must not come up on.
@@ -2987,10 +2987,28 @@ void app_main(void)
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
     over_restore();  // (before the first reading)
-    diag_persist();
+    bool new_firmware = config_firmware_changed();
+    if (new_firmware) {
+        // A new image starts its diagnostics clean: the RTC record, the fault list, the wake log, the fault count.
+        diag_clear();
+        wake_log_clear();
+        rec_set(0, 0);
+    } else {
+        uint8_t wlog[8 + WAKE_LOG_N * sizeof(wake_log_t)];
+        diag_persist(wlog, wake_log_read(wlog, sizeof wlog));  // (after an abnormal reset only)
+    }
+    if (s_rec_n && s_rec_slept == 0 && s_reset_reason != ESP_RST_DEEPSLEEP) {
+        // The start after a radio fault's panic: deep sleep before anything else starts (no radio; PWR_EN
+        // driven low, then held low by its pull-down), only the timer armed.
+        rec_set(s_rec_n, 1);
+        diag_ev(DEV_REC, DIAG_REC_SLEEP, (uint16_t)s_rec_n);
+        ESP_LOGW(TAG, "radio fault %lu in a row: recovery deep sleep %d ms", (unsigned long)s_rec_n, REC_SLEEP_MS);
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+        esp_sleep_enable_timer_wakeup((uint64_t)REC_SLEEP_MS * 1000);
+        esp_deep_sleep_start();
+    }
     if (!config_blob_load("line", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     s_intent = (intent_t)config_load_power();
-    bool new_firmware = config_firmware_changed();
     awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
     if (s_reset_reason == ESP_RST_BROWNOUT) {
         // Don't brown out again on the startup sound: half amplitude (-6 dB) and 50 % LED duty
