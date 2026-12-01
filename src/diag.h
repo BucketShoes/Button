@@ -31,12 +31,12 @@ enum {
     DEV_REC,        // radio-start fault recovery (main.c, rec_*): a = DIAG_REC_*, b = faults in a row
 };
 enum {
-    DIAG_REC_CLEAR = 0,  // the radio started: faults in a row back to 0
+    DIAG_REC_CLEAR = 0,  // the radio started after a fault in the current run (the count stays: a 10 min window)
     DIAG_REC_SLEEP,      // the recovery deep sleep, the start after the fault's panic reset
     DIAG_REC_WOKE,       // out of it: carrying on as after the fault
     DIAG_REC_LIGHTS,     // second fault in a row: the on-style start (displays, LEDs, then the radio)
-    DIAG_REC_BLOCKED,    // third in a row (or the first with the battery low or worse): radio left off
-    DIAG_REC_USER_ON,    // turned on by a press: the radio is tried again, count cleared
+    DIAG_REC_BLOCKED,    // third in a run (kept until a press turns it on), or any with the battery low or worse: no radio
+    DIAG_REC_USER_ON,    // turned on by a press: the block and the count cleared, the radio tried again
 };
 enum { DIAG_COME_RESTORED = 1, DIAG_COME_NEW_FW, DIAG_COME_INTENT_ON, DIAG_COME_INTENT_OFF, DIAG_COME_SHIP, DIAG_COME_DEEP };
 enum {

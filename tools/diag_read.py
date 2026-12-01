@@ -18,7 +18,7 @@ DEEP = ['shipping', 'low', 'dead', 'over']
 COME = {1: 'restored', 2: 'new firmware', 3: 'intent on', 4: 'intent off', 5: 'shipping', 6: 'deep-sleep wake'}
 RADIO = {1: 'start', 2: 'nimble_port_init', 3: 'port init done', 4: 'gatt', 5: 'host task', 6: 'mesh', 7: 'done'}
 USB = {0: 'power gone', 1: 'power appeared', 3: 'awake-for-USB lock on', 4: 'awake-for-USB lock off'}
-REC = ['radio started, count cleared', 'recovery deep sleep', 'woke from recovery sleep', 'on-style start (lights, then radio)',
+REC = ['radio started after a fault', 'recovery deep sleep', 'woke from recovery sleep', 'on-style start (lights, then radio)',
        'radio left off', 'turned on by a press: radio tried again']
 FLAGS = ['usb', 'periph', 'pwr_en', 'audio', 'radio', 'usb_lock', 'usb_host']
 

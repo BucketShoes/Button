@@ -43,6 +43,7 @@
 #include "esp_pm.h"
 #include "esp_random.h"
 #include "esp_rom_crc.h"
+#include "esp_rom_sys.h"
 #include "esp_rtc_time.h"
 #include "driver/usb_serial_jtag.h"
 #include "hal/usb_serial_jtag_ll.h"
@@ -1374,43 +1375,57 @@ static bool on_usb(void) { return s_usb; }
 // Radio-start faults. The guard (diag.c) catches a radio start that hasn't finished in 6 s (libphy polling
 // an RF ready bit that never sets: ram_set_chan_freq_sw_start, 0x600A00CC bit 8) and aborts: a panic, a
 // core dump, a reset. That reset alone didn't clear it: units went round hang, abort, reset, hang for
-// hours. So each fault in a row escalates (s_rec_n, in RTC RAM with a check word; a power-on clears it):
+// hours. So faults close together escalate. s_rec_n counts faults each within REC_WINDOW_MS of the one
+// before (a fault later than that starts the count at 1 again; a radio that starts doesn't reset it, so a
+// fault, start, fault, start run still escalates). In RTC RAM with a check word; a power-on clears it.
 //   every fault  the start after the panic first deep-sleeps REC_SLEEP_MS with nothing armed but the timer
 //                (the PMU powers the HP and modem domains down), then carries on as after the fault
 //   1st          then as usual: the radio starts RADIO_START_DELAY_MS after the start-up
 //   2nd          an on-style start: peripherals, displays and LEDs lit (no sound), the radio started with
 //                them on, then back to the mode it was in
-//   3rd          the radio is left off, and it goes to off (shipping and the battery's deep sleeps as usual)
-// With the battery low or worse, any fault leaves the radio off. The radio starting clears the count; so
-// does turning it on with a press (which tries the radio again).
-#define REC_SLEEP_MS        1000
+//   3rd          blocked (s_rec_blocked, kept until a press turns it on): no radio, and off becomes the low
+//                battery's deep sleep (a press peeks as from there; batt_deep)
+// With the battery low or worse, a fault in the current run leaves the radio off for that start.
+#define REC_SLEEP_MS         1000
+#define REC_WINDOW_MS        (10u * 60 * 1000)
 #define RADIO_START_DELAY_MS 500
-static RTC_NOINIT_ATTR uint32_t s_rec_n, s_rec_slept, s_rec_check;  // slept: 0 not yet, 1 in it, 2 done
+static RTC_NOINIT_ATTR uint32_t s_rec_n, s_rec_slept, s_rec_last_ms, s_rec_blocked, s_rec_check;  // slept: 0 not yet, 1 in it, 2 done
 #define REC_CHECK 0x5EC0FE12u
 static bool s_radio_block;           // the radio is not to start (see above)
 static uint32_t s_radio_not_before;  // local ms: the radio's earliest start this boot
-static bool rec_valid(void) { return s_rec_check == (s_rec_n ^ (s_rec_slept << 16) ^ REC_CHECK); }
-static void rec_set(uint32_t n, uint32_t slept)
+static uint32_t rec_seal(void) { return s_rec_n ^ (s_rec_slept << 16) ^ s_rec_last_ms ^ (s_rec_blocked << 24) ^ REC_CHECK; }
+static bool rec_valid(void) { return s_rec_check == rec_seal(); }
+static void rec_reset(void)
 {
-    s_rec_n = n;
+    s_rec_n = s_rec_slept = s_rec_last_ms = s_rec_blocked = 0;
+    s_rec_check = rec_seal();
+}
+static void rec_slept_set(uint32_t slept)
+{
     s_rec_slept = slept;
-    s_rec_check = n ^ (slept << 16) ^ REC_CHECK;
+    s_rec_check = rec_seal();
 }
-static uint32_t rec_n(void) { return rec_valid() ? s_rec_n : 0; }
+static uint32_t lp_now_ms(void) { return (uint32_t)(esp_rtc_get_time_us() / 1000); }
+// Faults in the current run: 0 once REC_WINDOW_MS has passed since the last.
+static uint32_t rec_n(void) { return rec_valid() && lp_now_ms() - s_rec_last_ms < REC_WINDOW_MS ? s_rec_n : 0; }
 // From the guard, just before its abort (esp_timer task).
-static void rec_on_hang(void) { rec_set(rec_n() + 1, 0); }
-static void rec_clear(uint8_t why)
+static void rec_on_hang(void)
 {
-    if (rec_n()) diag_ev(DEV_REC, why, (uint16_t)rec_n());
-    rec_set(0, 0);
+    s_rec_n = rec_n() + 1;
+    s_rec_last_ms = lp_now_ms();
+    s_rec_slept = 0;
+    if (s_rec_n >= 3) s_rec_blocked = 1;
+    s_rec_check = rec_seal();
 }
+static bool rec_blocked(void) { return rec_valid() && s_rec_blocked; }
 // Turned on by a press: try the radio again.
 static void rec_user_on(void)
 {
-    if (!s_radio_block && !rec_n()) return;
-    ESP_LOGW(TAG, "turned on: radio allowed again (faults in a row were %lu)", (unsigned long)rec_n());
+    if (!s_radio_block && !rec_blocked() && !rec_n()) return;
+    ESP_LOGW(TAG, "turned on: radio allowed again (faults in a row %lu)", (unsigned long)rec_n());
+    diag_ev(DEV_REC, DIAG_REC_USER_ON, (uint16_t)rec_n());
     s_radio_block = false;
-    rec_clear(DIAG_REC_USER_ON);
+    rec_reset();
 }
 
 // The battery estimate: an estimate of the cell's open-circuit voltage, held as a peak of the readings.
@@ -1558,10 +1573,32 @@ static void usb_lock_update(uint32_t now)
 static bool s_dead_first;  // this start came out of overdischarge: the first dead sleep keeps PWR_EN off
 static bool charge_hold(void) { batt_level(); return on_usb() && s_cell_lvl != BATT_OVER && !s_dead_first; }
 static bool s_pwr_en_level;
+// PWR_EN drives AO3400 gate (100k pull-down), which pulls the AO3401 gates (100k pull-ups) of VSYS and
+// 3V3_SW. 3V3_SW's 10.2 uF, discharged while off, shares charge with the MCU rail's ~25 uF when it closes:
+// on its own that's about 3.3 V x 25 / 35 = 2.3 V, under the brown-out detector's 2.51 V, unless the LDO
+// fills it as fast. So a rise goes through the pad's pull-up first (about 45k against the 100k pull-down:
+// about 2.3 V on the AO3400 gate, a time constant of some tens of us), crossing the threshold slowly, and
+// only then the drive (weakest, see power_pins_init). The fall is driven at once.
+#define PWR_EN_SOFT_US 200
+static bool s_pwr_en_out;  // the level PWR_EN is driven to now
+static void pwr_en_write(bool on)
+{
+    if (on && !s_pwr_en_out) {
+        gpio_set_level(PIN_PWR_EN, 1);  // (the output register, for when it's an output again)
+        gpio_set_direction(PIN_PWR_EN, GPIO_MODE_INPUT);
+        gpio_pullup_en(PIN_PWR_EN);
+        esp_rom_delay_us(PWR_EN_SOFT_US);
+        gpio_set_direction(PIN_PWR_EN, GPIO_MODE_OUTPUT);
+        gpio_pullup_dis(PIN_PWR_EN);
+    } else {
+        gpio_set_level(PIN_PWR_EN, on);
+    }
+    s_pwr_en_out = on;
+}
 static void pwr_en_apply(void)
 {
     bool on = s_periph_on || charge_hold();
-    gpio_set_level(PIN_PWR_EN, on);
+    pwr_en_write(on);
     if (on != s_pwr_en_level) diag_ev(DEV_PWREN, on, 0);
     s_pwr_en_level = on;
 }
@@ -1570,7 +1607,7 @@ static void periph_power(bool on)
 {
     if (on == s_periph_on) return;
     if (on) {
-        gpio_set_level(PIN_PWR_EN, 1);
+        pwr_en_write(true);
         vTaskDelay(pdMS_TO_TICKS(30));  // rails settle; GN1650 power-up
         display_init();
         s_last_frame_valid = 0;
@@ -1596,7 +1633,7 @@ static void periph_power(bool on)
 static int read_batt_rest(void)
 {
     if (s_periph_on) return sense_vsys_mv();
-    gpio_set_level(PIN_PWR_EN, 1);
+    pwr_en_write(true);
     vTaskDelay(pdMS_TO_TICKS(50));  // divider filter is ~5 ms; the LED caps charge too
     int mv = sense_vsys_mv_n(REST_SAMPLES);  // (PWR_EN on: VSYS is the cell)
     pwr_en_apply();
@@ -1729,7 +1766,7 @@ static int batt_deep(bool off)
 {
     batt_level_t l = batt_level();
     if (l >= BATT_DEAD) return DEEP_DEAD;  // (overdischarge only after a run of readings: deep_sleep; a press there shows "bAtt Lo")
-    if (off && (l == BATT_LOW || (!on_usb() && long_off()))) return DEEP_LOW;
+    if (off && (l == BATT_LOW || s_radio_block || (!on_usb() && long_off()))) return DEEP_LOW;  // (radio blocked: rec_*)
     return -1;
 }
 
@@ -2908,7 +2945,7 @@ static void radio_start(void)
     mesh_init(on_mesh_cmd);
     publish_config_items();
     diag_radio(DIAG_RADIO_DONE);
-    rec_clear(DIAG_REC_CLEAR);  // it started: faults in a row back to 0
+    if (rec_n()) diag_ev(DEV_REC, DIAG_REC_CLEAR, (uint16_t)rec_n());  // started (the run's count stays: REC_WINDOW_MS)
 }
 
 // A wake from overdischarge (app_main, before anything starts). PWR_EN stays off and nothing else is
@@ -2961,9 +2998,9 @@ void app_main(void)
     diag_set_hang_hook(rec_on_hang);
     // Radio-start fault recovery (see s_rec_n). The start after the fault's panic reset deep-sleeps (below,
     // once the fault is saved), waking only on the timer; that wake carries on as the panic reset would have.
-    if (s_reset_reason == ESP_RST_POWERON || !rec_valid()) rec_set(0, 0);
+    if (s_reset_reason == ESP_RST_POWERON || !rec_valid()) rec_reset();
     if (s_reset_reason == ESP_RST_DEEPSLEEP && s_rec_slept == 1) {
-        rec_set(s_rec_n, 2);
+        rec_slept_set(2);
         diag_ev(DEV_REC, DIAG_REC_WOKE, (uint16_t)s_rec_n);
         ESP_LOGW(TAG, "radio fault %lu: out of the recovery sleep", (unsigned long)s_rec_n);
         s_reset_reason = ESP_RST_PANIC;
@@ -2992,7 +3029,7 @@ void app_main(void)
         // A new image starts its diagnostics clean: the RTC record, the fault list, the wake log, the fault count.
         diag_clear();
         wake_log_clear();
-        rec_set(0, 0);
+        rec_reset();
     } else {
         uint8_t wlog[8 + WAKE_LOG_N * sizeof(wake_log_t)];
         diag_persist(wlog, wake_log_read(wlog, sizeof wlog));  // (after an abnormal reset only)
@@ -3000,7 +3037,7 @@ void app_main(void)
     if (s_rec_n && s_rec_slept == 0 && s_reset_reason != ESP_RST_DEEPSLEEP) {
         // The start after a radio fault's panic: deep sleep before anything else starts (no radio; PWR_EN
         // driven low, then held low by its pull-down), only the timer armed.
-        rec_set(s_rec_n, 1);
+        rec_slept_set(1);
         diag_ev(DEV_REC, DIAG_REC_SLEEP, (uint16_t)s_rec_n);
         ESP_LOGW(TAG, "radio fault %lu in a row: recovery deep sleep %d ms", (unsigned long)s_rec_n, REC_SLEEP_MS);
         esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
@@ -3073,7 +3110,7 @@ void app_main(void)
     }
     batt_rest(read_batt_rest(), last);
     uint32_t faults = rec_n();
-    if (faults >= 3 || (faults && batt_level() >= BATT_LOW)) {
+    if (rec_blocked() || (faults && batt_level() >= BATT_LOW)) {
         s_radio_block = true;
         diag_ev(DEV_REC, DIAG_REC_BLOCKED, (uint16_t)faults);
         ESP_LOGW(TAG, "radio fault %lu in a row (battery %s): radio left off until turned on", (unsigned long)faults,
@@ -3106,15 +3143,13 @@ void app_main(void)
         else deep_sleep((deep_t)kind);  // the battery check (still not overdischarged), or USB gone
     } else {
         bool coming_on = restored >= 0 ? restored != PWR_OFF : new_firmware || s_intent == INTENT_ON;
-        if (faults >= 3) coming_on = false;  // third radio fault in a row: off, radio left off
+        if (rec_blocked()) coming_on = false;  // third radio fault in a run: off (the low sleep), no radio
         int d = batt_deep(!coming_on);
         if (d >= 0) deep_sleep((deep_t)d);
         diag_ev(DEV_COME, (uint8_t)s_intent, (uint16_t)((restored >= 0 ? DIAG_COME_RESTORED : new_firmware ? DIAG_COME_NEW_FW
                                                : s_intent == INTENT_ON ? DIAG_COME_INTENT_ON : s_intent == INTENT_SHIP ? DIAG_COME_SHIP
                                                : DIAG_COME_INTENT_OFF) | (uint16_t)(uint8_t)restored << 8));
-        if (faults >= 3 && s_intent == INTENT_SHIP) deep_sleep(DEEP_SHIP);
-        else if (faults >= 3) power_set(PWR_OFF, last);  // (from the start's peek: no off sound, the choice kept)
-        else if (restored >= 0) power_set((pwr_t)restored, last);  // a crash, brown-out or USB reset: carry on
+        if (restored >= 0) power_set((pwr_t)restored, last);  // a crash, brown-out or USB reset: carry on
         else if (new_firmware || s_intent == INTENT_ON) power_set(PWR_ON, last);
         else if (s_intent == INTENT_SHIP) deep_sleep(DEEP_SHIP);
         else power_set(PWR_OFF, last);
@@ -3165,7 +3200,8 @@ void app_main(void)
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
         }
         int32_t radio_in = (int32_t)(s_radio_not_before - t);  // (off sleeps long: wake for the radio's start)
-        if (!s_radio && !s_radio_block && s_pwr != PWR_PEEK && radio_in >= 0 && (uint32_t)radio_in < period)
+        if (!s_radio && !s_radio_block && s_pwr != PWR_PEEK && batt_level() < BATT_DEAD && radio_in >= 0 &&
+            (uint32_t)radio_in < period)
             period = radio_in < 1 ? 1 : (uint32_t)radio_in;
         int32_t edge = ident_next_ms(t);  // identify: wake on its start and each flash edge
         if (edge >= 0 && (uint32_t)edge < period) period = edge < 1 ? 1 : (uint32_t)edge;
