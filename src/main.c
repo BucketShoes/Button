@@ -1580,18 +1580,21 @@ static bool s_pwr_en_level;
 // about 2.3 V on the AO3400 gate, a time constant of some tens of us), crossing the threshold slowly, and
 // only then the drive (weakest, see power_pins_init). The fall is driven at once.
 #define PWR_EN_SOFT_US 200
-static bool s_pwr_en_out;  // the level PWR_EN is driven to now
+static bool s_pwr_en_out;  // the level PWR_EN is driven to now (power_pins_init: low)
+// Every write to PWR_EN after power_pins_init goes through here (and the deep-sleep hold freezes what this
+// left). A write of the level it's at already does nothing.
 static void pwr_en_write(bool on)
 {
-    if (on && !s_pwr_en_out) {
-        gpio_set_level(PIN_PWR_EN, 1);  // (the output register, for when it's an output again)
-        gpio_set_direction(PIN_PWR_EN, GPIO_MODE_INPUT);
-        gpio_pullup_en(PIN_PWR_EN);
+    if (on == s_pwr_en_out) return;
+    if (on) {
+        gpio_set_direction(PIN_PWR_EN, GPIO_MODE_INPUT);  // released first: the 100k still holds it low
+        gpio_pullup_en(PIN_PWR_EN);                       // the slow rise
+        gpio_set_level(PIN_PWR_EN, 1);                    // (output register only, while it's an input)
         esp_rom_delay_us(PWR_EN_SOFT_US);
-        gpio_set_direction(PIN_PWR_EN, GPIO_MODE_OUTPUT);
+        gpio_set_direction(PIN_PWR_EN, GPIO_MODE_OUTPUT);  // then the (weakest) drive
         gpio_pullup_dis(PIN_PWR_EN);
     } else {
-        gpio_set_level(PIN_PWR_EN, on);
+        gpio_set_level(PIN_PWR_EN, 0);
     }
     s_pwr_en_out = on;
 }
@@ -1701,13 +1704,15 @@ static void sleep_now(deep_t kind, bool back)
     // (IO8's 10k pull-up is external and it isn't an LP pad.)
     const gpio_num_t iso[3] = {PIN_PEDAL1, PIN_PEDAL2, PIN_VSYS_SENSE};
     for (int i = 0; i < 3; i++) rtc_gpio_isolate(iso[i]);
-    if (charge_hold()) {  // charging: PWR_EN held high (USB going wakes it, and then it's let go)
-        rtc_gpio_init(PIN_PWR_EN);
-        rtc_gpio_set_direction(PIN_PWR_EN, RTC_GPIO_MODE_OUTPUT_ONLY);
-        rtc_gpio_set_drive_capability(PIN_PWR_EN, GPIO_DRIVE_CAP_0);  // (as awake: power_pins_init)
-        rtc_gpio_set_level(PIN_PWR_EN, 1);
-        rtc_gpio_hold_en(PIN_PWR_EN);
+    if (charge_hold()) {
+        // Charging: PWR_EN held high (USB going wakes it, and then it's let go). Raised the one way every rise
+        // goes (a no-op if it's high already), then the pad frozen as it is: on the C6 an LP pad's hold
+        // (LP_AON gpio_hold0) keeps its function, output, level and drive through deep sleep, so there's no
+        // switch to the RTC mux, which could let it dip and rise hard again.
+        pwr_en_write(true);
+        gpio_hold_en(PIN_PWR_EN);
     } else {
+        pwr_en_write(false);
         rtc_gpio_isolate(PIN_PWR_EN);
     }
     rtc_gpio_init(PIN_VBUS_SENSE);

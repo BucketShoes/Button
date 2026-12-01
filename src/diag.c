@@ -5,6 +5,7 @@
 #include <string.h>
 #include "esp_attr.h"
 #include "esp_brownout.h"
+#include "esp_task_wdt.h"
 #include "esp_log.h"
 #include "esp_private/esp_clk.h"
 #include "esp_private/system_internal.h"
@@ -155,8 +156,40 @@ typedef struct {
     diag_t diag;
 } fault_t;
 
+// Core dumps: the coredump partition holds one, and every panic used to erase and rewrite it (64 KB) with no
+// limit. Now only the first DUMP_MAX since the last clear are written (the first is the one that shows how a
+// fault started); after that the guard and the task watchdog reset the same way, with the same reset reason,
+// but without a dump. Counted in NVS ("cd") at the start after each such reset; diag_clear resets the count (the
+// dump itself stays until the next one overwrites it).
+#define DUMP_MAX 1
+static bool s_dump_ok = true;
+static void dump_count(void)
+{
+    int r = (int)s_diag.boot_reset;
+    uint8_t n = 0;
+    config_blob_load("cd", &n, 1);
+    if ((r == ESP_RST_PANIC || r == ESP_RST_TASK_WDT || r == ESP_RST_INT_WDT) && n < DUMP_MAX) {
+        n++;
+        config_blob_save("cd", &n, 1);
+    }
+    s_dump_ok = n < DUMP_MAX;
+    if (!s_dump_ok) ESP_LOGI(TAG, "core dump already kept: later faults reset without one");
+}
+// A reset that reads as the one it stands for (as IDF's brown-out ISR does it), without a dump.
+static void IRAM_ATTR reset_no_dump(esp_reset_reason_t why)
+{
+    esp_reset_reason_set_hint(why);
+    esp_rom_software_reset_system();
+}
+// IDF's task watchdog calls this (if defined) just before its panic.
+void IRAM_ATTR esp_task_wdt_isr_user_handler(void)
+{
+    if (!s_dump_ok) reset_no_dump(ESP_RST_TASK_WDT);
+}
+
 void diag_persist(const uint8_t *wlog, size_t wlog_len)
 {
+    dump_count();
     if (!s_persist) return;
     s_persist = false;
     uint8_t n = 0;
@@ -193,6 +226,8 @@ void diag_clear(void)
     }
     config_blob_erase("fn");
     config_blob_erase("diag");  // (the single copy before the list)
+    config_blob_erase("cd");
+    s_dump_ok = true;  // (the dump itself is left: the next fault's overwrites it)
     ESP_LOGI(TAG, "diagnostics and the fault list cleared");
 }
 
@@ -230,6 +265,7 @@ static void guard_fired(void *arg)
     ESP_LOGE(TAG, "radio start hung at step %d (start after reset %lu): 0x600A00CC = %08lx; aborting for a core dump",
              s_diag.hang_step, (unsigned long)s_diag.boot_reset, (unsigned long)s_diag.hang_regs[1]);
     if (s_hang_hook) s_hang_hook();
+    if (!s_dump_ok) reset_no_dump(ESP_RST_PANIC);
     abort();
 }
 
