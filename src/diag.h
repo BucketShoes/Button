@@ -25,7 +25,7 @@ enum {
     DEV_HANG,       // radio start didn't finish: a = step
     DEV_BOD_TEST,   // a = test kind
     DEV_VOL,        // b = volume applied
-    DEV_OVER,       // a dead-sleep wake reading: a = readings under overdischarge in a row (0: this one ended it), b = mV
+    DEV_OVER,       // a rest reading: a = readings under overdischarge in a row (0: this one ended the run; 255: the first since overdischarge, still under: back), b = mV
 };
 enum { DIAG_COME_RESTORED = 1, DIAG_COME_NEW_FW, DIAG_COME_INTENT_ON, DIAG_COME_INTENT_OFF, DIAG_COME_SHIP, DIAG_COME_DEEP };
 enum {

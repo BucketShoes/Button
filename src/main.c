@@ -1183,7 +1183,9 @@ static RTC_NOINIT_ATTR uint32_t s_off_since_check;
 static RTC_NOINIT_ATTR uint32_t s_deep_kind, s_deep_check;
 // The run of readings under BATT_OVER_MV (see over_note): how many, the LP time of the first and of the
 // last counted. Kept in NVS too ("over"), so a power-on (the cell's connection lost) doesn't restart it.
-static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_over_check;
+// s_over_prob: just out of overdischarge (over_wake), not yet a reading at or over BATT_OVER_MV: one
+// reading under it goes straight back, as before the run existed.
+static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_over_prob, s_over_check;
 #define OFF_SINCE_CHECK 0x0FF51ACEu
 #define DEEP_CHECK 0xDEE95EEFu
 #define OVER_CHECK 0x0BE2C0DEu
@@ -1271,20 +1273,27 @@ static size_t wake_log_read(uint8_t *buf, size_t max)
     return 8 + n * sizeof(wake_log_t);
 }
 static int deep_kind_saved(void) { return s_deep_check == (s_deep_kind ^ DEEP_CHECK) && s_deep_kind <= DEEP_OVER ? (int)s_deep_kind : -1; }
-static bool over_valid(void) { return s_over_check == (s_over_n ^ s_over_first_ms ^ s_over_last_ms ^ OVER_CHECK); }
+static uint32_t over_seal(void) { return s_over_n ^ s_over_first_ms ^ s_over_last_ms ^ (s_over_prob << 31) ^ OVER_CHECK; }
+static bool over_valid(void) { return s_over_check == over_seal(); }
 static void over_set(uint32_t n, uint32_t first, uint32_t last)
 {
     s_over_n = n;
     s_over_first_ms = first;
     s_over_last_ms = last;
-    s_over_check = n ^ first ^ last ^ OVER_CHECK;
+    s_over_check = over_seal();
+}
+static void over_prob_set(bool on)
+{
+    s_over_prob = on;
+    s_over_check = over_seal();
 }
 typedef struct {
     uint32_t n, span_ms;  // readings in the run, and from its first to its last
+    uint32_t prob;        // s_over_prob
 } over_nv_t;
 static void over_save(void)
 {
-    over_nv_t v = {s_over_n, s_over_last_ms - s_over_first_ms};
+    over_nv_t v = {s_over_n, s_over_last_ms - s_over_first_ms, s_over_prob};
     config_blob_save("over", &v, sizeof v);
 }
 // At the start: the RTC copy, or after a power-on (or a bad check word) the NVS copy, its times moved to
@@ -1294,8 +1303,13 @@ static void over_restore(void)
     if (s_reset_reason != ESP_RST_POWERON && over_valid()) return;
     over_nv_t v;
     uint32_t now = (uint32_t)(esp_rtc_get_time_us() / 1000);
-    if (config_blob_load("over", &v, sizeof v) && v.n && v.n < 100000 && v.span_ms < 0x80000000u) over_set(v.n, now - v.span_ms, now);
-    else over_set(0, 0, 0);
+    s_over_prob = 0;
+    if (config_blob_load("over", &v, sizeof v) && v.n < 100000 && v.span_ms < 0x80000000u) {
+        s_over_prob = v.prob == 1;
+        over_set(v.n, v.n ? now - v.span_ms : 0, v.n ? now : 0);
+    } else {
+        over_set(0, 0, 0);
+    }
 }
 // Every rest reading: a reading under BATT_OVER_MV adds to the run (if OVER_SPACING_MS after the last
 // one counted), one at or over it ends it.
@@ -1303,12 +1317,23 @@ static void over_note(int mv)
 {
     uint32_t now = (uint32_t)(esp_rtc_get_time_us() / 1000);
     if (mv >= BATT_OVER_MV) {
+        if (s_over_prob) {
+            over_prob_set(false);
+            over_save();
+        }
         if (s_over_n) {
             ESP_LOGI(TAG, "%d mV: the run of %lu readings under overdischarge ended", mv, (unsigned long)s_over_n);
             diag_ev(DEV_OVER, 0, (uint16_t)mv);
             over_set(0, 0, 0);
             over_save();
         }
+        return;
+    }
+    if (s_over_prob) {  // just out of overdischarge: back at once (over_wake), its run counted as done
+        over_set(OVER_CONFIRM_N, now - OVER_CONFIRM_MS, now);
+        over_save();
+        ESP_LOGW(TAG, "%d mV: first reading since overdischarge still under it: back", mv);
+        diag_ev(DEV_OVER, 0xFF, (uint16_t)mv);
         return;
     }
     if (s_over_n && now - s_over_last_ms < OVER_SPACING_MS) return;  // too soon after the last to count
@@ -1555,7 +1580,8 @@ static uint32_t s_over_timer_ms;  // the next overdischarge sleep's only wake (0
 static void sleep_now(deep_t kind, bool back)
 {
     if (kind == DEEP_DEAD && over_confirmed()) kind = DEEP_OVER;  // (see OVER_CONFIRM_N)
-    if (kind == DEEP_OVER && s_over_n) {  // in: the run that brought it here is done with
+    if (kind == DEEP_OVER && (s_over_n || s_over_prob)) {  // in: the run that brought it here is done with
+        s_over_prob = 0;
         over_set(0, 0, 0);
         over_save();
     }
@@ -2826,6 +2852,14 @@ static void radio_start(void)
 // A wake from overdischarge (app_main, before anything starts). PWR_EN stays off and nothing else is
 // powered: the only reading is VSYS, which with USB is the charger's output. Every path ends in a sleep:
 // overdischarge again (at least OVER_SOON_MS, or until USB appears), or dead for DEAD_FIRST_MS.
+// USB betrayal: VBUS can read digitally high from a supply too weak to charge the cell through the body
+// diode. While USB reads high, overdischarge wakes on its timer only, never on USB, so a bad supply can't
+// make it spend a start's energy over and over for nothing (OVER_SOON_MS while VSYS shows it charging,
+// OVER_RETRY_MS otherwise); after a USB that came and went, the timer only too. Don't relax this to make
+// recovery quicker: avoid reaching overdischarge instead (the entry run, OVER_CONFIRM_N).
+// Out to dead: PWR_EN stays off for DEAD_FIRST_MS (the body diode charging meanwhile), then dead's first
+// reading, with PWR_EN on; if that's still under BATT_OVER_MV it's straight back here (s_over_prob), with
+// USB on the 15 min timer.
 static void over_wake(bool by_usb)
 {
     s_cell_lvl = BATT_OVER;
@@ -2840,6 +2874,8 @@ static void over_wake(bool by_usb)
     if (mv >= OVER_EXIT_MV) {
         s_cell_lvl = BATT_DEAD;
         s_dead_first = true;
+        over_prob_set(true);
+        over_save();
         sleep_now(DEEP_DEAD, true);
     }
     s_over_timer_ms = mv >= OVER_SOON_MV ? OVER_SOON_MS : OVER_RETRY_MS;
