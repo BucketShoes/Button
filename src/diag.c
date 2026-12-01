@@ -166,6 +166,9 @@ void diag_beat(uint8_t pwr, uint8_t flags)
     s_diag.hb.flags = flags;
 }
 
+static void (*s_hang_hook)(void);
+void diag_set_hang_hook(void (*fn)(void)) { s_hang_hook = fn; }
+
 // The guard (esp_timer task, above the game loop's priority, so it runs while that spins).
 static void guard_fired(void *arg)
 {
@@ -178,6 +181,7 @@ static void guard_fired(void *arg)
     diag_ev(DEV_HANG, s_diag.hang_step, (uint16_t)s_diag.boot_reset);
     ESP_LOGE(TAG, "radio start hung at step %d (start after reset %lu): 0x600A00CC = %08lx; aborting for a core dump",
              s_diag.hang_step, (unsigned long)s_diag.boot_reset, (unsigned long)s_diag.hang_regs[1]);
+    if (s_hang_hook) s_hang_hook();
     abort();
 }
 

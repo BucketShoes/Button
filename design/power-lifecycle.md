@@ -99,3 +99,16 @@ Idle means no press and no BLE command on this button.
 - **Our own scanning while on:** this costs much more. The network scans (the "extended discovery" in the log every few seconds) and keeps Coded adverts going, so on and auto-off spend far more time awake than off.
 - **Connections:** each link wakes the radio every interval (30–50 ms to phones while on, 400–500 ms while off). A phone left connected keeps that going, which is why Power off on the page now lets go of the link.
 - **Settling after boot:** the high wake rate in the first few minutes after a boot or a connection is the network forming. That means scans, connection setup, parameter updates (with retries every 5 s), and the state and config resyncs. It settles once the links are stable.
+
+## Radio-start faults (2026-12-01)
+
+Units left off overnight were found looping for hours: radio start hung, the 6 s guard aborted (panic, core dump, reset), and the next start hung the same way, about every 16.6 s (unit 4: 1271 hangs, 97 brown-out resets, since power-on). JTAG on a unit without the guard showed where: libphy's `ram_set_chan_freq_sw_start` polls bit 8 of 0x600A00CC (an RF ready bit) with no timeout. Unit 2's wake log shows the first one: a brown-out reset while off (cell 4.0 V at rest), then the radio start 141 ms later hung. A panic reset doesn't clear it. On the same boot, a radio start from on (about 2.3 s after the reset, with the peripherals powered and the startup sound playing) worked. Not yet known: what causes the brown-out, and which difference makes the start from on work.
+
+What the firmware does now (`s_rec_n` in `src/main.c`, each step a `DEV_REC` diagnostics event):
+- The radio starts 500 ms after start-up at the earliest (it was about 150 ms after a reset in off).
+- Every fault: the guard aborts as before (core dump), and the start after that panic deep-sleeps for 1 s with only the timer armed before anything else starts, so the PMU powers the HP and modem domains down. Then it carries on as after the reset.
+- A second fault in a row: an on-style start (peripherals powered, displays and LEDs lit, no sound), the radio started then, and back to the mode it was in.
+- A third fault in a row, or any fault with the battery low or worse: the radio stays off, and a third fault goes to off. The battery checks and deep sleeps carry on as usual.
+- The radio starting clears the count. So does turning it on with a press, which tries the radio again.
+
+PWR_EN (IO5) is at the weakest pad drive (about 5 mA), awake and in the deep-sleep hold, to rule out a hard step on VSYS and 3V3_SW.

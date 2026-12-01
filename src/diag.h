@@ -26,6 +26,15 @@ enum {
     DEV_BOD_TEST,   // a = test kind
     DEV_VOL,        // b = volume applied
     DEV_OVER,       // a rest reading: a = readings under overdischarge in a row (0: this one ended the run; 255: the first since overdischarge, still under: back), b = mV
+    DEV_REC,        // radio-start fault recovery (main.c, rec_*): a = DIAG_REC_*, b = faults in a row
+};
+enum {
+    DIAG_REC_CLEAR = 0,  // the radio started: faults in a row back to 0
+    DIAG_REC_SLEEP,      // the recovery deep sleep, the start after the fault's panic reset
+    DIAG_REC_WOKE,       // out of it: carrying on as after the fault
+    DIAG_REC_LIGHTS,     // second fault in a row: the on-style start (displays, LEDs, then the radio)
+    DIAG_REC_BLOCKED,    // third in a row (or the first with the battery low or worse): radio left off
+    DIAG_REC_USER_ON,    // turned on by a press: the radio is tried again, count cleared
 };
 enum { DIAG_COME_RESTORED = 1, DIAG_COME_NEW_FW, DIAG_COME_INTENT_ON, DIAG_COME_INTENT_OFF, DIAG_COME_SHIP, DIAG_COME_DEEP };
 enum {
@@ -48,6 +57,7 @@ void diag_persist(void);                                 // once NVS is up: the 
 void diag_ev(uint8_t kind, uint8_t a, uint16_t b);
 void diag_beat(uint8_t pwr, uint8_t flags);              // every loop pass
 void diag_radio(uint8_t step);                           // radio-start steps; DIAG_RADIO_DONE disarms the guard
+void diag_set_hang_hook(void (*fn)(void));               // called by the guard just before its abort() (esp_timer task)
 // Tests, asked for by writing diag_t.test over JTAG: 1 = the brown-out threshold raised to level 0, the
 // highest, for 500 ms (meant to make a real brown-out interrupt at a good supply, but on units 1 and 4
 // the rail is above even level 0, so it doesn't trip); 2 = the software reset IDF's brown-out ISR
