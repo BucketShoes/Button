@@ -125,7 +125,7 @@ def main(path):
             index, wlen = struct.unpack_from('<II', d, o + 4)
             print('=== fault %d' % (index + 1))
             wake_log(d[o + 12:o + 12 + wlen])
-            diag(d[o + 12 + FAULT_WLOG:])
+            diag(d[o + 12 + FAULT_WLOG + 4:])  # (diag_t is 8-aligned: 4 bytes of padding)
             print()
         return
     o = d.find(struct.pack('<I', MAGIC))
