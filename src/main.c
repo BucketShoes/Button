@@ -58,6 +58,7 @@
 #include "ble.h"
 #include "board.h"
 #include "mesh.h"
+#include "tlog.h"
 #include "config.h"
 #include "display.h"
 #include "leds.h"
@@ -3038,6 +3039,7 @@ void app_main(void)
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
+    tlog_init();  // (after the network time: a new sector is stamped with it)
     over_restore();  // (before the first reading)
     bool new_firmware = config_firmware_changed();
     if (new_firmware) {
