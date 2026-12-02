@@ -76,6 +76,7 @@
     // Like the firmware: a new version when something other than the running clocks changed, and every 10 s.
     sim.publish = force => {
       if (sim.asleep) return;  // factory off: silent until "new game" (a lid press, in real life)
+      watch(0);
       const now = performance.now(), h = encodeHot();
       const shape = [s.running, s.won, s.gamePaused, s.held, now < s.identifyUntil, s.owner, s.winner, s.target, s.power].join();
       if (force || shape !== sim.shape || now - sim.hotAt > HOT_EVERY) { sim.shape = shape; sim.hotAt = now; bump(0, h); }
@@ -83,14 +84,57 @@
       if (!sim.data[2]) bump(2, cfgBytes());
     };
 
+    // Timeline events, made as the firmware makes them (src/main.c, "timeline"): snapshots, and what changed
+    // since the last logged state. sim.ev: [{t, type, bytes}], in time order.
+    sim.ev = [];
+    let evLast = 0, evSnap = 0, lg = {};
+    const u16 = v => [v & 255, v >> 8 & 255], i32 = v => [v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24 & 255];
+    function putEv(type, bytes) {
+      let t = netMs();
+      if (t <= evLast) t = evLast + 1;
+      if (type !== EV.SNAP && (!evSnap || t - evSnap > 30 * 60000)) { snapshot(1); t = Math.max(t, evLast + 1); }
+      evLast = t;
+      if (type === EV.SNAP) evSnap = t;
+      sim.ev.push({ t, type, bytes: Uint8Array.from(bytes) });
+    }
+    function snapshot(cause, admin = 0) {
+      lg = { owner: s.owner, winner: s.winner, gp: s.gamePaused, running: s.running, power: s.power };
+      putEv(EV.SNAP, [cause, s.running | s.gamePaused << 1 | s.wasRunning << 2 | (line.id ? 32 : 0), s.owner & 255,
+        s.winner & 255, ...i32(Math.round(s.time[0])), ...i32(Math.round(s.time[1])), cfg.mode, s.power, 0, 0, 0, 0, ...u16(admin)]);
+    }
+    function watch(admin) {
+      if (s.owner !== lg.owner) {
+        if (admin) putEv(EV.OWNER, [s.owner & 255, ...u16(admin)]);
+        else { putEv(EV.CAPTURE, [s.owner & 255]); lg.running = true; lg.gp = false; }
+        lg.owner = s.owner;
+      }
+      if (s.winner !== lg.winner) { putEv(EV.WIN, [s.winner & 255]); if (s.winner >= 0) lg.running = false; lg.winner = s.winner; }
+      if (s.gamePaused !== lg.gp) {
+        putEv(EV.GPAUSE, [+s.gamePaused, +s.wasRunning, ...u16(admin)]);
+        lg.running = s.gamePaused ? false : s.wasRunning && s.winner < 0;
+        lg.gp = s.gamePaused;
+      }
+      if (s.running !== lg.running) { putEv(EV.RUN, [+s.running, ...u16(admin)]); lg.running = s.running; }
+      if (s.power !== lg.power) { putEv(EV.POWER, [s.power]); lg.power = s.power; }
+    }
+    sim.watch = watch;
+
     function reset() {
       Object.assign(s, { running: false, won: false, held: false, heldMs: 0, owner: cfg.initial - 1, winner: -1 });
       s.time = cfg.mode === MODE_ONE ? [cfg.dur[0], cfg.dur[0]] : cfg.dur.slice();
       s.target = s.owner >= 0 ? 1 - s.owner : Math.round(Math.random());
     }
-    sim.apply = (kind, v) => {
+    sim.apply = (kind, v, admin) => {
       if (sim.asleep) return;
-      if (kind === CMD_KIND_CONFIG) { Object.assign(cfg, parseConfig(v)); bump(2, cfgBytes()); return; }
+      if (kind === CMD_KIND_CONFIG) { Object.assign(cfg, parseConfig(v)); bump(2, cfgBytes()); snapshot(3, admin); return; }
+      sim.applyOp(v, admin);
+      const op = v.getUint8(0);
+      if (op === OP.RESET) snapshot(2, admin);
+      if (op === OP.SET_TIME || op === OP.ADD_TIME) putEv(EV.CLOCK, [v.getUint8(1), ...i32(Math.round(s.time[v.getUint8(1)])), ...u16(admin)]);
+      watch(admin);
+      sim.publish(true);
+    };
+    sim.applyOp = (v) => {
       switch (v.getUint8(0)) {
         case OP.START: s.running = true; s.gamePaused = false; break;
         case OP.PAUSE: s.running = false; break;
@@ -116,10 +160,10 @@
             if (owner >= 0) { s.owner = owner; s.running = true; }
           }
           bump(2, cfgBytes());
+          snapshot(4);
           break;
         }
       }
-      sim.publish(true);
     };
 
     // The game: clocks run, and now and then someone holds the lid down (some give up part way).
@@ -134,10 +178,13 @@
       if (s.held) {
         s.heldMs += dt;
         if (s.heldMs >= s.holdFor) {
-          if (s.holdFor >= cfg.holdMs) {
+          const took = s.holdFor >= cfg.holdMs;
+          if (took) {
             s.owner = s.target;  // a paused button's target is its owner, so it resumes with the same team
             s.running = true;
+            watch(0);
           }
+          putEv(EV.RELEASE, [...u16(Math.round(s.heldMs + (took ? 300 + Math.random() * 1500 : 0))), took ? 1 : 0]);
           s.held = false; s.heldMs = 0;
           s.target = s.owner >= 0 ? 1 - s.owner : 1 - s.target;
         }
@@ -146,13 +193,17 @@
         s.held = true; s.heldMs = 0;
         const succeeds = s.target === d.fav ? Math.random() < 0.85 : Math.random() < d.steal;
         s.holdFor = succeeds ? cfg.holdMs : cfg.holdMs * (0.3 + Math.random() * 0.5);
+        putEv(EV.HOLD, [s.target & 255, 0]);
       }
     };
     sim.newGame = () => {  // back to how the demo opened
       reset();
       Object.assign(s, { owner: d.owner, running: d.running, time: d.time.slice(), gamePaused: false });
       s.target = d.owner >= 0 ? 1 - d.owner : d.fav;
+      snapshot(2);
     };
+    snapshot(0);
+    putEv(EV.BOOT, [1, 1, 0, 0, 0]);
     sims.push(sim);
     return sim;
   }
@@ -173,6 +224,7 @@
         const type = v.getUint8(1);
         if (type === F_HELLO) {
           active = !!(v.getUint8(9) & 1);
+          if (!active) evReady = false;  // (until it says what it has again)
           const [f, dv] = frame(F_HELLO, 4);
           dv.setUint32(2, netMs(), true); dv.setUint16(6, sim.id, true); dv.setUint8(8, K_BUTTON);
           setTimeout(() => net.notify(f), 20);
@@ -189,11 +241,48 @@
             seenCmd.set(origin, seq);
             if (newer32(netMs(), p.getUint32(2, true))) continue;  // expired
             const target = p.getUint16(6, true), kind = p.getUint8(8), body = new DataView(p.buffer, p.byteOffset + 9, len - 9);
-            for (const x of sims) if (target === ALL || target === x.id) x.apply(kind, body);
+            for (const x of sims) if (target === ALL || target === x.id) x.apply(kind, body, origin);
           }
+        } else if (type === F_EVSUM) {
+          // What the page has; from each button's latest snapshot where it has nothing (as a real button).
+          if (v.getUint8(6) & 1) evHave.clear();
+          for (let o = 7; o + 6 <= v.byteLength; o += 6) evHave.set(v.getUint16(o, true), v.getUint32(o + 2, true));
+          if (v.getUint8(6) & 2) {
+            for (const x of sims) evPos.set(x.id, evHave.get(x.id) || snapBefore(x, Infinity));
+            evReady = true;
+          }
+        } else if (type === F_LOGREQ) {
+          const from = v.getUint32(6, true);
+          for (const x of sims) evPos.set(x.id, from === 1 ? 0 : snapBefore(x, from || Infinity));
+          evReady = true;
         }
       },
     };
+    // Events to the page: per button, everything after what it has (the demo's network times stay well
+    // inside 32 bits, so the low bits are the whole time).
+    const evHave = new Map(), evPos = new Map();
+    let evReady = false;
+    const snapBefore = (x, t) => {  // just before the latest snapshot at or before t (or the first)
+      const snaps = x.ev.filter(e => e.type === EV.SNAP);
+      const s = snaps.filter(e => e.t <= t).pop() || snaps[0];
+      return s ? s.t - 1 : 0;
+    };
+    function evItems(budget) {
+      const out = [];
+      for (const x of sims) {
+        let pos = evPos.get(x.id) ?? Infinity;
+        for (const e of x.ev) {
+          if (e.t <= pos) continue;
+          const body = e.type === EV.SNAP
+            ? [e.type, (e.t / 2 ** 24) & 255, 0, 0, 0, 0, ...e.bytes] : [e.type, ...e.bytes];
+          if (budget < 8 + body.length) return out;
+          budget -= 8 + body.length;
+          out.push([x.id, e.t >>> 0, Uint8Array.from(body)]);
+          evPos.set(x.id, pos = e.t);
+        }
+      }
+      return out;
+    }
     const link = { async readValue() {  // Coded both ways, 100 ms interval, 20 s timeout, some RSSI
       const v = new DataView(new ArrayBuffer(9));
       v.setUint8(0, 3); v.setUint8(1, 3); v.setUint16(2, 80, true); v.setUint16(6, 2000, true);
@@ -235,6 +324,18 @@
             dv.setUint16(o, x.id, true); dv.setUint8(o + 2, k); dv.setUint32(o + 3, x.ver[k], true); dv.setUint8(o + 7, x.data[k].length);
             f.set(x.data[k], o + 8);
             o += 8 + x.data[k].length;
+          }
+          net.notify(f);
+        }
+        const evs = evReady ? evItems(238) : [];
+        if (evs.length) {
+          const [f, dv] = frame(F_ITEMS, evs.reduce((n, e) => n + 8 + e[2].length, 0));
+          dv.setUint32(2, netMs(), true);
+          let o = 6;
+          for (const [id, t, body] of evs) {
+            dv.setUint16(o, id, true); dv.setUint8(o + 2, S_EV); dv.setUint32(o + 3, t, true); dv.setUint8(o + 7, body.length);
+            f.set(body, o + 8);
+            o += 8 + body.length;
           }
           net.notify(f);
         }

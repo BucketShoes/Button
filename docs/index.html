@@ -43,6 +43,10 @@
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); display: inline-block; }
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
+  .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .tl-row { display: grid; grid-template-columns: 6.5em 7em 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--line); }
+  .tl-t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tl-b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lines .ln { margin: 8px 0; }
   .lines ol { margin: 4px 0 4px 1.4em; padding: 0; }
   .lines li { margin: 3px 0; }
@@ -176,6 +180,18 @@
         only next to one it owns, or at its end of the line. Without the page: hold several buttons at once to the reset
         (about 13 s) and they become a line, numbered in the order shown here; a button held to the reset alone leaves its
         line. Four taps on a button shows its line and place.</p>
+    </details>
+    <details id="tl-d">
+      <summary>Timeline <span id="tl-count" class="note"></span></summary>
+      <div class="row">
+        <button id="tl-hour">Get the last hour</button>
+        <button id="tl-all">Get everything</button>
+        <button id="tl-clear" class="danger">Clear</button>
+      </div>
+      <div id="tl-list" class="tl-list"></div>
+      <p class="note">Every button keeps every button's events, so the one you're connected to gives the whole game.
+        Events come in live while you watch; after a gap, the rest since each button's latest snapshot. "Get" asks for older
+        ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
   <h3 class="sect" id="det-title" hidden>Each button</h3>
@@ -619,8 +635,12 @@ const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 // One link is active (gets everything); the rest stay passive (heartbeats only) and take over when the
 // active one goes quiet, e.g. walking out of its range. Commands carry this page's own origin id and
 // a sequence number, so sending one again through another link can't make it happen twice.
-const FRAME_VERSION = 1, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_SUMMARY = 4;
-const S_HOT = 0, S_SLOW = 1, S_CFG = 2, S_CMD = 3, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
+const FRAME_VERSION = 1, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_SUMMARY = 4, F_EVSUM = 5, F_LOGREQ = 6;
+const S_HOT = 0, S_SLOW = 1, S_CFG = 2, S_CMD = 3, S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
+// Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
+const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, HOLD: 7, RELEASE: 8, POWER: 9, BOOT: 10, JUMP: 11 };
+const SNAP_CAUSE = ["start", "every 30 min", "reset", "settings", "line", "hold to pause"];
+const ADMIN_DIRECT = 0xffff;
 const CMD_KIND_OP = 0, CMD_KIND_CONFIG = 1;
 const CMD_TTL = 10000;         // a command not acted on within this is dropped (ms)
 const STALE_MS = 30000;        // a button not heard from for this long is shown as stale
@@ -691,6 +711,7 @@ const net = {
       link.write(f).catch(e => console.warn("summary:", e.message));
       i += n; first = false;
     } while (i < all.length);
+    timeline.sendSummary(link);
   },
 
   onItems(dv) {
@@ -699,6 +720,7 @@ const net = {
       if (o + 8 + len > dv.byteLength) break;
       const p = new DataView(dv.buffer, dv.byteOffset + o + 8, len);
       o += 8 + len;
+      if (s === S_EV) { timeline.add(id, ver, p); continue; }
       if (s > S_CFG) continue;
       const b = buttons.get(id) || new Btn(id);
       if (b.ver[s] && !newer32(ver, b.ver[s])) continue;
@@ -740,6 +762,150 @@ function frame(type, bodyLen) {
   dv.setUint8(0, FRAME_VERSION); dv.setUint8(1, type);  // network ms 0: phones don't set the clock
   return [f, dv];
 }
+
+// ---- the timeline: every button's events ------------------------------------------------
+// The buttons keep everyone's events in a flash log and pass them on in order. Live ones arrive as items
+// (stream 4); after a gap, the button this page is connected to sends what this page doesn't have, from
+// each button's latest snapshot (the whole game state) on. Older ones on request. Kept in localStorage.
+// Times are network ms: a snapshot carries all of it, other events the low 32 bits, placed from the one
+// before them from the same button.
+const TL_KEY = "timeline-v1", TL_MAX_PER_BUTTON = 6000;
+const timeline = {
+  ev: new Map(),   // origin -> [{t, type, d: Uint8Array}], in time order
+  ctx: new Map(),  // origin -> time of the last event received (places the next one)
+  dirty: false,
+
+  load() {
+    try {
+      const j = JSON.parse(localStorage.getItem(TL_KEY) || "null");
+      if (!j) return;
+      for (const [o, list] of Object.entries(j))
+        this.ev.set(+o, list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) })));
+    } catch (e) { console.warn("timeline:", e); }
+  },
+  saveSoon() {
+    if (this.saveTimer || !this.persist) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      const j = {};
+      for (const [o, list] of this.ev) j[o] = list.map(e => [e.t, e.type, [...e.d]]);
+      try { localStorage.setItem(TL_KEY, JSON.stringify(j)); } catch (e) { console.warn("timeline save:", e.message); }
+    }, 2000);
+  },
+  newest(o) { const l = this.ev.get(o); return l && l.length ? l[l.length - 1].t : 0; },
+
+  add(origin, ver, p) {
+    if (p.byteLength < 1) return;
+    const type = p.getUint8(0);
+    let t, off = 1;
+    if (type === EV.SNAP) {
+      if (p.byteLength < 6) return;
+      let hi = 0;
+      for (let k = 4; k >= 0; k--) hi = hi * 256 + p.getUint8(1 + k);
+      t = hi * 2 ** 24 + (ver & 0xffffff);
+      off = 6;
+    } else {
+      const ctx = this.ctx.get(origin) || this.newest(origin);
+      if (!ctx) return;  // can't be placed (the button sends each one from a snapshot)
+      t = ctx + ((ver - (ctx >>> 0)) | 0);
+    }
+    this.ctx.set(origin, t);
+    let list = this.ev.get(origin);
+    if (!list) this.ev.set(origin, list = []);
+    let i = list.length;
+    while (i > 0 && list[i - 1].t > t) i--;
+    if (i > 0 && list[i - 1].t === t) return;  // have it
+    list.splice(i, 0, { t, type, d: new Uint8Array(p.buffer, p.byteOffset + off, p.byteLength - off).slice() });
+    if (list.length > TL_MAX_PER_BUTTON) list.splice(0, list.length - TL_MAX_PER_BUTTON);
+    this.saveSoon();
+    this.changed();
+  },
+  changed() {
+    if (this.renderQueued) return;
+    this.renderQueued = true;
+    requestAnimationFrame(() => { this.renderQueued = false; this.render(); });
+  },
+
+  // What this page has, so the button sends only the rest.
+  sendSummary(link) {
+    const all = [...this.ev.keys()].filter(o => this.newest(o));
+    this.ctx.clear();
+    let i = 0, first = true;
+    do {
+      const n = Math.min(all.length - i, Math.floor((FRAME_MAX - 7) / 6));
+      const [f, dv] = frame(F_EVSUM, 1 + n * 6);
+      dv.setUint8(6, (first ? 1 : 0) | (i + n >= all.length ? 2 : 0));
+      for (let k = 0; k < n; k++) {
+        dv.setUint16(7 + k * 6, all[i + k], true);
+        dv.setUint32(9 + k * 6, this.newest(all[i + k]) >>> 0, true);
+      }
+      link.write(f).catch(e => console.warn("event summary:", e.message));
+      i += n; first = false;
+    } while (i < all.length);
+  },
+  // Older events: from msAgo back (0: everything the button has).
+  request(msAgo) {
+    const link = net.active && net.active.up ? net.active : null;
+    if (!link || net.now() === null) return alert("Not connected to any button.");
+    const [f, dv] = frame(F_LOGREQ, 4);
+    dv.setUint32(6, msAgo ? (net.now() - msAgo) >>> 0 || 2 : 1, true);
+    this.ctx.clear();
+    link.write(f).catch(e => alert("That didn't reach the button: " + e.message));
+  },
+  clear() {
+    this.ev.clear();
+    this.ctx.clear();
+    try { localStorage.removeItem(TL_KEY); } catch {}
+    this.render();
+  },
+
+  // ---- text for the event list
+  who(a) {
+    if (!a) return "on the button";
+    if (a === ADMIN_DIRECT) return "by a page (direct)";
+    return a === net.origin ? "from this page" : `by admin ${hex4(a)}`;
+  },
+  text(e) {
+    const d = new DataView(e.d.buffer, e.d.byteOffset, e.d.byteLength), n = d.byteLength;
+    const u8 = k => k < n ? d.getUint8(k) : 0, i8 = k => k < n ? d.getInt8(k) : 0;
+    const u16 = k => k + 2 <= n ? d.getUint16(k, true) : 0, i32 = k => k + 4 <= n ? d.getInt32(k, true) : 0;
+    switch (e.type) {
+      case EV.SNAP: {
+        const f = u8(1), st = f & 1 ? "running" : f & 2 ? "game-paused" : "stopped";
+        return `state (${SNAP_CAUSE[u8(0)] || u8(0)}): ${teamName(i8(2))}, ${st}${i8(3) >= 0 ? `, ${teamName(i8(3))} won` : ""}` +
+          `${u8(12) !== MODE_TEAMS ? `, clocks ${fmtMs(i32(4))} / ${fmtMs(i32(8))}` : ""}${f & 32 ? ", in a line" : ""}`;
+      }
+      case EV.CAPTURE: return `captured by ${teamName(i8(0))}`;
+      case EV.OWNER: return `owner set to ${teamName(i8(0))} ${this.who(u16(1))}`;
+      case EV.CLOCK: return `${teamName(u8(0))} clock set to ${fmtMs(i32(1))} ${this.who(u16(5))}`;
+      case EV.RUN: return `${u8(0) ? "started" : "stopped"} ${this.who(u16(1))}`;
+      case EV.GPAUSE: return `${u8(0) ? "game paused" : "game resumed"} ${this.who(u16(2))}`;
+      case EV.WIN: return i8(0) >= 0 ? `${teamName(i8(0))} won` : "win undone";
+      case EV.HOLD: return `lid pressed (for ${teamName(i8(0))})${u8(1) & 1 ? ", line says no" : ""}${u8(1) & 2 ? ", game paused" : ""}`;
+      case EV.RELEASE: return `let go after ${(u16(0) / 1000).toFixed(1)} s` +
+        (["", " (captured)", " (paused)", " (reset)", " (power off)"][u8(2)] || "");
+      case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
+      case EV.BOOT: return `started (${RESET_REASON[u8(0)] || "reset " + u8(0)})`;
+      case EV.JUMP: return `network time jumped ${(d.getUint32(0, true) / 1000).toFixed(1)} s`;
+    }
+    return `event ${e.type}`;
+  },
+  render() {
+    const box = document.getElementById("tl-list");
+    if (!box || !document.getElementById("tl-d").open) return;
+    const all = [];
+    for (const [o, list] of this.ev) for (const e of list) all.push([o, e]);
+    all.sort((a, b) => b[1].t - a[1].t);
+    document.getElementById("tl-count").textContent = all.length ? `(${all.length} events)` : "";
+    const now = net.now();
+    box.innerHTML = all.slice(0, 300).map(([o, e]) => {
+      const b = buttons.get(o), name = b ? b.label() : `Button-${hex4(o)}`;
+      const at = now === null ? "" : new Date(Date.now() - ((now - (e.t >>> 0)) | 0)).toLocaleTimeString();
+      return `<div class="tl-row"><span class="tl-t">${at}</span><span class="tl-b">${escHtml(name)}</span><span>${escHtml(this.text(e))}</span></div>`;
+    }).join("") || `<p class="note">No events yet.</p>`;
+  },
+};
+const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 // ---- one direct connection ------------------------------------------------------
 class Link {
@@ -1426,6 +1592,15 @@ document.querySelector("#install a").addEventListener("click", async e => {
   await installOffer.userChoice;
   installOffer = null;
   document.getElementById("install").hidden = true;
+});
+// The timeline (the demo's network time starts again with each load: it keeps nothing).
+timeline.persist = !new URLSearchParams(location.search).has("demo");
+if (timeline.persist) timeline.load();
+document.getElementById("tl-d").addEventListener("toggle", () => timeline.render());
+document.getElementById("tl-hour").addEventListener("click", () => timeline.request(3600 * 1000));
+document.getElementById("tl-all").addEventListener("click", () => timeline.request(0));
+document.getElementById("tl-clear").addEventListener("click", () => {
+  if (confirm("Clear the timeline kept on this phone? The buttons still have theirs.")) timeline.clear();
 });
 if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, see demo.js
   const s = document.createElement("script");
