@@ -71,8 +71,9 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 
 ## Timeline
 
-Revised 2026-12-02. Built so far: the log, the event stream, and a plain event list on the page. Not yet: hot
-items replaced, the visual timeline, rounds, rewind.
+Revised 2026-12-03. Built so far: the log, the event stream, and the page (rows, who's-winning strip, the state at a
+moment, a round's summary, an event list). Not yet: hot
+items replaced, rewind.
 
 ### Agreed
 

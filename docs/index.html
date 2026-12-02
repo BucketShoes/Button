@@ -44,6 +44,23 @@
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .tl-grid { display: grid; grid-template-columns: 84px 1fr; margin: 6px 0; }
+  .tl-names { overflow: hidden; }
+  .tl-nm { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
+  .tl-scroll { overflow-x: auto; overflow-y: hidden; }
+  .tl-svg { display: block; cursor: crosshair; }
+  .tl-ax { fill: var(--muted); font-size: 10px; }
+  .tl-grid-l { stroke: var(--line); stroke-width: 1; }
+  .tl-mk { fill: var(--text); font-size: 12px; }
+  .tl-won { opacity: .65; }
+  .tl-range { fill: #fff1; stroke: #fff5; stroke-width: 1; }
+  .tl-cur { stroke: var(--text); stroke-width: 1.5; }
+  .tl-tab { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 13px; margin: 4px 0 8px; }
+  .tl-sum { overflow-x: auto; }
+  .tl-sum table { border-collapse: collapse; font-size: 12px; }
+  .tl-sum th, .tl-sum td { padding: 2px 6px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  .tl-sum td:first-child { text-align: left; }
+  .tl-tot td { font-weight: 700; }
   .tl-row { display: grid; grid-template-columns: 6.5em 7em 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--line); }
   .tl-t { color: var(--muted); font-variant-numeric: tabular-nums; }
   .tl-b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -188,7 +205,11 @@
         <button id="tl-all">Get everything</button>
         <button id="tl-clear" class="danger">Clear</button>
       </div>
-      <div id="tl-list" class="tl-list"></div>
+      <div id="tl-view"></div>
+      <details id="tl-list-d">
+        <summary>Event list</summary>
+        <div id="tl-list" class="tl-list"></div>
+      </details>
       <p class="note">Every button keeps every button's events, so the one you're connected to gives the whole game.
         Events come in live while you watch; after a gap, the rest since each button's latest snapshot. "Get" asks for older
         ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
@@ -892,11 +913,13 @@ const timeline = {
   },
   render() {
     const box = document.getElementById("tl-list");
-    if (!box || !document.getElementById("tl-d").open) return;
+    let count = 0;
+    for (const list of this.ev.values()) count += list.length;
+    document.getElementById("tl-count").textContent = count ? `(${count} events)` : "";
+    if (!box || !document.getElementById("tl-d").open || !document.getElementById("tl-list-d").open) return;
     const all = [];
     for (const [o, list] of this.ev) for (const e of list) all.push([o, e]);
     all.sort((a, b) => b[1].t - a[1].t);
-    document.getElementById("tl-count").textContent = all.length ? `(${all.length} events)` : "";
     const now = net.now();
     box.innerHTML = all.slice(0, 300).map(([o, e]) => {
       const b = buttons.get(o), name = b ? b.label() : `Button-${hex4(o)}`;
@@ -1597,6 +1620,7 @@ document.querySelector("#install a").addEventListener("click", async e => {
 timeline.persist = !new URLSearchParams(location.search).has("demo");
 if (timeline.persist) timeline.load();
 document.getElementById("tl-d").addEventListener("toggle", () => timeline.render());
+document.getElementById("tl-list-d").addEventListener("toggle", () => timeline.render());
 document.getElementById("tl-hour").addEventListener("click", () => timeline.request(3600 * 1000));
 document.getElementById("tl-all").addEventListener("click", () => timeline.request(0));
 document.getElementById("tl-clear").addEventListener("click", () => {
@@ -1608,5 +1632,6 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
   document.body.append(s);
 }
 </script>
+<script src="timeline.js"></script>
 </body>
 </html>
