@@ -1,6 +1,6 @@
 # Audio: how the sound is made
 
-How the pieces fit, and why. The user-facing summary is "Sound sets" in `docs/guide.md`; the code is `src/synth.c`, `src/sounds.c`, `src/audio.c` and the sound section of `src/main.c`.
+How the pieces fit, and why. The user-facing summary is "Sound sets" in `design/guide.md`; the code is `src/synth.c`, `src/sounds.c`, `src/audio.c` and the sound section of `src/main.c`.
 
 ## Signal path
 

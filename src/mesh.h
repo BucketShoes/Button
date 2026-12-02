@@ -1,4 +1,4 @@
-// Button network over BLE links (see design/ble-network.md and docs/ble-protocol.md).
+// Button network over BLE links (see design/ble-network.md and design/ble-protocol.md).
 // Every button holds every button's latest state, status and settings; each button is the
 // authority on its own. Items spread on change over the links to other buttons, relayed only
 // where a neighbour has no direct link to where the item came from. A once-a-second heartbeat

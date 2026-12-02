@@ -1,4 +1,4 @@
-// Pin map for board b43 (see docs/hardware.md).
+// Pin map for board b43 (see design/hardware.md).
 #pragma once
 #include "driver/gpio.h"
 

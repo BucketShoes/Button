@@ -1,6 +1,6 @@
 # Power lifecycle and battery levels
 
-Notes on how the button moves between power states, what each state keeps running, and what is still planned. The user-facing summary is the "Power" section of `docs/guide.md`; the code is the power section of `src/main.c`.
+Notes on how the button moves between power states, what each state keeps running, and what is still planned. The user-facing summary is the "Power" section of `design/guide.md`; the code is the power section of `src/main.c`.
 
 ## The two things it tracks
 
@@ -91,7 +91,7 @@ Idle means no press and no BLE command on this button.
   - A tap turns one button on. It connects out, and wake commands go out one hop at a time until all are on again.
   - Until then, auto-off keeps the network exactly as on, because there can be fast traffic on one side and an admin watching from the other.
 - **Measuring:** none of the currents are measured yet: on, auto-off, off and each deep sleep.
-- **Storage charge on USB** (docs/plans.md): unchanged.
+- **Storage charge on USB** (design/plans.md): unchanged.
 
 ## Wake time while on or off (BLE)
 

@@ -1,5 +1,5 @@
 // Persistent settings (NVS), also the BLE config characteristic payload.
-// Layout is part of the BLE protocol (see docs/ble-protocol.md and docs/index.html):
+// Layout is part of the BLE protocol (see design/ble-protocol.md and docs/index.html):
 // keep it packed, little-endian, and bump CONFIG_VERSION on any change.
 #pragma once
 #include <stdbool.h>

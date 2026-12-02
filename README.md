@@ -48,7 +48,7 @@ Photos of it powered on don't come out: the displays and charge LED blow out, so
 
 ## How it plays
 
-The full details are in the [user guide](docs/guide.md).
+The full details are in the [user guide](design/guide.md).
 
 - **Capture:** hold the lid for the hold time (3 s by default). The ring fills step by step in the capturing team's
   colour, with a build-up sound that ends exactly at the capture. Let go early and nothing changes.
@@ -81,8 +81,8 @@ Bluetooth, so it needs:
 It can be installed as an app, and works with no internet once it has been opened once, which helps at game sites
 with no reception. From it you can see every button, pause and resume the whole game, play a whistle on every
 button, set owners and clocks, set up lines, and change any button's settings. See the
-[user guide](docs/guide.md#control-page-web-bluetooth) for all of it, and
-[`docs/ble-protocol.md`](docs/ble-protocol.md) to write your own controller.
+[user guide](design/guide.md#control-page-web-bluetooth) for all of it, and
+[`design/ble-protocol.md`](design/ble-protocol.md) to write your own controller.
 
 ## Building one
 
@@ -99,7 +99,7 @@ Everything was ordered from JLC: the board assembled by JLCPCB, and the case pri
   leaves no way to power-cycle a stuck button.
 - **Order the case** from [`case/larp-v43 print.step`](case): the shell (and sleeve) in 9600 white resin, the lid in 8001 clear resin, untreated.
 - **Flash the firmware** over USB-C (see below), then connect from the control page.
-- **Before ordering**, read [`docs/next-revision.md`](docs/next-revision.md): the first articles showed fit,
+- **Before ordering**, read [`design/next-revision.md`](design/next-revision.md): the first articles showed fit,
   spring and rattle problems in the case, and a few board changes.
 
 ### Opening the board in KiCad
@@ -169,15 +169,15 @@ The format is raw 16-bit mono PCM at 48 kHz with a 16-byte header.
 |---|---|
 | [`src/`](src) | Firmware (ESP-IDF via PlatformIO): see [Building the firmware](#building-the-firmware) |
 | [`docs/index.html`](docs/index.html) | The control page, served by GitHub Pages ([`demo.js`](docs/demo.js) is its demo mode; [`sw.js`](docs/sw.js) and the manifest make it installable and usable offline) |
-| [`docs/guide.md`](docs/guide.md) | The user guide: everything the button and the page do, in detail |
-| [`docs/ble-protocol.md`](docs/ble-protocol.md) | The Bluetooth protocol, if you want to write your own controller |
-| [`docs/hardware.md`](docs/hardware.md) | Pin map, power, displays, LEDs and audio, as built on board b43 |
-| [`docs/plans.md`](docs/plans.md) | What's planned, and what's been decided |
+| [`design/guide.md`](design/guide.md) | The user guide: everything the button and the page do, in detail |
+| [`design/ble-protocol.md`](design/ble-protocol.md) | The Bluetooth protocol, if you want to write your own controller |
+| [`design/hardware.md`](design/hardware.md) | Pin map, power, displays, LEDs and audio, as built on board b43 |
+| [`design/plans.md`](design/plans.md) | What's planned, and what's been decided |
 | [`design/`](design) | The detailed designs: network, lines and timeline, power, audio, Wi-Fi (parked) |
-| [`docs/design-notes.md`](docs/design-notes.md) | The original concept notes from the board design (legacy, not updated) |
+| [`design/design-notes.md`](design/design-notes.md) | The original concept notes from the board design (legacy, not updated) |
 | [`pcb/`](pcb) | KiCad 10 project for board b43, and the JLC production files |
 | [`case/`](case) | Case STEP (lid, shell and sleeve, v43) as sent to JLC3DP |
-| [`docs/next-revision.md`](docs/next-revision.md) | **Read this before building your own:** what we'd change after the first boards and cases arrived, and the cost |
+| [`design/next-revision.md`](design/next-revision.md) | **Read this before building your own:** what we'd change after the first boards and cases arrived, and the cost |
 
 ## Licence
 

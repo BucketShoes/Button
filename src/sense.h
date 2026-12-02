@@ -1,4 +1,4 @@
-// Voltage sensing on ADC1. See docs/hardware.md: VBAT_SENSE reads VSYS, not
+// Voltage sensing on ADC1. See design/hardware.md: VBAT_SENSE reads VSYS, not
 // the cell. With USB present it reads the charger output.
 #pragma once
 #include <stdbool.h>

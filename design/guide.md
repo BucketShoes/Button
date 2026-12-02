@@ -8,7 +8,7 @@ How the button and the control page behave, in detail. The [README](../README.md
 
 ## Control page (Web Bluetooth)
 
-[index.html](index.html) is published by GitHub Pages at
+[index.html](../docs/index.html) is published by GitHub Pages at
 <https://bucketshoes.github.io/Button/>. Open it in Chrome (Android, or Chrome/Edge on a computer) and
 press **Connect a button**. You can connect several buttons. With no hardware, add `?demo` to the address for five simulated buttons
 (<https://bucketshoes.github.io/Button/?demo>).
@@ -145,7 +145,7 @@ The protocol is in [ble-protocol.md](ble-protocol.md).
   - **Dead, below 3.3 V (0 %):** no radio, speaker or LEDs. On or auto-off goes dark at once ("bAtt Lo" for 3 s at the lowest brightness) into deep sleep. The game is kept, clocks running on the LP timer. It checks the cell hourly, or every minute on USB, and once it's back to low it sleeps as low (off). A press shows "bAtt Lo" again; it won't turn on. Once a reading is back above dead, a press peeks as it would from low.
   - **Overdischarge, below 3.15 V:** the cell is unprotected, so this is the cut-out. A reading below it is dead like any other below 3.3 V; overdischarge needs ten rest readings in a row below 3.15 V, each at least 10 s after the last one counted, the last at least 10 min after the first. Every rest reading counts, whatever woke it, so on a shelf (hourly dead checks) that's about ten hours, on USB (a reading a minute) about ten minutes, and sooner if presses wake it. A reading at or above 3.15 V ends the run; a reset, a cell reconnected (the count is kept in flash too) or USB appearing doesn't. Each rest reading averages 256 conversions. Meanwhile a press still shows "bAtt Lo" and USB still wakes it.
     Once in it: deep sleep, PWR_EN never on, no lid, the clocks stop. Without USB only USB appearing wakes it; with USB only a timer does (1 or 15 min), and it goes on to dead once VSYS (the charger's output, with PWR_EN off) reaches 3.9 V.
-- **On USB:** USB power (the VBUS rail, read digitally) and USB data (a computer that has enumerated it) are separate. See [`design/power-lifecycle.md`](../design/power-lifecycle.md).
+- **On USB:** USB power (the VBUS rail, read digitally) and USB data (a computer that has enumerated it) are separate. See [`design/power-lifecycle.md`](power-lifecycle.md).
   - USB power is what the sleep decisions use; the battery levels still apply while it's there. In deep sleep the VBUS rail appearing or going wakes it (overdischarge: see above). A power bank turning itself on and off just peeks (from shipping) or does nothing.
   - USB data only matters while it's awake. While on, it stays awake 30 s after a boot, after turning on and after USB power appears, and 5 min after a BOOT press, so a computer can connect. A computer that is connected keeps it awake through ESP-IDF, but doesn't turn it on.
 - **Not measured yet:** the actual currents. BLE sleep uses the main crystal as its low-power clock (Espressif's RC-clock option supports legacy adverts and scanning only, not connections). A 32 kHz crystal on IO0/IO1 would allow lower sleep current.

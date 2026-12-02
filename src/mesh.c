@@ -12,7 +12,7 @@
 
 static const char *TAG = "mesh";
 
-// ---- wire format (docs/ble-protocol.md, "Network") ------------------------------
+// ---- wire format (design/ble-protocol.md, "Network") ------------------------------
 // Frame: u8 version, u8 type, u32 sender's network ms (0 from phones), then by type:
 //   HELLO      u16 node/origin id, u8 kind, u8 flags (bit0: admin wants items on this link)
 //   ITEMS      items: u16 origin, u8 stream, u32 version, u8 len, payload

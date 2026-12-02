@@ -290,7 +290,7 @@
 
 <script>
 "use strict";
-// ---- protocol (see docs/ble-protocol.md) --------------------------------
+// ---- protocol (see design/ble-protocol.md) --------------------------------
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7);
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
@@ -613,7 +613,7 @@ function parseTime(str) {  // "m", "m:ss" or "h:mm:ss" -> ms (null if bad)
 const battIcon = s => s.battLow ? "\u{1FAAB}" : "\u{1F50B}";  // low battery / battery emoji
 const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 
-// ---- the button network (see docs/ble-protocol.md, "Network") ------------------
+// ---- the button network (see design/ble-protocol.md, "Network") ------------------
 // The page connects directly to one or more buttons (Links). Each button streams what it knows about
 // every button in the network over its network characteristic, so a single connection shows them all.
 // One link is active (gets everything); the rest stay passive (heartbeats only) and take over when the
