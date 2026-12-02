@@ -1578,9 +1578,14 @@ static bool s_pwr_en_level;
 // on its own that's about 3.3 V x 25 / 35 = 2.3 V, under the brown-out detector's 2.51 V, unless the LDO
 // fills it as fast. So a rise goes through the pad's pull-up first (about 45k against the 100k pull-down:
 // about 2.3 V on the AO3400 gate, a time constant of some tens of us), crossing the threshold slowly, and
-// only then the drive (weakest, see power_pins_init). The fall is driven at once.
-#define PWR_EN_SOFT_US 200
+// only then the drive (weakest, see power_pins_init), then a wait before returning so nothing the caller
+// does next runs while the rails settle. The fall is driven at once. A radio that isn't running yet may not
+// start until PWR_EN_RADIO_MS after a rise (s_radio_not_before).
+#define PWR_EN_SOFT_US  300
+#define PWR_EN_AFTER_US 300
+#define PWR_EN_RADIO_MS 50
 static bool s_pwr_en_out;  // the level PWR_EN is driven to now (power_pins_init: low)
+static uint32_t now_ms(void);
 // Every write to PWR_EN after power_pins_init goes through here (and the deep-sleep hold freezes what this
 // left). A write of the level it's at already does nothing.
 static void pwr_en_write(bool on)
@@ -1593,6 +1598,11 @@ static void pwr_en_write(bool on)
         esp_rom_delay_us(PWR_EN_SOFT_US);
         gpio_set_direction(PIN_PWR_EN, GPIO_MODE_OUTPUT);  // then the (weakest) drive
         gpio_pullup_dis(PIN_PWR_EN);
+        esp_rom_delay_us(PWR_EN_AFTER_US);
+        if (!s_radio) {
+            uint32_t t = now_ms() + PWR_EN_RADIO_MS;
+            if ((int32_t)(t - s_radio_not_before) > 0) s_radio_not_before = t;
+        }
     } else {
         gpio_set_level(PIN_PWR_EN, 0);
     }
@@ -3166,6 +3176,8 @@ void app_main(void)
             bool was_on = s_periph_on;
             periph_power(true);
             startup_lights();
+            int32_t wait = (int32_t)(s_radio_not_before - now_ms());  // (not within PWR_EN_RADIO_MS of a rise)
+            if (wait > 0) vTaskDelay(pdMS_TO_TICKS(wait) + 1);
             radio_start();
             s_last_frame_valid = 0;
             if (!was_on) periph_power(false);
@@ -3180,7 +3192,10 @@ void app_main(void)
     pwr_t prev_pwr = s_pwr;
     // The radio waits RADIO_START_DELAY_MS past the start-up (it used to start on the first pass, about
     // 150 ms after a reset: the starts that hung after a reset in off; on, the startup test delays it).
-    s_radio_not_before = now_ms() + RADIO_START_DELAY_MS;
+    {
+        uint32_t t = now_ms() + RADIO_START_DELAY_MS;  // (or later: a PWR_EN rise just now, see pwr_en_write)
+        if ((int32_t)(t - s_radio_not_before) > 0) s_radio_not_before = t;
+    }
 
     for (;;) {
         // Short sleeps while someone is pressing, longer when idle, 1 s when
