@@ -101,9 +101,8 @@ items replaced.
 - **Page:** events heard live go into the timeline, so someone watching never needs a download. Otherwise the page
   gets everything since each button's latest snapshot, with buttons to get the last hour, or everything.
 - **Rewind** is mostly the page: pause all, set every button to the state at the chosen point, resume all at once.
-  The setting shows in the timeline as admin changes. For now only owners, clocks, lockouts and running; no rewind
-  across anything more than captures, pauses and wins (undoing a win included). Everything is still logged, for
-  doing more later.
+  The setting shows in the timeline as admin changes: owners, clocks, line lockouts and running. Settings like
+  colours and idle times are left alone. Everything is still logged.
 - **Display:** a row per button, time across, bars in the owner's colour, hatched while paused, grey while
   unknown; marks for the other events; a strip above for who's winning (buttons held per team, or a line's
   frontier); zoom and scroll. Tonight by default: everything since the last long gap; older nights hidden.
@@ -134,11 +133,14 @@ items replaced.
   after its own network time jumps), and its own are turned back into network ms only to be sent. Jumps are added
   up and logged once they come to 1 s, so the page can work out how long ago each button's earlier events were:
   the network time since, less that button's jumps since.
-- **Rewind** (`docs/timeline.js`, and command 21 in the firmware): pick a moment (tap, then by a second or to
-  the event before or after), and the page sends a game pause to all, then each button its own state then: owner,
-  winner (so a win is undone), clocks, whether it runs at the resume, and how long its owner had held it (its line
-  lockouts restart from that). The game stays paused until Resume game. Each button logs it as a snapshot with the
-  cause "rewind", so the timeline shows what really happened and then the rewind. Refused across a reset or a
-  settings or line change on any button; captures, pauses, wins and admin changes of owner or clocks are simply set
-  back. A button whose state isn't known at that moment is left as it is. A line lockout keeps counting during the
-  pause (as it always has: it's in the button's own ms, not game time).
+- **Rewind** (`docs/timeline.js`, and command 21 in the firmware): pick a moment (tap, then by steps that follow
+  the zoom, or to the event before or after), and the page sends a game pause to all, then each button its own
+  state then: owner, winner (so a win is undone), clocks, whether it runs at the resume, and how long its owner had
+  held it running (its line lockouts carry on from there). The game stays paused until Resume game. Each button
+  logs it as a snapshot with the cause "rewind", so the timeline shows what really happened and then the rewind.
+  It goes anywhere in the log: across a reset it just sets the state back; across a settings change it also puts
+  back the mode and the count direction (in the snapshots), keeping the button's other settings as they are now
+  (the log has no settings detail). Refused across a line change (line membership isn't in the log). A button
+  whose state isn't known at that moment is left as it is.
+- **Line lockouts are game time:** they count the time the owner has held the button while running, like a
+  clock, so they hold while it's stopped or game-paused, and a rewind sets them as it sets the clocks.

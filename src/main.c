@@ -411,7 +411,8 @@ enum { LINE_TUG = 0, LINE_FORGE = 1 };
 #define FORM_WINDOW_MS     1000   // holds that started this close together form a line at the reset
 #define FORM_WAIT_MS       1500   // after this button's reset, for the others' to be heard
 static line_t s_line;
-static uint32_t s_owned_since;  // local ms the owner last changed (sent as network ms; 0 = unknown: no lockout)
+static uint32_t s_owned_since;  // local ms the owner changed, moved on while not running (game time; sent as
+                                // network ms; 0 = unknown: no lockout)
 static int s_owned_last = -2;
 static uint32_t s_line_show_until, s_need_until, s_denied_flash_until;
 static int s_need;              // the node to take first, after a denied press (-1: none)
@@ -933,6 +934,10 @@ static void hold_progress(uint32_t now, uint32_t held)
 
 static void game_tick(uint32_t now, uint32_t dt)
 {
+    // A line's lockouts count the time the owner has held it while running, like a clock: stopped or
+    // game-paused, "owner changed at" moves on with the time, so the count holds. (A rewind sets it as it sets
+    // the clocks.)
+    if (s_owned_since && !s_running) s_owned_since = (s_owned_since + dt) | 1;
     if (s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner)) {
         int t = s_owner;
         if (!s_cfg.count_up) {

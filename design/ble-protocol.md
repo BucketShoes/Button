@@ -141,7 +141,7 @@ The first byte is the opcode.
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
 | 19 | | (removed: was the awake LED switch, now config byte 11) |
 | 20 | u16 id, u8 index, u8 n, u8 type, u8 ends, u16 retake s, u16 advance s, i8 owner | put the button in a line (id 0: out of its line, back to its own mode). type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
-| 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms since the owner changed | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. The ms since the owner changed restart a line's lockouts from there (0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
+| 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 
 Sound ids:
 
@@ -217,7 +217,7 @@ rebooted button's items are newer. Commands are numbered per admin and taken str
 one waits up to 10 s for a missing earlier one.
 
 **Hot** (25 bytes): u32 network ms when generated, u8 flags (as the state characteristic), i8 owner, i8 winner,
-i8 target, u8 hold stage, u16 held ms, i32 ×2 clocks, u8 power, u8 flags2, u32 network ms the owner last changed
+i8 target, u8 hold stage, u16 held ms, i32 ×2 clocks, u8 power, u8 flags2, u32 network ms the owner last changed (moved on by the time it wasn't running since, so now minus this is how long the owner has held it running)
 (a line's retake and advance times count from it). The clocks and held time are as of the timestamp; receivers
 extrapolate while running or held.
 
