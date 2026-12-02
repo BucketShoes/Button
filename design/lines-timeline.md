@@ -72,8 +72,8 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 ## Timeline
 
 Revised 2026-12-03. Built so far: the log, the event stream, and the page (rows, who's-winning strip, the state at a
-moment, a round's summary, an event list). Not yet: hot
-items replaced, rewind.
+moment, a round's summary, an event list) and rewind. Not yet: hot
+items replaced.
 
 ### Agreed
 
@@ -134,3 +134,11 @@ items replaced, rewind.
   after its own network time jumps), and its own are turned back into network ms only to be sent. Jumps are added
   up and logged once they come to 1 s, so the page can work out how long ago each button's earlier events were:
   the network time since, less that button's jumps since.
+- **Rewind** (`docs/timeline.js`, and command 21 in the firmware): pick a moment (tap, then by a second or to
+  the event before or after), and the page sends a game pause to all, then each button its own state then: owner,
+  winner (so a win is undone), clocks, whether it runs at the resume, and how long its owner had held it (its line
+  lockouts restart from that). The game stays paused until Resume game. Each button logs it as a snapshot with the
+  cause "rewind", so the timeline shows what really happened and then the rewind. Refused across a reset or a
+  settings or line change on any button; captures, pauses, wins and admin changes of owner or clocks are simply set
+  back. A button whose state isn't known at that moment is left as it is. A line lockout keeps counting during the
+  pause (as it always has: it's in the button's own ms, not game time).

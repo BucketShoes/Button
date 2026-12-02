@@ -130,6 +130,7 @@
       sim.applyOp(v, admin);
       const op = v.getUint8(0);
       if (op === OP.RESET) snapshot(2, admin);
+      if (op === OP.RESTORE) snapshot(6, admin);
       if (op === OP.SET_TIME || op === OP.ADD_TIME) putEv(EV.CLOCK, [v.getUint8(1), ...i32(Math.round(s.time[v.getUint8(1)])), ...u16(admin)]);
       watch(admin);
       sim.publish(true);
@@ -149,6 +150,12 @@
         case OP.POWER_ON: s.power = 0; break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
         case OP.FACTORY_RESET: break;
+        case OP.RESTORE: {  // a rewind: the state as it was, into a game pause
+          const w = v.getInt8(2);
+          Object.assign(s, { owner: v.getInt8(1), winner: w, won: w >= 0, time: [v.getInt32(4, true), v.getInt32(8, true)],
+            gamePaused: true, wasRunning: !!(v.getUint8(3) & 1) && w < 0, running: false, held: false });
+          break;
+        }
         case OP.SET_LINE: {
           const id = v.getUint16(1, true), owner = v.getInt8(11);
           if (!id) { if (line.id) cfg.mode = line.prevMode; line.id = 0; }

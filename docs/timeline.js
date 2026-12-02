@@ -68,12 +68,18 @@
       advance(p);
       const before = s && key(s);
       switch (e.type) {
-        case EV.SNAP:
+        case EV.SNAP: {
+          // When its owner last changed (for a line's lockout): a network stamp, as long before the snapshot.
+          const stamp = (d[14] | d[15] << 8 | d[16] << 16) + d[17] * 2 ** 24, age = ((e.t >>> 0) - stamp) | 0;
           s = { at: p, run: !!(d[1] & 1), gp: !!(d[1] & 2), was: !!(d[1] & 4), up: !!(d[1] & 16), line: !!(d[1] & 32),
-                owner: i8(d, 2), winner: i8(d, 3), clk: [i32(d, 4), i32(d, 8)], mode: d[12], power: d[13] };
+                owner: i8(d, 2), winner: i8(d, 3), clk: [i32(d, 4), i32(d, 8)], mode: d[12], power: d[13],
+                since: stamp && age >= 0 ? p - age : null };
+          const k = { 2: "reset", 3: "settings", 4: "settings", 6: "rewind" }[d[0]];
+          if (k) marks.push({ p, k });
           break;
-        case EV.CAPTURE: if (s) { s.owner = i8(d, 0); s.run = true; s.gp = false; } marks.push({ p, k: "cap", team: i8(d, 0) }); break;
-        case EV.OWNER: if (s) s.owner = i8(d, 0); marks.push({ p, k: "admin", team: i8(d, 0) }); break;
+        }
+        case EV.CAPTURE: if (s) { s.owner = i8(d, 0); s.run = true; s.gp = false; s.since = p; } marks.push({ p, k: "cap", team: i8(d, 0) }); break;
+        case EV.OWNER: if (s) { s.owner = i8(d, 0); s.since = null; } marks.push({ p, k: "admin", team: i8(d, 0) }); break;
         case EV.CLOCK: if (s) { s.clk[d[0] & 1] = i32(d, 1); if (s.mode === MODE_ONE) s.clk[1 - (d[0] & 1)] = i32(d, 1); }
           marks.push({ p, k: "admin" }); break;
         case EV.RUN: if (s) s.run = !!d[0]; if (u16(d, 1)) marks.push({ p, k: "admin" }); break;
@@ -212,6 +218,8 @@
         else if (m.k === "admin") out.push(`<path d="M${px} ${yb - 6}l3 3-3 3-3-3z" fill="var(--text)"/>`);
         else if (m.k === "win") out.push(`<text x="${px - 5}" y="${yb + BAR - 2}" class="tl-mk">★</text>`);
         else if (m.k === "unwin") out.push(`<text x="${px - 4}" y="${yb + BAR - 2}" class="tl-mk">✕</text>`);
+        else if (m.k === "rewind" || m.k === "reset" || m.k === "settings")
+          out.push(`<text x="${px - 4}" y="${yb + BAR - 2}" class="tl-mk">${{ rewind: "↶", reset: "R", settings: "⚙" }[m.k]}</text>`);
         else if (m.k === "boot") out.push(`<line x1="${px}" y1="${yt}" x2="${px}" y2="${yt + ROW}" stroke="var(--muted)" stroke-dasharray="2 2"/>`);
       }
     });
@@ -243,8 +251,13 @@
     const parts = [];
     if (view.cursor !== null) {
       const p = view.cursor;
-      parts.push(`<div class="row"><b>${wall(p, B.nowPos).toLocaleTimeString()}</b>
-        <button data-r="start">Round starts here</button><button data-r="end">Round ends here</button></div>`);
+      parts.push(`<div class="row tl-seek"><button data-s="prev" title="The event before">◀ event</button>
+        <button data-s="-10000">−10 s</button><button data-s="-1000">−1 s</button>
+        <b>${wall(p, B.nowPos).toLocaleTimeString()}</b>
+        <button data-s="1000">+1 s</button><button data-s="10000">+10 s</button>
+        <button data-s="next" title="The event after">event ▶</button></div>
+        <div class="row"><button data-r="start">Round starts here</button><button data-r="end">Round ends here</button>
+        <button data-r="rewind" class="danger">Rewind to here…</button></div>`);
       parts.push(`<div class="tl-tab">` + B.rows.map(r => {
         const s = stateAt(r.r, p);
         if (!s) return `<div>${escHtml(r.name)}</div><div class="note">not known</div>`;
@@ -323,8 +336,60 @@
     view.cursor = view.t0 + (e.clientX - r.left) / view.scale;
     render();
   });
+  // ---- rewind: for a game that was in effect stopped (a medical stop, say) but nobody pressed pause. Pause the
+  // game, set every button to its state at the moment picked (owner, winner, clocks, its line lockout, whether it
+  // runs at the resume), and leave it paused: Resume game carries on from there on all of them at once. Each
+  // button logs it as a snapshot ("rewind"), so the timeline still shows what really happened, then the rewind.
+  // Not across a reset, a settings change or a line change (a different game, or mode): only captures, pauses,
+  // wins and admin changes of owner or clocks, which the rewind simply sets back.
+  function rewind() {
+    const B = view.built, p = view.cursor;
+    if (!B || p === null) return;
+    if (!net.up().length) return alert("Not connected to any button.");
+    const blocked = [], unknown = [], plan = [];
+    for (const r of B.rows) {
+      const s = stateAt(r.r, p);
+      if (!s) { unknown.push(r.name); continue; }
+      const m = r.r.marks.find(m => m.p > p && (m.k === "reset" || m.k === "settings"));
+      if (m) { blocked.push(`${r.name}: ${m.k === "reset" ? "reset" : "settings or line changed"} at ${wall(m.p, B.nowPos).toLocaleTimeString()}`); continue; }
+      plan.push({ r, s });
+    }
+    if (blocked.length) return alert("Can't rewind across a reset or a settings or line change:\n\n" + blocked.join("\n"));
+    if (!plan.length) return alert("No button's state is known at that moment.");
+    const lines = plan.map(({ r, s }) => {
+      const st = s.winner >= 0 ? `${teamName(s.winner)} won` : s.owner < 0 ? "uncaptured" : `${teamName(s.owner)}${s.run ? "" : ", stopped"}`;
+      const clk = s.mode === MODE_TEAMS ? "" : s.mode === MODE_ONE ? " " + fmtMs(s.clk[0], true) : ` ${fmtMs(s.clk[0], true)} / ${fmtMs(s.clk[1], true)}`;
+      return `${r.name}: ${st}${clk}`;
+    });
+    if (!confirm(`Rewind every button to ${wall(p, B.nowPos).toLocaleTimeString()}?\n\n${lines.join("\n")}` +
+      (unknown.length ? `\n\nNot known then, left as they are: ${unknown.join(", ")}` : "") +
+      "\n\nThe game is paused first and stays paused: press Resume game when play starts again.")) return;
+    net.command(ALL, CMD_KIND_OP, cmd(OP.GAME_PAUSE));
+    for (const { r, s } of plan) {
+      const ago = s.since !== null && s.since !== undefined ? Math.max(0, Math.round(p - s.since)) : 0xffffffff;
+      net.command(r.o, CMD_KIND_OP, cmd(OP.RESTORE, ["i8", s.owner], ["i8", s.winner], ["u8", s.run || (s.gp && s.was) ? 1 : 0],
+        ["i32", Math.round(s.clk[0])], ["i32", Math.round(s.clk[1])], ["u32", Math.min(ago, 0xffffffff)]));
+    }
+  }
+
+  // The moment picked: by a second, or to the event before or after it.
+  function seek(how) {
+    const B = view.built;
+    if (!B || view.cursor === null) return;
+    if (how === "prev" || how === "next") {
+      const all = B.rows.flatMap(r => r.r.at).sort((a, b) => a - b);
+      const t = how === "prev" ? all.filter(x => x < view.cursor - 1).pop() : all.find(x => x > view.cursor + 1);
+      if (t !== undefined) view.cursor = t;
+    } else {
+      view.cursor = Math.min(B.nowPos, view.cursor + +how);
+    }
+    render();
+  }
+
   info.addEventListener("click", e => {
     const b = e.target.closest("button");
+    if (b && b.dataset.s) return seek(b.dataset.s);
+    if (b && b.dataset.r === "rewind") return rewind();
     if (!b || !b.dataset.r) return;
     if (b.dataset.r === "start") view.start = view.cursor;
     if (b.dataset.r === "end") view.end = view.cursor;

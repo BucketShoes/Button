@@ -141,6 +141,7 @@ The first byte is the opcode.
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
 | 19 | | (removed: was the awake LED switch, now config byte 11) |
 | 20 | u16 id, u8 index, u8 n, u8 type, u8 ends, u16 retake s, u16 advance s, i8 owner | put the button in a line (id 0: out of its line, back to its own mode). type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
+| 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms since the owner changed | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. The ms since the owner changed restart a line's lockouts from there (0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 
 Sound ids:
 
@@ -243,7 +244,7 @@ and from a snapshot. Every button keeps every button's events (`design/lines-tim
 
 | Type | Event | Data |
 |---|---|---|
-| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset, 3 settings, 4 line, 5 hold to pause), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms; 0 unknown), u16 admin |
+| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset, 3 settings, 4 line, 5 hold to pause, 6 rewind), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms; 0 unknown), u16 admin |
 | 1 | captured (a hold) | i8 team; also running, and out of any game pause |
 | 2 | owner set by an admin | i8 owner, u16 admin |
 | 3 | clock set by an admin | u8 team, i32 the value after it, u16 admin |
