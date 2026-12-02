@@ -28,7 +28,7 @@ void config_defaults(config_t *c)
     // whose blue is cyan-ish: 255/255/0 shows plainly green and 0/255/255 nearly white. They're screen
     // values (the LEDs decode them, see team_colour in main.c), the same LED mix as the 255/0/128 and
     // 255/127/0 that were tuned by eye before that.
-    static const uint8_t COL[2][3] = {{255, 0, 186}, {255, 186, 0}};  // purple, yellow (on the LEDs)
+    static const uint8_t COL[2][3] = {{255, 0, 255}, {255, 186, 0}};  // purple, yellow (on the LEDs)
     memcpy(c->colour, COL, sizeof COL);
     c->sound_set = SOUNDS_MEDIEVAL;
     c->sparse_min = 11;
