@@ -64,7 +64,22 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
    - the charge-hold rework;
    - a network-wide idle rule, and a shrinking network in auto-off for multi-day events (see
      `design/power-lifecycle.md`);
-   - the awake LED: a hardware approach.
+   - the awake LED: a hardware approach;
+   - **awake-time guard:** if the button has spent more than some total time awake (out of light sleep) since
+     its last battery reading, take one early. It shouldn't happen, so it's a just-in-case guard; the awake time
+     and what kept it awake would also be worth logging, for diagnostics;
+   - **safe mode:** a reset-loop detector (N abnormal resets of any cause within X min goes to the low battery's
+     deep sleep with nothing started, until a tap; it would also cover the low-battery lock-ups seen earlier),
+     and the LP watchdog as a backstop for a main loop that's blocked rather than spinning (the task watchdog
+     only catches spins): fed every loop pass, a long timeout before switched-off's hour-long waits and a short
+     one otherwise, off before deep sleep;
+   - **battery levels as durable states:** low and dead with transition rules, as overdischarge has, not only a
+     level worked out from the latest estimate (now only overdischarge is latched, and a reset starts at normal
+     until the next reading). For example, a sag at start-up that reads low, with the cell reading fine a few
+     seconds later;
+   - **dead without regular wakes** (to think through first): dead could stop its hourly checks and only read
+     when a press or USB wakes it, as overdischarge never reads the cell. It interacts with the overdischarge
+     entry run (which counts dead's readings) and with the charge hold on USB.
 3. **Audio:** 24 kHz output; the win and peek sounds wait until the button is properly on; a sound bank (several
    ADPCM clips) for recorded horns, music or voice lines; calls for more than two teams.
 4. **Game clock in the page** (the wall clock and an all-buttons whistle exist):
@@ -182,6 +197,18 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
     messy. Several receivers can face different ways on one line: their outputs are active low with internal
     pull-ups, so in parallel any one that hears it pulls the line low. The sender must send bursts (a code),
     not a steady carrier, which the receivers' gain control would suppress.
+
+## Fixes wanted
+
+- **Holding to power off must not form a line.** Holding several buttons together past the reset point and on
+  to power-off formed a line (and turned them off). Wanted:
+  - holding into the hold/off stage and letting go before power-off completes still forms the line (all the
+    colours as now);
+  - a button still held when power-off completes is out of the line: only the ones that let go form it, with no
+    missing members;
+  - turning off says goodbye to the network, so the others drop it;
+  - for the first 10 s after forming, check for missing members: any button that doesn't report the formation
+    complete (an acknowledgement, or the line's state version) is dropped.
 
 ## Smaller ideas
 
