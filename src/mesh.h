@@ -65,6 +65,14 @@ uint32_t mesh_net_ms(void);  // the low 32 bits, as on air (as of the last mesh_
 int64_t mesh_net_ms64(void);  // the whole thing, now
 // At every start, before anything else uses network time. keep: carry it on (not after a power-on).
 void mesh_time_init(bool keep);
+// Moves network time forward to t if it's behind (after a power-on: to just after the newest logged
+// event, so this button's events stay in order; the time it was unpowered is lost until it hears a
+// button further ahead).
+void mesh_time_floor(int64_t t);
+// How far network time has jumped forward (syncing to other buttons) since the last call, in ms.
+uint32_t mesh_take_jump(void);
+// While a network command is acted on (in the mesh_cmd_fn): the admin that sent it (else 0).
+uint16_t mesh_cmd_origin(void);
 int mesh_button_links(void);
 // Other buttons' latest items, as last received (hot, slow, config; len 0 = none yet). For the game
 // loop only (the mesh runs on it). i from 1 to MESH_MAX_PEERS - 1; false where there's no button.

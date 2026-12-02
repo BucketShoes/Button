@@ -1,16 +1,52 @@
-// Timeline log storage: a ring of 4 KB flash sectors in the "timeline" partition (see
-// design/lines-timeline.md, "Timeline"). Records are opaque here: a length byte, then the record.
-// Each sector's header carries the full 64-bit network time when it was opened, as the context the
-// records' short time fields are read against. For the game loop only (not thread-safe).
+// The timeline log: every button's events, kept in a ring of 4 KB flash sectors in the "timeline"
+// partition (see design/lines-timeline.md, "Timeline"). For the game loop only (not thread-safe).
+//
+// Record (after the ring's own length byte): u16 origin, u24 the low bits of its network ms, u8 type,
+// then the payload. A snapshot (TLOG_SNAP) has the high 40 bits of the time first, so it places
+// itself; every other record is read as the first time at or after the record before it from the
+// same origin. An origin's records are always in its own time order, unique to the ms, and less than
+// an hour apart unless the later one is a snapshot (the origin writes one first), so this is never
+// ambiguous. Records of an origin before its first snapshot in the ring can't be placed: skipped.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
-#define TLOG_REC_MAX 32  // longest record (bytes, after its length byte)
+#define TLOG_SNAP 0        // record type 0 is a snapshot; the rest are up to the caller (main.c)
+#define TLOG_PL_MAX 24     // payload bytes after the type (a snapshot: after its time)
+#define TLOG_ORIGINS 48    // origins kept track of (the oldest is forgotten beyond this)
+#define TLOG_SNAP_GAP_MS (60 * 60 * 1000)  // an origin writes a snapshot first after this long quiet
 
-// Finds the partition and the newest sector, and where writing carries on. false: no timeline
-// partition (an old partition table) or flash errors; appends are then dropped.
-bool tlog_init(void);
-// Appends one record (1..TLOG_REC_MAX bytes). Opening a new sector erases it first, which blocks
-// for tens of ms, once every few hundred records. false if not written.
-bool tlog_append(const uint8_t *rec, uint8_t len);
+typedef struct {
+    uint16_t origin;
+    int64_t t;      // network ms (0: couldn't be placed)
+    uint8_t type;
+    uint8_t n;      // payload bytes
+    uint8_t pl[TLOG_PL_MAX];
+} tlog_rec_t;
+
+// A reader's position in the ring, and what it needs to place times from there.
+typedef struct {
+    uint32_t addr;  // sector sequence * 4096 + offset: only ever grows
+    uint16_t id[TLOG_ORIGINS];
+    int64_t ctx[TLOG_ORIGINS];  // the last time read per origin (0: none yet)
+} tlog_cur_t;
+
+// Finds the partition, the newest sector and where writing carries on, and the newest record of
+// every origin. Returns the newest time in the log (0: none, or no partition).
+int64_t tlog_init(void);
+// Appends a record. Refused (false) if it's not newer than this origin's newest, or if it isn't a
+// snapshot and nothing of this origin can place it.
+bool tlog_add(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n);
+int64_t tlog_newest(uint16_t origin);  // 0: none
+// Origins, by slot (0..TLOG_ORIGINS-1): false for an empty slot.
+bool tlog_origin(int slot, uint16_t *id, int64_t *newest);
+int tlog_slot(uint16_t origin);  // -1: not known
+uint32_t tlog_tail(void);    // where the next record will go
+uint32_t tlog_oldest(void);  // the first record still in the ring
+// Where to read from to give origin `slot` everything after time `after` (0: nothing yet): the
+// latest snapshot at or before it that's still in the ring, or failing that the oldest one. With
+// after 0 and `latest`, the latest snapshot. 0 if it has none.
+uint32_t tlog_start(int slot, int64_t after, bool latest);
+void tlog_cur_init(tlog_cur_t *c, uint32_t addr);
+// The next record at the cursor (false at the tail). r->t is 0 for one it can't place.
+bool tlog_read(tlog_cur_t *c, tlog_rec_t *r);

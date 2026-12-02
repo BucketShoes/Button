@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "host/ble_hs.h"  // error codes from ble_send_frame
 #include "nvs.h"
+#include "tlog.h"
 
 static const char *TAG = "mesh";
 
@@ -18,9 +19,15 @@ static const char *TAG = "mesh";
 //   ITEMS      items: u16 origin, u8 stream, u32 version, u8 len, payload
 //   HEARTBEAT  u32 digest of everything the sender holds (0 to phones)
 //   SUMMARY    u8 flags (bit0 first part, bit1 last part), entries: u16 id, u8 kind, u32 ver[3], u16 cmd seq
+//   EVSUM      u8 flags (as SUMMARY), entries: u16 origin, u32 low bits of the newest event time held (0 none)
+//   LOGREQ     (phones) u32 network ms: send the log from each origin's snapshot at or before it (0: from
+//              each origin's latest snapshot; 1: everything), whatever this page said it has
+// Event items (stream 4): version = the low 32 bits of the event's network ms, payload u8 type and its
+// data (a snapshot's starts with the high 40 bits of its time). Per origin, in time order: each link
+// reads them from the timeline ring with its own cursor (see "events" below).
 #define FRAME_VERSION 1
-enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_SUMMARY = 4 };
-enum { S_HOT = 0, S_SLOW = 1, S_CFG = 2, S_CMD = 3, S_LATEST = 3 };
+enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_SUMMARY = 4, F_EVSUM = 5, F_LOGREQ = 6 };
+enum { S_HOT = 0, S_SLOW = 1, S_CFG = 2, S_CMD = 3, S_LATEST = 3, S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define HDR 6
 #define ITEM_HDR 8
@@ -45,6 +52,9 @@ enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define ADMIN_IDLE_MS 600000  // an admin's commands are forgotten after 10 min of quiet
 #define DATA_GAP_MIN_MS 30    // at most one data frame per link per connection interval, and this
 #define OFF_DROP_MS 3000      // powered off: button links are dropped after this (time to say it's off)
+#define EV_CAP (64 * 1024)    // a button's catch-up starts at most this far back in the ring
+#define EV_SCAN 256           // records the cursor reads per data frame at most (skipped ones included)
+#define EV_PER_FRAME 24
 
 typedef struct {
     uint16_t seq;
@@ -79,11 +89,28 @@ typedef struct {
 
 typedef struct {
     uint8_t kind, len;
+    uint16_t origin;  // the admin that sent it
     uint8_t d[CMD_MAX];
 } exec_t;
 
 static origin_t s_o[MAX_ORIGINS];  // [0] is this button
 static link_t s_l[MAX_LINKS];
+// Events per link (by s_l index): a cursor in the timeline ring, and per origin (by tlog slot) the
+// newest event the peer has, and the newest this link's cursor has gone past (sent, or left to the
+// peer's own link to that origin). If the peer's summary says it has less than that, the cursor goes
+// back. contig: the peer's newest is behind the cursor for this origin, so what follows is in sequence
+// for it; until then (or a snapshot) that origin's records aren't sent.
+typedef struct {
+    bool ready;  // the peer's event summary has come: send
+    tlog_cur_t cur;
+    uint16_t id[TLOG_ORIGINS];
+    int64_t pos[TLOG_ORIGINS], passed[TLOG_ORIGINS];
+    uint64_t contig, listed;
+} ev_link_t;
+static ev_link_t s_ev[MAX_LINKS];
+static uint32_t s_jump_ms;  // network time jumps not yet taken by mesh_take_jump
+static uint16_t s_cmd_origin;  // the admin whose command is being acted on (0: none)
+uint16_t mesh_cmd_origin(void) { return s_cmd_origin; }
 static exec_t s_exec[EXEC_N];
 static int s_exec_n;
 static mesh_cmd_fn s_on_cmd;
@@ -142,6 +169,22 @@ void mesh_time_init(bool keep)
     s_nt.rtc0_us = rtc0;
     nt_save();
     ESP_LOGI(TAG, "network time %lld ms (%s)", (long long)mesh_net_ms64(), keep ? "carried" : "from 0");
+}
+
+void mesh_time_floor(int64_t t)
+{
+    int64_t now = mesh_net_ms64();
+    if (t <= now) return;
+    s_net_off += t - now;
+    nt_save();
+    ESP_LOGI(TAG, "network time moved on %lld ms, to after the newest logged event", (long long)(t - now));
+}
+
+uint32_t mesh_take_jump(void)
+{
+    uint32_t j = s_jump_ms;
+    s_jump_ms = 0;
+    return j;
 }
 
 // ---- origins and links ------------------------------------------------------------
@@ -205,6 +248,7 @@ static link_t *link_get(uint16_t conn, bool create, bool central)
     free_l->conn = conn;
     free_l->central = central;
     free_l->last_rx = s_now;
+    memset(&s_ev[free_l - s_l], 0, sizeof s_ev[0]);
     // Until a summary says otherwise, assume the peer has every command we have.
     for (int i = 0; i < MAX_ORIGINS; i++) free_l->cmd_sent[i] = s_o[i].cmd_h;
     return free_l;
@@ -319,6 +363,7 @@ static void send_heartbeat(link_t *l)
     if (fb_send(l, &f)) l->last_hb = s_now;
 }
 
+static bool send_evsum(link_t *l);
 // Everything we hold, in as many frames as it takes. To phones: buttons' state only.
 static bool send_summary(link_t *l)
 {
@@ -347,9 +392,200 @@ static bool send_summary(link_t *l)
         first = false;
         if (last) break;
     }
+    if (l->kind == K_BUTTON && !send_evsum(l)) return false;
     l->last_sum = s_now;
     l->want_sum = false;
     return true;
+}
+
+// ---- events -----------------------------------------------------------------------
+// Each link has a cursor in the timeline ring and sends what it reads, each origin's records in that
+// origin's time order (the ring has them so). Live events are the cursor reaching the tail; a catch-up
+// is the cursor starting further back. Per origin the cursor sends only what the peer hasn't got, and
+// only in sequence for it: from a record at or before the peer's newest, or from a snapshot.
+
+static ev_link_t *ev_of(const link_t *l) { return &s_ev[l - s_l]; }
+static int64_t widen(int64_t near, uint32_t low32) { return near + (int32_t)(low32 - (uint32_t)near); }
+
+// The peer's newest for an origin's slot (the slot's record is reset if another origin took it).
+static int64_t ev_pos(ev_link_t *E, int s, uint16_t id)
+{
+    if (E->id[s] != id) {
+        E->id[s] = id;
+        E->pos[s] = E->passed[s] = 0;
+        E->contig &= ~(1ULL << s);
+    }
+    return E->pos[s];
+}
+
+// Where the cursor starts: the earliest snapshot needed to give the peer what it's missing, and no later
+// than every origin's latest snapshot, so every origin's records can be placed in time from there. A
+// button's catch-up goes back EV_CAP at most. first: a new link (else it goes back only for an origin
+// the cursor has already gone past that the peer turns out not to have). req: a page asked for the log
+// from `from` (0: from the latest snapshots), whatever it has.
+static void ev_plan(link_t *l, bool first, bool req, int64_t from)
+{
+    ev_link_t *E = ev_of(l);
+    bool phone = l->kind == K_ADMIN, back = first || req;
+    uint32_t start = UINT32_MAX;
+    for (int s = 0; s < TLOG_ORIGINS; s++) {
+        uint16_t id;
+        int64_t newest;
+        if (!tlog_origin(s, &id, &newest)) continue;
+        int64_t pos = ev_pos(E, s, id);
+        if (req) pos = E->pos[s] = E->passed[s] = 0;
+        bool need = newest > pos && !(l->kind == K_BUTTON && id == l->peer);
+        if (!need) E->contig |= 1ULL << s;  // up to date: whatever comes next is next for it
+        if (need && !req && !first && pos < E->passed[s]) back = true;
+        uint32_t a = req ? (from < 0 ? tlog_start(s, 0, false) : tlog_start(s, from, from == 0))
+                   : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
+        if (a && a < start) start = a;
+    }
+    if (!back) return;
+    uint32_t tail = tlog_tail();
+    if (start == UINT32_MAX) start = tail;
+    if (!phone && tail > EV_CAP && start < tail - EV_CAP) start = tail - EV_CAP;
+    tlog_cur_init(&E->cur, start);
+    for (int s = 0; s < TLOG_ORIGINS; s++) E->passed[s] = 0;
+    ESP_LOGI(TAG, "conn %d: events from %lu (tail %lu)%s", l->conn, (unsigned long)start, (unsigned long)tail,
+             req ? ", asked for" : "");
+}
+
+static bool send_evsum(link_t *l)
+{
+    size_t max = ble_frame_max(l->conn);
+    fb_t f;
+    bool first = true;
+    int s = 0;
+    for (;;) {
+        fb_start(&f, F_EVSUM, max);
+        f.b[HDR] = first ? 1 : 0;
+        f.n = HDR + 1;
+        for (; s < TLOG_ORIGINS && f.n + 6 <= f.max; s++) {
+            uint16_t id;
+            int64_t newest;
+            if (!tlog_origin(s, &id, &newest) || !newest) continue;
+            wr16(f.b + f.n, id);
+            wr32(f.b + f.n + 2, (uint32_t)newest);
+            f.n += 6;
+        }
+        bool last = s >= TLOG_ORIGINS;
+        if (last) f.b[HDR] |= 2;
+        if (!fb_send(l, &f)) return false;
+        first = false;
+        if (last) return true;
+    }
+}
+
+static void on_evsum(link_t *l, const uint8_t *p, size_t n)
+{
+    if (n < 1) return;
+    ev_link_t *E = ev_of(l);
+    uint8_t flags = p[0];
+    p++, n--;
+    if (flags & 1) E->listed = 0;
+    for (; n >= 6; p += 6, n -= 6) {
+        uint16_t id = rd16(p);
+        uint32_t low = rd32(p + 2);
+        int s = tlog_slot(id);
+        if (s < 0) continue;  // one we've nothing of: it sends it to us, by its own plan
+        ev_pos(E, s, id);
+        int64_t newest = tlog_newest(id);
+        E->pos[s] = low && newest ? widen(newest, low) : 0;
+        E->listed |= 1ULL << s;
+    }
+    if (!(flags & 2)) return;
+    // Last part: whatever they didn't list, they don't have.
+    for (int s = 0; s < TLOG_ORIGINS; s++) {
+        uint16_t id;
+        int64_t newest;
+        if ((E->listed & (1ULL << s)) || !tlog_origin(s, &id, &newest)) continue;
+        ev_pos(E, s, id);
+        E->pos[s] = 0;
+    }
+    ev_plan(l, !E->ready, false, 0);
+    E->ready = true;
+}
+
+static void on_logreq(link_t *l, const uint8_t *p, size_t n)
+{
+    if (l->kind != K_ADMIN) return;
+    uint32_t from = n >= 4 ? rd32(p) : 0;  // (1: everything)
+    ev_plan(l, true, true, from == 1 ? -1 : from ? widen(mesh_net_ms64(), from) : 0);
+    ev_of(l)->ready = true;
+}
+
+static void take_ev(link_t *src, uint16_t id, uint32_t ver, const uint8_t *p, uint8_t len)
+{
+    if (len < 1 || !id) return;
+    uint8_t type = p[0];
+    p++, len--;
+    int64_t t;
+    if (type == TLOG_SNAP) {
+        if (len < 5) return;
+        int64_t hi = 0;
+        for (int k = 4; k >= 0; k--) hi = hi << 8 | p[k];
+        t = hi << 24 | (ver & 0xFFFFFF);
+        p += 5, len -= 5;
+    } else {
+        int64_t newest = tlog_newest(id);
+        if (!newest) return;  // can't be placed (a sender starts every origin at a snapshot)
+        t = widen(newest, ver);
+    }
+    bool added = id != s_me && tlog_add(id, t, type, p, len);
+    ev_link_t *E = ev_of(src);
+    int s = tlog_slot(id);
+    if (s < 0) return;
+    ev_pos(E, s, id);
+    if (t > E->pos[s]) E->pos[s] = t;
+    if (added) E->contig |= 1ULL << s;  // it's our newest: all we have before it, it has
+}
+
+// Events for one link into the frame. On a failed send the caller puts the cursor back (*undo).
+typedef struct {
+    int8_t s;
+    int64_t t;
+} ev_sent_t;
+static int ev_fill(link_t *l, fb_t *f, ev_sent_t *sent, bool *full)
+{
+    ev_link_t *E = ev_of(l);
+    int n = 0;
+    for (int k = 0; k < EV_SCAN && n < EV_PER_FRAME; k++) {
+        uint32_t at = E->cur.addr;
+        tlog_rec_t r;
+        if (!tlog_read(&E->cur, &r)) break;
+        int s = tlog_slot(r.origin);
+        if (!r.t || s < 0) continue;
+        uint64_t bit = 1ULL << s;
+        int64_t pos = ev_pos(E, s, r.origin);
+        if (r.t <= pos) {
+            E->contig |= bit;
+            continue;
+        }
+        if (r.type != TLOG_SNAP && !(E->contig & bit)) continue;  // not in sequence for it: wait for a snapshot
+        if (l->kind == K_BUTTON && (r.origin == l->peer || (r.origin != s_me && has_fresh_link(l->peer, r.origin)))) {
+            // Its own link to that button carries it. Gone past: if its summary turns out not to have it, back.
+            if (r.t > E->passed[s]) E->passed[s] = r.t;
+            E->contig &= ~bit;
+            continue;
+        }
+        uint8_t b[ITEM_MAX];
+        int bn = 0;
+        b[bn++] = r.type;
+        if (r.type == TLOG_SNAP)
+            for (int k2 = 0; k2 < 5; k2++) b[bn++] = (uint8_t)((r.t >> 24) >> (8 * k2));
+        memcpy(b + bn, r.pl, r.n);
+        bn += r.n;
+        if (!fb_item(f, r.origin, S_EV, (uint32_t)r.t, b, (uint8_t)bn)) {
+            E->cur.addr = at;  // (its origin's place in time is this record's own: read again, the same)
+            *full = true;
+            break;
+        }
+        sent[n].s = (int8_t)s;
+        sent[n].t = r.t;
+        n++;
+    }
+    return n;
 }
 
 // Pending items for one link, as many as fit in one frame; marks them sent only if it went.
@@ -388,14 +624,32 @@ static void send_data(link_t *l)
             else full = true;
         }
     }
+    // Then events, oldest first.
+    ev_link_t *E = ev_of(l);
+    static tlog_cur_t undo;  // (static: big; the game loop is the only caller)
+    ev_sent_t ev[EV_PER_FRAME];
+    int n_ev = 0;
+    if (E->ready && !full) {
+        undo = E->cur;
+        n_ev = ev_fill(l, &f, ev, &full);
+    }
     if (f.n == HDR) {  // nothing (left) to send
         memcpy(l->pend, pend, sizeof pend);
         memcpy(l->cmd_sent, sent, sizeof sent);
         return;
     }
-    if (!fb_send(l, &f)) return;
+    if (!fb_send(l, &f)) {
+        if (n_ev) E->cur = undo;
+        return;
+    }
     memcpy(l->pend, pend, sizeof pend);
     memcpy(l->cmd_sent, sent, sizeof sent);
+    for (int k = 0; k < n_ev; k++) {
+        int s = ev[k].s;
+        if (ev[k].t > E->pos[s]) E->pos[s] = ev[k].t;
+        if (ev[k].t > E->passed[s]) E->passed[s] = ev[k].t;
+        E->contig |= 1ULL << s;
+    }
     l->last_data = s_now;
 }
 
@@ -406,7 +660,8 @@ static bool link_has_data(const link_t *l)
         if (l->pend[i]) return true;
         if (l->kind == K_BUTTON && s_o[i].kind == K_ADMIN && newer16(s_o[i].cmd_h, l->cmd_sent[i])) return true;
     }
-    return false;
+    const ev_link_t *E = &s_ev[l - s_l];
+    return E->ready && E->cur.addr < tlog_tail();
 }
 
 // ---- taking items in ---------------------------------------------------------------
@@ -479,6 +734,7 @@ static void cmd_commit(int i, const cmd_t *c, const link_t *src)
     }
     exec_t *e = &s_exec[s_exec_n++];
     e->kind = c->d[8];
+    e->origin = o->id;
     e->len = c->len - CMD_HDR;
     memcpy(e->d, c->d + CMD_HDR, e->len);
 }
@@ -545,6 +801,7 @@ static void on_items(link_t *l, const uint8_t *p, size_t n)
         if (ITEM_HDR + len > n) break;
         if (s == S_CMD) take_cmd(l, id, (uint16_t)ver, p + ITEM_HDR, len);
         else if (s < S_LATEST && l->kind == K_BUTTON) take_state(l, id, s, ver, p + ITEM_HDR, len);
+        else if (s == S_EV && l->kind == K_BUTTON) take_ev(l, id, ver, p + ITEM_HDR, len);
         p += ITEM_HDR + len;
         n -= ITEM_HDR + len;
     }
@@ -621,7 +878,10 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
         l->ready = true;
         l->active = active;
         if (active != was) ESP_LOGI(TAG, "conn %d: phone %04X, %s", l->conn, id, active ? "active" : "passive");
-        if (!active) memset(l->pend, 0, sizeof l->pend);
+        if (!active) {
+            memset(l->pend, 0, sizeof l->pend);
+            s_ev[l - s_l].ready = false;  // until it's active again and says what it has
+        }
     } else {
         return;
     }
@@ -637,6 +897,7 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         int32_t d = (int32_t)(their_net - mesh_net_ms());
         if (d > 0) {
             s_net_off += d;  // network time only moves forward: everyone ends up on the furthest-ahead clock
+            s_jump_ms += (uint32_t)d;
             nt_save();
             if (d > 1000) ESP_LOGI(TAG, "network clock +%ld ms (from %04X)", (long)d, l->peer);
         }
@@ -660,6 +921,12 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         break;
     case F_SUMMARY:
         if (l->ready) on_summary(l, p + HDR, n - HDR);
+        break;
+    case F_EVSUM:
+        if (l->ready && (l->kind == K_BUTTON || l->active)) on_evsum(l, p + HDR, n - HDR);
+        break;
+    case F_LOGREQ:
+        if (l->ready && l->active) on_logreq(l, p + HDR, n - HDR);
         break;
     default:
         break;
@@ -864,7 +1131,9 @@ void mesh_tick(uint32_t now)
             if (s_l[k].used && s_l[k].ready && s_l[k].kind == K_BUTTON && link_has_data(&s_l[k])) send_data(&s_l[k]);
     }
     for (int k = 0; k < s_exec_n; k++) {
+        s_cmd_origin = s_exec[k].origin;
         if (s_on_cmd) s_on_cmd(s_exec[k].kind, s_exec[k].d, s_exec[k].len, now);
+        s_cmd_origin = 0;
     }
     s_exec_n = 0;
 }

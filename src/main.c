@@ -293,6 +293,10 @@ static bool s_fresh = true;  // nothing has happened since the last reset
 // Game pause from the page: remembers whether the clocks were running, so a
 // game resume puts each button back exactly as it was (running or not).
 static bool s_game_paused, s_game_was_running;
+// The timeline (defined further down, after the network section).
+enum { SNAP_BOOT = 0, SNAP_PERIODIC = 1, SNAP_RESET = 2, SNAP_SETTINGS = 3, SNAP_LINE = 4, SNAP_HOLD_PAUSE = 5 };
+static void tl_snapshot(uint8_t cause);
+static void tl_hold(bool press, uint32_t held);
 
 static struct {
     bool running;
@@ -543,6 +547,7 @@ static void line_join(const line_t *in, int owner, uint32_t now)
     }
     s_line_seen[0] = s_line_seen[1] = -1;  // (no alert or bell for what a reorganising changed)
     if (moved) s_line_show_until = now + LINE_JOIN_SHOW_MS;
+    tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "line %u (%04X): %d of %d, owner team %d", line_number(s_line.id), s_line.id, s_line.index, s_line.n, s_owner + 1);
 }
 static void line_leave(uint32_t now)
@@ -554,6 +559,7 @@ static void line_leave(uint32_t now)
     c.mode = m;
     apply_config(&c, now);
     s_line_show_until = now + LINE_TAP_SHOW_MS;
+    tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "left the line");
 }
 
@@ -704,6 +710,7 @@ static void game_reset(uint32_t now)
     s_running = s_owner >= 0 && s_cfg.mode == MODE_TEAMS;
     s_fresh = true;
     for (int t = 0; t < 2; t++) s_blip_last_sec[t] = -2;
+    tl_snapshot(SNAP_RESET);
     ESP_LOGI(TAG, "RESET (mode %d, owner %d)", s_cfg.mode, s_owner + 1);
 }
 
@@ -772,6 +779,7 @@ static void on_face_press(uint32_t now)
     AUDIO_PLAY(SLOT_CLICK, SND_CLICK);
     if (s_hold_gp) AUDIO_PLAY(SLOT_EVENT, SND_PAUSE);  // "the game is paused"
     if (s_denied) AUDIO_PLAY(SLOT_EVENT, SND_DENIED);
+    tl_hold(true, 0);
     ESP_LOGI(TAG, "face press (%s, owner %d, taps %d, target %d)", state_name(), s_owner + 1, s_taps,
              s_hold_target + 1);
 }
@@ -793,6 +801,7 @@ static void on_face_release(uint32_t held)
     } else {
         s_taps = 0;
     }
+    tl_hold(false, held);
     ESP_LOGI(TAG, "face release after %lu ms (taps %d)", (unsigned long)held, s_taps);
 }
 
@@ -857,6 +866,7 @@ static void hold_progress(uint32_t now, uint32_t held)
             s_fresh = s_snap.fresh;
             if (s_snap.owner >= 0) s_owner = s_snap.owner;
             s_running = false;
+            tl_snapshot(SNAP_HOLD_PAUSE);  // (the owner and clocks went back: simplest said whole)
             ESP_LOGI(TAG, "PAUSED, owner team %d", s_owner + 1);
         }
         if (!won) AUDIO_PLAY(SLOT_EVENT, SND_PAUSE);  // after a win there is nothing to pause
@@ -1053,6 +1063,7 @@ static void apply_config(const config_t *in, uint32_t now)
     awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
     ble_publish_config(&s_cfg, sizeof s_cfg);
     publish_config_items();
+    tl_snapshot(SNAP_SETTINGS);
     ESP_LOGI(TAG, "settings: mode %d, hold %u ms, %s, numbers %s, durations %lu/%lu s, volume %d, leds %d",
              s_cfg.mode, s_cfg.hold_ms, s_cfg.count_up ? "up" : "down", s_cfg.show_numbers ? "shown" : "hidden",
              (unsigned long)(s_cfg.duration_ms[0] / 1000), (unsigned long)(s_cfg.duration_ms[1] / 1000), s_cfg.volume,
@@ -2149,7 +2160,169 @@ static void identify_start(uint32_t now, uint32_t ms)
     if (notes > IDENT_NOTES) notes = IDENT_NOTES;
     audio_play(SLOT_EVENT, s_ident, notes);
 }
+
+// ---------------------------------------------------------------- timeline
+// This button's events, into the timeline log (see tlog.h, and design/lines-timeline.md), from where the
+// network passes them on. Each is stamped with network ms, unique to the ms (one in the same ms goes 1 ms
+// later). Most come from comparing the game state with what was last logged (tl_watch), so every path that
+// changes it is covered; the page rebuilds the state from them by the same rules as below. A snapshot
+// (the whole game state) is written at a reset, a settings change, a line change, and before an event
+// when the last one is 30 min old, so a reader can start at one and every record can be placed in time.
+enum {
+    EV_CAPTURE = 1,  // i8 team (a hold): owner, and running, out of any game pause
+    EV_OWNER = 2,    // i8 owner, u16 admin: owner set by an admin
+    EV_CLOCK = 3,    // u8 team, i32 ms, u16 admin: a clock set (or added to) by an admin, the value after
+    EV_RUN = 4,      // u8 running, u16 admin (0: on the button)
+    EV_GPAUSE = 5,   // u8 paused, u8 was running, u16 admin: a game pause (stops it) or resume (runs it if it was)
+    EV_WIN = 6,      // i8 winner (-1: undone): a win stops it
+    EV_HOLD = 7,     // i8 target, u8 flags (bit0 denied by a line, bit1 game paused, bit2 won): the lid pressed
+    EV_RELEASE = 8,  // u16 ms held, u8 stage reached (0 build, 1 captured, 2 paused, 3 reset, 4 off)
+    EV_POWER = 9,    // u8 power (0 on, 1 peek, 2 off, 3 auto-off)
+    EV_BOOT = 10,    // u8 reset reason, u32 boots since power-on
+    EV_JUMP = 11,    // u32 ms: network time jumped forward this much (out of any running clock's time)
+};
+#define ADMIN_DIRECT 0xFFFF  // a command from a page connected straight to the characteristic
+#define TL_SNAP_EVERY_MS (30 * 60 * 1000)
+#define TL_JUMP_MIN_MS 1000  // jumps are added up until they come to this
+static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
+static int64_t s_tl_last, s_tl_snap;
+static uint32_t s_tl_jump;
+static struct {
+    int owner, winner, pwr;
+    bool running, gp;
+} s_tl;  // the state as logged
+
+static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
+{
+    if (!s_tl_on) return;
+    int64_t t = mesh_net_ms64();
+    if (t <= s_tl_last) t = s_tl_last + 1;
+    if (type != TLOG_SNAP && (!s_tl_snap || t - s_tl_snap > TL_SNAP_EVERY_MS)) {
+        tl_snapshot(SNAP_PERIODIC);
+        t = s_tl_last + 1 > t ? s_tl_last + 1 : t;
+    }
+    s_tl_last = t;
+    if (type == TLOG_SNAP) s_tl_snap = t;
+    if (!tlog_add(mesh_id(), t, type, pl, n)) ESP_LOGW(TAG, "timeline: event %u not logged", type);
+}
+static void wr16le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
+static void wr32le(uint8_t *p, uint32_t v) { wr16le(p, v), wr16le(p + 2, v >> 16); }
+static uint16_t tl_admin(void) { return mesh_cmd_origin(); }
+
+// cause SNAP_*, flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up,
+// bit5 in a line), i8 owner, i8 winner, i32 x2 clocks, u8 mode, u8 power, u32 owned since (network ms, low
+// bits; 0 unknown), u16 admin (0: on the button).
+static void tl_snapshot(uint8_t cause)
+{
+    uint8_t b[20];
+    b[0] = cause;
+    b[1] = (uint8_t)(s_running | s_game_paused << 1 | s_game_was_running << 2 | s_fresh << 3 | (s_cfg.count_up != 0) << 4 |
+                     in_line() << 5);
+    b[2] = (uint8_t)(int8_t)s_owner;
+    b[3] = (uint8_t)(int8_t)s_winner;
+    wr32le(b + 4, (uint32_t)s_val[0]);
+    wr32le(b + 8, (uint32_t)s_val[1]);
+    b[12] = s_cfg.mode;
+    b[13] = (uint8_t)s_pwr;
+    wr32le(b + 14, s_owned_since);
+    wr16le(b + 18, tl_admin());
+    s_tl.owner = s_owner, s_tl.winner = s_winner, s_tl.pwr = (int)s_pwr;
+    s_tl.running = s_running, s_tl.gp = s_game_paused;
+    tl_put(TLOG_SNAP, b, sizeof b);
+}
+
+static void tl_hold(bool press, uint32_t held)
+{
+    uint8_t b[3];
+    if (press) {
+        b[0] = (uint8_t)(int8_t)s_hold_target;
+        b[1] = (uint8_t)(s_denied | s_hold_gp << 1 | (s_winner >= 0) << 2);
+        tl_put(EV_HOLD, b, 2);
+    } else {
+        wr16le(b, held > 65535 ? 65535 : held);
+        b[2] = (uint8_t)s_hold_stage;
+        tl_put(EV_RELEASE, b, 3);
+    }
+}
+
+// What changed since it was last logged. admin: whose command changed it (0: on the button).
+static void tl_watch(uint16_t admin)
+{
+    if (!s_tl_on) return;
+    uint8_t b[4];
+    s_tl_jump += mesh_take_jump();
+    if (s_tl_jump >= TL_JUMP_MIN_MS) {
+        wr32le(b, s_tl_jump);
+        tl_put(EV_JUMP, b, 4);
+        s_tl_jump = 0;
+    }
+    if (s_owner != s_tl.owner) {
+        b[0] = (uint8_t)(int8_t)s_owner;
+        if (admin) {
+            wr16le(b + 1, admin);
+            tl_put(EV_OWNER, b, 3);
+        } else {
+            tl_put(EV_CAPTURE, b, 1);
+            s_tl.running = true, s_tl.gp = false;  // (what a capture does)
+        }
+        s_tl.owner = s_owner;
+    }
+    if (s_winner != s_tl.winner) {
+        b[0] = (uint8_t)(int8_t)s_winner;
+        tl_put(EV_WIN, b, 1);
+        if (s_winner >= 0) s_tl.running = false;
+        s_tl.winner = s_winner;
+    }
+    if (s_game_paused != s_tl.gp) {
+        b[0] = s_game_paused, b[1] = s_game_was_running;
+        wr16le(b + 2, admin);
+        tl_put(EV_GPAUSE, b, 4);
+        s_tl.running = s_game_paused ? false : s_game_was_running && s_winner < 0;
+        s_tl.gp = s_game_paused;
+    }
+    if (s_running != s_tl.running) {
+        b[0] = s_running;
+        wr16le(b + 1, admin);
+        tl_put(EV_RUN, b, 3);
+        s_tl.running = s_running;
+    }
+    if ((int)s_pwr != s_tl.pwr) {
+        b[0] = (uint8_t)s_pwr;
+        tl_put(EV_POWER, b, 1);
+        s_tl.pwr = (int)s_pwr;
+    }
+}
+
+// From when the network starts (this button's id is known): a boot record and a snapshot.
+static void tl_start(void)
+{
+    s_tl_on = true;
+    s_tl_last = tlog_newest(mesh_id());
+    s_tl_snap = 0;
+    mesh_take_jump();  // (the start's own catching up is in the snapshot)
+    tl_snapshot(SNAP_BOOT);
+    uint8_t b[5];
+    b[0] = (uint8_t)s_restart_reason;
+    wr32le(b + 1, s_boot_count);
+    tl_put(EV_BOOT, b, 5);
+}
+
+static void handle_op(const uint8_t *d, int n, uint32_t now);
 static void handle_command(const uint8_t *d, int n, uint32_t now)
+{
+    uint16_t admin = tl_admin() ? tl_admin() : ADMIN_DIRECT;
+    handle_op(d, n, now);
+    if (n >= 6 && (d[0] == OP_SET_TIME || d[0] == OP_ADD_TIME) && d[1] < 2) {
+        uint8_t b[7];
+        b[0] = d[1];
+        wr32le(b + 1, (uint32_t)s_val[d[1]]);
+        wr16le(b + 5, admin);
+        tl_put(EV_CLOCK, b, 7);
+    }
+    tl_watch(admin);
+}
+
+static void handle_op(const uint8_t *d, int n, uint32_t now)
 {
     if (n < 1) return;
     activity(now);
@@ -3039,7 +3212,10 @@ void app_main(void)
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
-    tlog_init();  // (after the network time: a new sector is stamped with it)
+    // The timeline log (after the network time: a new sector is stamped with it). After a power-on network time
+    // starts from 0: on from the newest logged event instead, so this button's events stay in order.
+    int64_t newest_logged = tlog_init();
+    if (newest_logged) mesh_time_floor(newest_logged + 1);
     over_restore();  // (before the first reading)
     bool new_firmware = config_firmware_changed();
     if (new_firmware) {
@@ -3326,6 +3502,8 @@ void app_main(void)
             s_owned_last = s_owner;
             s_owned_since = net_now() | 1;  // (never 0: that's "unknown")
         }
+        if (!s_tl_on && s_radio && mesh_id()) tl_start();
+        tl_watch(0);
         if (s_radio) holders_watch(now);
         if (in_line() && s_pwr == PWR_ON && s_winner < 0) line_sounds(now);
         if (s_form_at && (int32_t)(now - s_form_at) >= 0) {
