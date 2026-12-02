@@ -411,13 +411,23 @@ enum { LINE_TUG = 0, LINE_FORGE = 1 };
 #define FORM_WINDOW_MS     1000   // holds that started this close together form a line at the reset
 #define FORM_WAIT_MS       1500   // after this button's reset, for the others' to be heard
 static line_t s_line;
-static uint32_t s_owned_since;  // network ms the owner last changed (in the hot item; 0 = unknown: no lockout)
+static uint32_t s_owned_since;  // local ms the owner last changed (sent as network ms; 0 = unknown: no lockout)
 static int s_owned_last = -2;
 static uint32_t s_line_show_until, s_need_until, s_denied_flash_until;
 static int s_need;              // the node to take first, after a denied press (-1: none)
 static bool s_denied;           // this press can't capture (a line's rule)
 static int s_line_seen[2] = {-1, -1};  // per team: 0 can't take it, 1 counting down, 2 can (-1 not yet looked)
 static uint32_t net_now(void) { return (uint32_t)mesh_net_ms64(); }
+// Network time only says when, as how long before now; it jumps when it syncs. So what a button keeps track
+// of (a lockout, a hold) is in its own ms: a network stamp is turned into "that long ago by this button's
+// clock" when it's heard, and back into a network stamp only to be sent.
+static uint32_t now_ms(void);
+static uint32_t local_of_net(uint32_t stamp)
+{
+    int32_t age = (int32_t)(net_now() - stamp);
+    return now_ms() - (uint32_t)(age > 0 ? age : 0);
+}
+static uint32_t net_of_local(uint32_t local) { return net_now() - (now_ms() - local); }
 static bool in_line(void) { return s_line.id && s_line.n && s_line.index >= 1 && s_line.index <= s_line.n; }
 static bool line_showing(uint32_t now) { return (int32_t)(s_line_show_until - now) > 0; }
 static bool need_showing(uint32_t now) { return (int32_t)(s_need_until - now) > 0; }
@@ -452,8 +462,15 @@ static bool peer_line(const mesh_peer_t *p, line_t *l)
 typedef struct {
     bool found, since_known;
     int owner;
-    uint32_t since;
+    uint32_t since;  // local ms
 } line_node_t;
+// Each button's "owner changed at" (network ms, from its state item) in this button's ms, worked out once when
+// heard (a new value, or after this button's network time jumped: line_since_forget).
+static struct {
+    uint16_t id;
+    uint32_t stamp, local;
+} s_since[MESH_MAX_PEERS];
+static void line_since_forget(void) { memset(s_since, 0, sizeof s_since); }
 static line_node_t line_node(int idx)
 {
     line_node_t r = {0};
@@ -465,8 +482,15 @@ static line_node_t line_node(int idx)
         r.found = true;
         r.owner = (int8_t)p.d[0][5];
         if (p.len[0] >= 25) {
+            uint32_t stamp;
+            memcpy(&stamp, p.d[0] + 21, 4);
+            if (s_since[i].id != p.id || s_since[i].stamp != stamp || !s_since[i].id) {
+                s_since[i].id = p.id;
+                s_since[i].stamp = stamp;
+                s_since[i].local = stamp ? local_of_net(stamp) | 1 : 0;
+            }
             r.since_known = true;
-            memcpy(&r.since, p.d[0] + 21, 4);
+            r.since = s_since[i].local;
         }
         break;
     }
@@ -485,7 +509,7 @@ typedef struct {
     int32_t wait_ms;
     int need;
 } line_rule_t;
-static line_rule_t line_rule(int team, uint32_t net)
+static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
 {
     line_rule_t r = {false, 0, -1};
     if (s_owner == team || (s_line.type == LINE_FORGE && s_owner >= 0)) return r;
@@ -498,7 +522,7 @@ static line_rule_t line_rule(int team, uint32_t net)
         } else {
             line_node_t nd = line_node(idx);
             if (nd.found && nd.owner != team) continue;
-            if (nd.found && nd.since_known && nd.since) w = (int32_t)(nd.since + s_line.advance_s * 1000u - net);
+            if (nd.found && nd.since_known && nd.since) w = (int32_t)(nd.since + s_line.advance_s * 1000u - now);
         }
         r.enabled = true;
         if (w < wait) wait = w;
@@ -509,7 +533,7 @@ static line_rule_t line_rule(int team, uint32_t net)
         return r;
     }
     if (s_owner >= 0 && s_owned_since) {
-        int32_t w = (int32_t)(s_owned_since + s_line.retake_s * 1000u - net);
+        int32_t w = (int32_t)(s_owned_since + s_line.retake_s * 1000u - now);
         if (w > wait) wait = w;
     }
     r.wait_ms = wait > 0 ? wait : 0;
@@ -570,10 +594,10 @@ static void line_sounds(uint32_t now)
     static uint32_t next;
     if ((int32_t)(now - next) < 0) return;
     next = now + 100;
-    uint32_t net = net_now();
-    bool own = s_owned_since && net - s_owned_since < 3000;  // (just captured here)
+    // (now: local ms)
+    bool own = s_owned_since && now - s_owned_since < 3000;  // (just captured here)
     for (int t = 0; t < 2; t++) {
-        line_rule_t r = line_rule(t, net);
+        line_rule_t r = line_rule(t, now);
         int st = !r.enabled ? 0 : r.wait_ms > 0 ? 1 : 2;
         int was = s_line_seen[t];
         s_line_seen[t] = st;
@@ -588,11 +612,11 @@ static void line_sounds(uint32_t now)
 typedef struct {
     uint16_t id;
     bool holding;
-    uint32_t start;     // network ms the hold started
+    uint32_t start;     // local ms the hold started
     uint32_t reset_at;  // local ms it was seen at the reset stage (0: not this hold)
 } holder_t;
 static holder_t s_holders[MESH_MAX_PEERS];
-static uint32_t s_my_hold_start;  // network ms
+static uint32_t s_my_hold_start;  // local ms
 static uint32_t s_form_at;        // local ms to form a line (0: none)
 static void holders_watch(uint32_t now)
 {
@@ -609,7 +633,7 @@ static void holders_watch(uint32_t now)
         if (!h->holding) continue;
         uint32_t t;
         memcpy(&t, d, 4);
-        uint32_t start = t - (uint32_t)(d[9] | d[10] << 8);
+        uint32_t start = local_of_net(t - (uint32_t)(d[9] | d[10] << 8));  // (local ms)
         int32_t moved = (int32_t)(start - h->start);
         if (moved > 2000 || moved < -2000) h->reset_at = 0;  // a new hold
         h->start = start;
@@ -673,8 +697,8 @@ static int capture_target(void)
 {
     if (s_owner >= 0) return s_running ? 1 - s_owner : s_owner;
     if (in_line()) {  // uncaptured in a line: the team that can take it, if only one can
-        uint32_t net = net_now();
-        bool e0 = line_rule(0, net).enabled, e1 = line_rule(1, net).enabled;
+        uint32_t now = now_ms();
+        bool e0 = line_rule(0, now).enabled, e1 = line_rule(1, now).enabled;
         if (e0 != e1) return e0 ? 0 : 1;
     }
     if (s_next_pick >= 0) return s_next_pick;
@@ -758,7 +782,7 @@ static void on_face_press(uint32_t now)
     s_hold_target = capture_target();
     // Random is decided now, so the hold shows the team from the first moment.
     if (s_hold_target < 0) s_hold_target = (int)(esp_random() & 1);
-    s_my_hold_start = net_now();
+    s_my_hold_start = now;
     // In a line, a press its rule doesn't allow: a short "no", and nothing else happens (no build-up, no
     // capture), so it's clearly working but not worth holding. Holding on still pauses and resets as usual.
     s_denied = false;
@@ -2083,7 +2107,7 @@ static void net_publish(uint32_t now)
         .time_ms = {s_val[0], s_val[1]},
         .power = (uint8_t)s_pwr,
         .flags2 = state_flags2(),
-        .owned_since = s_owned_since,
+        .owned_since = s_owned_since ? net_of_local(s_owned_since) | 1 : 0,  // (sent as network ms)
     };
     bool send = !s_hot_sent || now - s_hot_last_ms >= HOT_EVERY_MS;
     if (!send) {
@@ -2224,7 +2248,7 @@ static void tl_snapshot(uint8_t cause)
     wr32le(b + 8, (uint32_t)s_val[1]);
     b[12] = s_cfg.mode;
     b[13] = (uint8_t)s_pwr;
-    wr32le(b + 14, s_owned_since);
+    wr32le(b + 14, s_owned_since ? net_of_local(s_owned_since) | 1 : 0);
     wr16le(b + 18, tl_admin());
     s_tl.owner = s_owner, s_tl.winner = s_winner, s_tl.pwr = (int)s_pwr;
     s_tl.running = s_running, s_tl.gp = s_game_paused;
@@ -2606,8 +2630,8 @@ static int one_timer_side(void)
 // A line's own display for team t's side, or false for the normal teams-only one.
 static bool line_display(int t, uint8_t seg[4], int *bright)
 {
-    uint32_t net = net_now();
-    line_rule_t r0 = line_rule(0, net), r1 = line_rule(1, net), r = t == 0 ? r0 : r1;
+    uint32_t now = now_ms();
+    line_rule_t r0 = line_rule(0, now), r1 = line_rule(1, now), r = t == 0 ? r0 : r1;
     if (!r0.enabled && !r1.enabled) {
         for (int i = 0; i < 4; i++) seg[i] = display_char('-');
         display_colon(seg, true);
@@ -3051,7 +3075,7 @@ static void game_save_as(pwr_t pwr)
         .magic = SAVED_MAGIC, .mode = s_cfg.mode, .count_up = s_cfg.count_up, .pwr = (uint8_t)pwr,
         .running = s_running, .fresh = s_fresh, .game_paused = s_game_paused, .game_was_running = s_game_was_running,
         .owner = (int8_t)s_owner, .winner = (int8_t)s_winner, .next_pick = (int8_t)s_next_pick,
-        .val = {s_val[0], s_val[1]}, .owned_since = s_owned_since, .rtc_us = esp_rtc_get_time_us(),
+        .val = {s_val[0], s_val[1]}, .owned_since = s_owned_since ? net_of_local(s_owned_since) | 1 : 0, .rtc_us = esp_rtc_get_time_us(),
     };
     s_saved.crc = game_crc(&s_saved);
 }
@@ -3082,7 +3106,8 @@ static void game_apply(const saved_game_t *g)
     s_next_pick = g->next_pick;
     s_val[0] = g->val[0];
     s_val[1] = g->val[1];
-    s_owned_since = g->owned_since;  // (network time is carried across the same resets as the RTC copy)
+    // (saved as network ms: network time is carried across the same resets as the RTC copy, the local ms aren't)
+    s_owned_since = g->owned_since ? local_of_net(g->owned_since) | 1 : 0;
     s_owned_last = s_owner;
 }
 
@@ -3500,15 +3525,14 @@ void app_main(void)
         if (s_ident_len && (int32_t)(now - s_ident_at) >= 0) identify_start(s_ident_at, s_ident_len);
         if (s_owner != s_owned_last) {
             s_owned_last = s_owner;
-            s_owned_since = net_now() | 1;  // (never 0: that's "unknown")
+            s_owned_since = now | 1;  // (local ms; never 0: that's "unknown")
         }
-        // Network time jumping forward (syncing to a button further ahead) only changes the stamps: what this
-        // button stored in network time moves with it, so a lockout or a hold keeps the time it had left.
+        // Network time jumping forward (syncing to a button further ahead) changes nothing here but the stamps:
+        // other buttons' stamps are worked out again in local ms. The timeline logs it once it comes to 1 s.
         uint32_t jumped = mesh_take_jump();
         if (jumped) {
-            if (s_owned_since) s_owned_since = (s_owned_since + jumped) | 1;
-            s_my_hold_start += jumped;
-            s_tl_jump += jumped;  // (logged by tl_watch once it comes to a second)
+            line_since_forget();
+            s_tl_jump += jumped;
         }
         if (!s_tl_on && s_radio && mesh_id()) tl_start();
         tl_watch(0);

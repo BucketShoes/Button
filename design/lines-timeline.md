@@ -127,8 +127,9 @@ items replaced, the visual timeline, rounds, rewind.
   game resume runs it if it was running.
 - **After a power-on**, network time starts from just after the newest event in the log, not 0, so this
   button's events stay in order. The time it was unpowered is lost until it hears a button further ahead.
-- **A network time jump only changes the stamps** used to say when things happened. The clocks count the
-  button's own ms, and what a button stored in network time (when its owner changed, for the line lockouts; when its
-  hold started, for forming a line) moves forward with the jump, so nothing runs out early. Jumps are added up and
-  logged once they come to 1 s, so the page can work out how long ago each button's earlier events were: the network
-  time since, less that button's jumps since.
+- **A network time jump only changes the stamps** used to say when things happened. A button keeps track of
+  everything in its own ms: a network stamp it hears (a neighbour's "owner changed at" for the line lockouts, a
+  hold's start for forming a line) is turned into "that long ago by this button's clock" once, when heard (again
+  after its own network time jumps), and its own are turned back into network ms only to be sent. Jumps are added
+  up and logged once they come to 1 s, so the page can work out how long ago each button's earlier events were:
+  the network time since, less that button's jumps since.
