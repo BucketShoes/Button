@@ -182,7 +182,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (1) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 4 summary |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 4 summary, 5 event summary, 6 log request |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
@@ -194,6 +194,12 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 - **Summary:** u8 flags (bit0 first part, bit1 last part), then entries of `u16 id, u8 kind, u32 version[3]
   (hot, status, config; 0 = none), u16 last command seq`. It says what the sender has, so the receiver sends what
   is missing; anything not listed by the last part is taken to be missing.
+- **Event summary:** u8 flags (as the summary), then entries of `u16 origin, u32 the low 32 bits of the newest
+  event time held from it`. It says what the sender has of the event stream (below); anything not listed by the last
+  part is taken to be missing. Buttons send it with their summary; a page sends it whenever it makes a link active,
+  and gets events only after that.
+- **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
+  before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
 
 ### Streams
 
@@ -203,6 +209,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | 1 status | status (below) | every 30 s, and when the button's links or phone count change |
 | 2 config | `config_t` (46 bytes, as characteristic 3), then its line (12 bytes, below) | on change |
 | 3 command | command (below) | from admins only |
+| 4 event | type and data (below) | in order per origin, from the timeline log |
 
 For streams 0–2 the highest version wins; versions start with the button's boot count in the top byte, so a
 rebooted button's items are newer. Commands are numbered per admin and taken strictly in order, each once: a later
@@ -229,6 +236,29 @@ i8 RSSI, u8 PHY) for each other button it has a working link to (6 at most). The
 on; older pages ignore them): u16 deep-sleep wakes since the last restart, u8 what woke the last one (0 other, 1 the
 battery-check timer, 2 a lid press, 3 USB, 4 the ext1 wake with no pin flagged), u8 0, u32 s since that wake.
 
+**Event** (stream 4): the version is the low 32 bits of the event's network ms (unique per origin), the payload u8
+type, then its data. A snapshot's data starts with the high 40 bits of its time; every other event is placed as the
+first time at or after the one before it from the same origin, so a receiver takes an origin's events only in order
+and from a snapshot. Every button keeps every button's events (`design/lines-timeline.md`, "Timeline").
+
+| Type | Event | Data |
+|---|---|---|
+| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset, 3 settings, 4 line, 5 hold to pause), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms; 0 unknown), u16 admin |
+| 1 | captured (a hold) | i8 team; also running, and out of any game pause |
+| 2 | owner set by an admin | i8 owner, u16 admin |
+| 3 | clock set by an admin | u8 team, i32 the value after it, u16 admin |
+| 4 | started or stopped | u8 running, u16 admin |
+| 5 | game pause or resume | u8 paused, u8 was running, u16 admin (a resume runs it if it was running and isn't won) |
+| 6 | win | i8 winner (−1: undone); a win stops it |
+| 7 | lid pressed | i8 the team it's for, u8 flags (bit0 a line says no, bit1 game paused, bit2 won) |
+| 8 | lid let go | u16 ms held, u8 stage reached (0 build-up, 1 captured, 2 paused, 3 reset, 4 power off) |
+| 9 | power | u8 (0 on, 1 peek, 2 off, 3 auto-off) |
+| 10 | start (boot) | u8 restart reason, u32 restarts since power-on |
+| 11 | network time jumped | u32 ms (to take out of a running clock's time) |
+
+Admin: the origin id of the page that sent the command, 0xFFFF for a page connected straight to the button's
+characteristics, 0 for something done on the button.
+
 **Command:** u16 the button it entered the network at, u32 expiry (network ms), u16 target node (0xFFFF = all),
 u8 kind (0 = an opcode and its arguments as for characteristic 4, 1 = a 46-byte config write), then the data. A
 command past its expiry is still passed on but not acted on.
@@ -238,8 +268,8 @@ command past its expiry is still passed on but not acted on.
 Each button keeps `network ms = its own ms + an offset`, and moves the offset forward whenever a button's frame
 shows a later time, so all buttons settle on the furthest-ahead clock. Inside a button it's 64-bit; frames and
 items carry the low 32 bits. A button carries it across deep sleep and every reset but a power-on (with the LP
-timer, so it adds the time away), so it keeps counting while a button sleeps, and only starts from 0 after a
-power-on, until it hears a button that's further ahead. Phones take it from the button they're connected to
+timer, so it adds the time away), so it keeps counting while a button sleeps. After a power-on it starts from just after the newest event in its
+timeline log (0 if it has none), until it hears a button that's further ahead. Phones take it from the button they're connected to
 and use it to set command expiry (now + 10 s) and to tell how old an item is.
 
 ### Relaying

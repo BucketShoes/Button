@@ -9,7 +9,7 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 2. **Lines** (built, not yet tested on buttons): as below. Line id: a CRC of the forming buttons' ids (the same
    on every one of them, and different for different sets), or random from the page. The demo shows lines in the
    page but its holds don't follow the rule.
-3. **Timeline** (started 2026-12-02: the flash storage is built; the transport has open questions, below).
+3. **Timeline** (in progress: the log and the event stream are built; see below).
 
 ## Time
 
@@ -71,7 +71,8 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 
 ## Timeline
 
-Revised 2026-12-02. "Proposed" marks what isn't agreed yet.
+Revised 2026-12-02. Built so far: the log, the event stream, and a plain event list on the page. Not yet: hot
+items replaced, the visual timeline, rounds, rewind.
 
 ### Agreed
 
@@ -82,21 +83,22 @@ Revised 2026-12-02. "Proposed" marks what isn't agreed yet.
 - **Small records** (about 7–11 bytes): the log reaches the page over BLE Coded, at under 5 KB/s while the rest of
   the network traffic runs. A node id is in the flash record, since a ring holds everyone's events; on air the
   item already carries its origin.
-- **Storage** (built, `src/tlog.c`): a 128 KB `timeline` partition in the unused flash after the coredump
-  (about 15k records; the audio partition may be cut later to make room for more). A ring of 4 KB sectors; each
-  sector's header has the full 64-bit network time when it was opened; records are a length byte and the record.
-- **Time in a record:** the low bits of absolute network time, not a delta from the record before. A ring holds
-  records in the order the button heard them, and a relayed one can come after a newer local one. The high bits
-  come from context: the sector's time, and a time record whenever the low bits' window would run out.
+- **Time is network time,** which only moves forward to the highest clock heard: whoever counted the most is the
+  least time that really passed, and everyone else fits around that. No wall time.
+- **Event identity:** the origin and its network ms, unique per origin (a second event in the same ms goes 1 ms
+  later). No sequence number.
+- **Snapshots** carry their whole time; every other record carries the low 24 bits (a 4.66 h window), placed as
+  the first time at or after the record before it from the same origin. A button writes a snapshot before an event
+  when its last one is 30 min old, so its records are never far apart. Snapshots are also written at every start,
+  reset, settings change, line change and hold-to-pause, so the page never rebuilds across a mode change.
+- **Catch-up has no time limit:** a sender looks through its own log and sends what's missing, for each origin
+  starting at one of its snapshots. A button's catch-up goes back 64 KB of log at most (size, not time).
+- **Hot items are to be replaced** by snapshots and events, not relayed alongside them (next stage).
 - **Events, game state first:** capture, owner set (by an admin), clock set, start, pause, game pause, game
-  resume, win, win undone. Then hold started, hold released (with the held time: "released at 2.3 s"), reset,
-  power on and off, auto-off, boot, time jumped, joined line, left line, and settings saved (no detail).
-- **Snapshots:** the whole game state of one button (owner, flags, winner, both clocks, mode, count up) at a
-  reset, after settings are saved, and on joining or leaving a line, so the page never rebuilds across a mode
-  change. They're also the checkpoints a download starts from.
+  resume, win, win undone. Then hold started, hold released (with the held time: "released at 2.3 s"), power,
+  start (boot), time jumped. A settings change is a snapshot, with no detail of the settings.
 - **Page:** events heard live go into the timeline, so someone watching never needs a download. Otherwise the page
-  asks the button it's connected to for everything since the latest checkpoint, with a button to fetch further
-  back (e.g. "from 1 h ago").
+  gets everything since each button's latest snapshot, with buttons to get the last hour, or everything.
 - **Rewind** is mostly the page: pause all, set every button to the state at the chosen point, resume all at once.
   The setting shows in the timeline as admin changes. For now only owners, clocks, lockouts and running; no rewind
   across anything more than captures, pauses and wins (undoing a win included). Everything is still logged, for
@@ -107,33 +109,24 @@ Revised 2026-12-02. "Proposed" marks what isn't agreed yet.
 - **Rounds** aren't configured: pick a range (e.g. where the round started and ended) and the page gives time held
   per team, captures, swaps and the longest hold, per button and per team.
 
-### Transport (proposed)
+### As built
 
-- **The state streams can't carry events.** Hot, status and config are latest-wins at every hop. A button keeps
-  only the newest item per origin and stream, and a link sends whatever is newest when its turn comes, so an
-  earlier version still waiting is replaced. A resync after a dropped link also sends only the newest. So a quick
-  hold-then-capture, or anything during a drop, can be skipped, and a clock set by an admin looks the same as a
-  running clock. Only the command stream is in order and exactly once (each admin's last 8, in RAM).
-- **An event stream, in order per origin,** like commands but kept in the flash ring instead of RAM. A button's
-  summary carries, per origin, the newest event it has; a neighbour sends what's missing, oldest first, from its
-  ring. After a partition the buttons resync on their own, which may take a while.
-- **Catch-up window:** events more than 30 min old aren't passed between buttons. An admin can ask for older ones;
-  they're sent over the network for the page, and the buttons in between don't keep them.
-
-### Open questions
-
-1. **Event identity.** Proposed: time at 1 ms, unique per origin (a second event in the same ms is moved 1 ms
-   later), with no sequence number. 24 bits of ms (a 4.66 h window) is 3 bytes, the same as a 0.1 s u16 and a u8
-   sequence, and the time doubles as the order for catch-up ("I have origin X up to T").
-2. **Not sending the same thing twice.** Each change would go out as an event (7–11 bytes) and as a hot item
-   (25 bytes plus 8 of item header). Hot items could go on carrying the live display (hold progress, clocks) only
-   every 10 s, with changes as events. That touches how buttons see their neighbours in a line (owner and
-   `owned_since` come from the hot items now).
-3. **Clocks and network time.** The game clocks count this button's own ms; network time also jumps forward when
-   it syncs. Rebuilt from network times, a jump inside a running span would count as time run. Either the clocks
-   count network ms (a button joining a network that's ahead loses the gap from its countdown), or they stay as
-   they are and every jump over some size is logged, for the page to take out. The drift corrections otherwise
-   come to tens of ms an hour, and each snapshot puts the clocks right.
-4. **Time after a power-on.** Network time starts from 0 after a power-on, which would put that button's events
-   before its older ones. The ring could start it from just after its last logged event instead (forward-only
-   kept; the time it was unpowered is lost until it hears a button further ahead).
+- **Storage** (`src/tlog.c`): a 128 KB `timeline` partition in the unused flash after the coredump (about 12k
+  records; the audio partition may be cut later for more). A ring of 4 KB sectors; each header has its sequence
+  number and the network time it was opened. Record: u8 length, u16 origin, u24 time, u8 type, payload (a
+  snapshot: the high 40 bits of its time first). At a start, a scan finds each origin's newest event and its last
+  8 snapshots.
+- **Event stream** (`src/mesh.c`, "events"): stream 4, ordered per origin. Each link has a cursor in the log and
+  sends what it reads that the peer hasn't got; live events are the cursor reaching the end of the log. A new
+  event summary frame says what each side has (per origin, the newest event time). For each origin a cursor sends
+  only in sequence: after reading one the peer already has, or from a snapshot. As for state, an origin's events
+  aren't relayed to a button that hears it directly; a button's summary after its links change puts the cursor
+  back if it turns out to be missing some.
+- **Events** (`src/main.c`, "timeline"): most come from comparing the game state with what was last logged, so
+  every path that changes it is covered. A capture implies running and out of any game pause; a win stops it; a
+  game resume runs it if it was running.
+- **After a power-on**, network time starts from just after the newest event in the log, not 0, so this
+  button's events stay in order. The time it was unpowered is lost until it hears a button further ahead.
+- **Network time jumps** of 1 s or more (added up) are logged, so the page can take them out of a running clock's
+  time. The clocks themselves still count the button's own ms. Whether they should count network ms instead is
+  still open.

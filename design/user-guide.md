@@ -41,6 +41,7 @@ press **Connect a button**. You can connect several buttons. With no hardware, a
   - durations (one in one-timer mode), the owner after reset, the first capture (random / team 1 / team 2), the hold time, the team colours, the volume and the LED brightness;
   - "Copy to all" sends the settings to every connected button, keeping each name.
 - **More for all buttons** (under the overview): identify, power on and power off all of them at once.
+- **Timeline** (under the overview, for now a list, newest first): every button's events, such as captures, presses and how long they were held, starts and pauses, wins, and what an admin changed (with which page did it). Every button keeps every button's events, so the button you're connected to gives the whole game, including buttons out of range. Events come in live while the page is open; after a gap, the rest arrive on their own. **Get the last hour** and **Get everything** ask for older ones. They're kept on the phone until **Clear**.
 - **Reboots:** the panel shows how many times the button restarted since power-on, why it last did (for example brown-out) and how long ago. Wakes from deep sleep (shipping, low battery) don't count. The count is kept in RTC RAM: a reset, a reflash or a brown-out keeps it; only losing all power (the cell and USB both gone) clears it.
 - **Wall clock** with seconds in the top corner.
 
