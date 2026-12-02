@@ -2,7 +2,7 @@
 
 The kinds of information each hand-written Markdown file holds, and the section a new note on each kind belongs in. Specifics are left out on purpose, since they change.
 
-`docs/` is published as the website (GitHub Pages). Everything else is only in the GitHub repo.
+`docs/` is published as the website (GitHub Pages). Everything else is only in the GitHub repo. `docs/` holds the website's code and assets, not Markdown.
 
 Not indexed: `managed_components/`, third-party ESP-IDF components.
 
@@ -12,12 +12,12 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 |---|---|
 | Project overview, build steps, repo map | [README.md](README.md) |
 | Licence terms | [LICENSE-hardware.md](LICENSE-hardware.md) |
-| Using the button and the control page | [docs/guide.md](docs/guide.md) |
-| Bluetooth protocol, for writing a controller | [docs/ble-protocol.md](docs/ble-protocol.md) |
-| Board pins, power, displays, LEDs, audio | [docs/hardware.md](docs/hardware.md) |
-| Build feedback and next-revision items | [docs/next-revision.md](docs/next-revision.md) |
-| Plans, decisions, ideas, known fixes | [docs/plans.md](docs/plans.md) |
-| Early concept notes | [docs/design-notes.md](docs/design-notes.md) |
+| Using the button and the control page | [design/guide.md](design/guide.md) |
+| Bluetooth protocol, for writing a controller | [design/ble-protocol.md](design/ble-protocol.md) |
+| Board pins, power, displays, LEDs, audio | [design/hardware.md](design/hardware.md) |
+| Build feedback and next-revision items | [design/next-revision.md](design/next-revision.md) |
+| Plans, decisions, ideas, known fixes | [design/plans.md](design/plans.md) |
+| Early concept notes | [design/design-notes.md](design/design-notes.md) |
 | BLE network design | [design/ble-network.md](design/ble-network.md) |
 | Power states, battery, sleep, faults | [design/power-lifecycle.md](design/power-lifecycle.md) |
 | Start-up fault investigation | [design/startup-fault-investigation-notes.md](design/startup-fault-investigation-notes.md) |
@@ -39,41 +39,39 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **Holds:** the licence for hardware and documentation; the licence for firmware and tools (in a separate `LICENSE` file, not Markdown); the terms for third-party parts.
 - **New notes:** none. Not a place for project content.
 
-## docs/ (published to the GitHub Pages website)
+## design/
 
-### docs/guide.md
-- **Kind:** guide for game admins and players.
+### design/guide.md
+- **Kind:** guide to the button and the control page, for game admins and players.
 - **Holds:** using the control page; how the button behaves during play; power behaviour as seen from outside.
 - **Sections:** control page; behaviour; power.
 - **New notes:** play behaviour in *Behaviour*; page features in *Control page*; sleep or battery behaviour in *Power*.
 
-### docs/ble-protocol.md
+### design/ble-protocol.md
 - **Kind:** technical reference for writing a controller.
 - **Holds:** advertising and connections; characteristics; byte layouts; commands and sound ids; the network frame format.
 - **Sections:** the intro, the characteristic table, one layout section per characteristic, commands, network.
 - **New notes:** a new field in its layout section; a new command in *Commands*; network rules in *Network*.
 
-### docs/hardware.md
+### design/hardware.md
 - **Kind:** hardware reference for board b43.
 - **Holds:** pin map; power; displays; LEDs; audio; connectors; differences from the concept design; items not yet measured.
 - **New notes:** a pin or net in the pin map; a power detail in *Power*; a part in its subsystem section; a change from the concept in *Differences*.
 
-### docs/next-revision.md
+### design/next-revision.md
 - **Kind:** build feedback and a list for the next revision.
 - **Holds:** cost figures; mechanical feedback; open sourcing questions.
 - **New notes:** feedback in its matching section; prices in the cost section.
 
-### docs/plans.md
+### design/plans.md
 - **Kind:** log of finished work, planned stages, ideas and decisions.
 - **Holds:** finished work; planned stages; open power work; research notes; known fixes; smaller ideas.
 - **New notes:** a decision or finished item in *Done*; a planned stage in *Next stages*; a known bug in *Fixes wanted*; anything else in *Smaller ideas*.
 
-### docs/design-notes.md
+### design/design-notes.md
 - **Kind:** early concept notes from the board design.
 - **Holds:** terms; use; gameplay, light and sound, and power ideas; other ideas.
 - **New notes:** by the kind of idea, in the matching section.
-
-## design/ (developer design notes; on GitHub, not on the website)
 
 ### design/ble-network.md
 - **Kind:** design for the BLE button network.
