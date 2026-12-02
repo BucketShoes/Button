@@ -2,7 +2,7 @@
 
 The kinds of information each hand-written Markdown file holds, and the section a new note on each kind belongs in. Specifics are left out on purpose, since they change.
 
-Two publication targets. Everything in the repo is published to the GitHub repo. Only `docs/` is also published to the website (GitHub Pages). `README.md` is the front page developers see on GitHub, and `design/` holds developer design notes, which are on the repo but not on the website.
+`docs/` is published as the website (GitHub Pages). Everything else is only in the GitHub repo.
 
 Not indexed: `managed_components/`, third-party ESP-IDF components.
 
