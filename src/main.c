@@ -294,7 +294,7 @@ static bool s_fresh = true;  // nothing has happened since the last reset
 // game resume puts each button back exactly as it was (running or not).
 static bool s_game_paused, s_game_was_running;
 // The timeline (defined further down, after the network section).
-enum { SNAP_BOOT = 0, SNAP_PERIODIC = 1, SNAP_RESET = 2, SNAP_SETTINGS = 3, SNAP_LINE = 4, SNAP_HOLD_PAUSE = 5 };
+enum { SNAP_BOOT = 0, SNAP_PERIODIC = 1, SNAP_RESET = 2, SNAP_SETTINGS = 3, SNAP_LINE = 4, SNAP_HOLD_PAUSE = 5, SNAP_REWIND = 6 };
 static void tl_snapshot(uint8_t cause);
 static void tl_hold(bool press, uint32_t held);
 
@@ -1012,6 +1012,7 @@ enum {
     OP_FACTORY_OFF = 18, // what a low battery does: deep sleep, no BLE; a lid press or USB wakes it
     // 19 was the awake LED switch; it is a setting now (config_t.debug)
     OP_SET_LINE = 20,    // u16 id (0: leave), u8 index, u8 n, u8 type, u8 ends, u16 retake s, u16 advance s, i8 owner (-1 as is, 0/1, 2 uncaptured)
+    OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -2474,6 +2475,33 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             } else if (l.n >= 1 && l.index >= 1 && l.index <= l.n && l.type <= LINE_FORGE) {
                 line_join(&l, owner, now);
             }
+        }
+        break;
+    case OP_RESTORE:
+        // A rewind from the page: this button's game state as it was at an earlier moment, into a game pause
+        // (the page pauses everything first), so a game resume carries on from there on every button at once.
+        if (n >= 16) {
+            int o = (int8_t)d[1], w = (int8_t)d[2];
+            if (o < -1 || o > 1 || w < -1 || w > 1) break;
+            uint32_t ago = rd_u32(d + 12);
+            if (w < 0 && s_winner >= 0) {
+                s_win_alarm_until = now;
+                stop_event();
+            }
+            s_owner = o;
+            s_winner = w;
+            s_val[0] = rd_i32(d + 4);
+            s_val[1] = rd_i32(d + 8);
+            s_game_paused = true;
+            s_game_was_running = (d[3] & 1) && w < 0;
+            s_running = false;
+            s_fresh = false;
+            s_owned_last = s_owner;  // (so the main loop doesn't take this as a new capture)
+            s_owned_since = ago == 0xFFFFFFFFu ? 0 : (now - ago) | 1;
+            s_line_seen[0] = s_line_seen[1] = -1;
+            tl_snapshot(SNAP_REWIND);
+            ESP_LOGI(TAG, "REWOUND: owner %d, winner %d, clocks %ld/%ld ms, %s at the resume", o + 1, w + 1, (long)s_val[0],
+                     (long)s_val[1], s_game_was_running ? "runs" : "stays stopped");
         }
         break;
     case OP_FACTORY_OFF:
