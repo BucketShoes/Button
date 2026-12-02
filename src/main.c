@@ -2250,7 +2250,7 @@ static void tl_watch(uint16_t admin)
 {
     if (!s_tl_on) return;
     uint8_t b[4];
-    s_tl_jump += mesh_take_jump();
+    // (s_tl_jump: added to in the main loop)
     if (s_tl_jump >= TL_JUMP_MIN_MS) {
         wr32le(b, s_tl_jump);
         tl_put(EV_JUMP, b, 4);
@@ -2299,7 +2299,7 @@ static void tl_start(void)
     s_tl_on = true;
     s_tl_last = tlog_newest(mesh_id());
     s_tl_snap = 0;
-    mesh_take_jump();  // (the start's own catching up is in the snapshot)
+    s_tl_jump = 0;  // (the start's own catching up is in the snapshot)
     tl_snapshot(SNAP_BOOT);
     uint8_t b[5];
     b[0] = (uint8_t)s_restart_reason;
@@ -3501,6 +3501,14 @@ void app_main(void)
         if (s_owner != s_owned_last) {
             s_owned_last = s_owner;
             s_owned_since = net_now() | 1;  // (never 0: that's "unknown")
+        }
+        // Network time jumping forward (syncing to a button further ahead) only changes the stamps: what this
+        // button stored in network time moves with it, so a lockout or a hold keeps the time it had left.
+        uint32_t jumped = mesh_take_jump();
+        if (jumped) {
+            if (s_owned_since) s_owned_since = (s_owned_since + jumped) | 1;
+            s_my_hold_start += jumped;
+            s_tl_jump += jumped;  // (logged by tl_watch once it comes to a second)
         }
         if (!s_tl_on && s_radio && mesh_id()) tl_start();
         tl_watch(0);
