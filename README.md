@@ -48,7 +48,7 @@ Photos of it powered on don't come out: the displays and charge LED blow out, so
 
 ## How it plays
 
-The full details are in the [user guide](design/guide.md).
+The full details are in the [user guide](design/user-guide.md).
 
 - **Capture:** hold the lid for the hold time (3 s by default). The ring fills step by step in the capturing team's
   colour, with a build-up sound that ends exactly at the capture. Let go early and nothing changes.
@@ -81,7 +81,7 @@ Bluetooth, so it needs:
 It can be installed as an app, and works with no internet once it has been opened once, which helps at game sites
 with no reception. From it you can see every button, pause and resume the whole game, play a whistle on every
 button, set owners and clocks, set up lines, and change any button's settings. See the
-[user guide](design/guide.md#control-page-web-bluetooth) for all of it, and
+[user guide](design/user-guide.md#control-page-web-bluetooth) for all of it, and
 [`design/ble-protocol.md`](design/ble-protocol.md) to write your own controller.
 
 ## Building one
@@ -169,7 +169,7 @@ The format is raw 16-bit mono PCM at 48 kHz with a 16-byte header.
 |---|---|
 | [`src/`](src) | Firmware (ESP-IDF via PlatformIO): see [Building the firmware](#building-the-firmware) |
 | [`docs/index.html`](docs/index.html) | The control page, served by GitHub Pages ([`demo.js`](docs/demo.js) is its demo mode; [`sw.js`](docs/sw.js) and the manifest make it installable and usable offline) |
-| [`design/guide.md`](design/guide.md) | The user guide: everything the button and the page do, in detail |
+| [`design/user-guide.md`](design/user-guide.md) | The user guide: everything the button and the page do, in detail |
 | [`design/ble-protocol.md`](design/ble-protocol.md) | The Bluetooth protocol, if you want to write your own controller |
 | [`design/hardware.md`](design/hardware.md) | Pin map, power, displays, LEDs and audio, as built on board b43 |
 | [`design/plans.md`](design/plans.md) | What's planned, and what's been decided |

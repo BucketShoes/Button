@@ -12,7 +12,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 |---|---|
 | Project overview, build steps, repo map | [README.md](README.md) |
 | Licence terms | [LICENSE-hardware.md](LICENSE-hardware.md) |
-| Using the button and the control page | [design/guide.md](design/guide.md) |
+| Using the button and the control page | [design/user-guide.md](design/user-guide.md) |
 | Bluetooth protocol, for writing a controller | [design/ble-protocol.md](design/ble-protocol.md) |
 | Board pins, power, displays, LEDs, audio | [design/hardware.md](design/hardware.md) |
 | Build feedback and next-revision items | [design/next-revision.md](design/next-revision.md) |
@@ -41,7 +41,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 
 ## design/
 
-### design/guide.md
+### design/user-guide.md
 - **Kind:** guide to the button and the control page, for game admins and players.
 - **Holds:** using the control page; how the button behaves during play; power behaviour as seen from outside.
 - **Sections:** control page; behaviour; power.

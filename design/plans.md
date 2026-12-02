@@ -17,7 +17,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   failover. It replaced the advert-only mesh first planned here, and 802.15.4 wasn't needed.
 - **Sounds:** an FM synth with a medieval set (the default) and a sci-fi set; a PC renderer
   (`tools/render_sounds.c`) to listen to them. See `design/audio.md`.
-- **Power lifecycle** (see `design/power-lifecycle.md` and the "Power" section of `design/guide.md`):
+- **Power lifecycle** (see `design/power-lifecycle.md` and the "Power" section of `design/user-guide.md`):
   - states: on, auto-off (dark, still in the game and network), peek, off (legacy adverts every 2–2.5 s, phones
     only), and deep sleeps for shipping, low, dead and overdischarge; the game state kept across all of them;
   - battery levels from an open-circuit-voltage estimate (not instantaneous readings): low < 3.5 V, dead

@@ -1,6 +1,6 @@
 # Power lifecycle and battery levels
 
-Notes on how the button moves between power states, what each state keeps running, and what is still planned. The user-facing summary is the "Power" section of `design/guide.md`; the code is the power section of `src/main.c`.
+Notes on how the button moves between power states, what each state keeps running, and what is still planned. The user-facing summary is the "Power" section of `design/user-guide.md`; the code is the power section of `src/main.c`.
 
 ## The two things it tracks
 
