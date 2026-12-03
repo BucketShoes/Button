@@ -62,9 +62,13 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 #define PHONE_SLOTS 2  // connections kept free for phones (buttons don't connect out into these)
 #define CONNECT_TIMEOUT_MS 3000
 
-// Largest network frame per link: on Coded a long packet holds the radio (about 64 us a byte),
-// so keep frames short there; 1M can use the whole ATT payload.
-#define FRAME_MAX_CODED 120
+// Link-layer data length asked for on every link: a whole 247-byte ATT MTU (244-byte frame) in one
+// packet, instead of 27-byte fragments that each pay the packet overhead (about 720 us on Coded S8).
+// The time allows that length on Coded S8 (17040 us, the most there is); the controller uses less on 1M.
+// (Frames on Coded used to be kept to 120 bytes, as a long packet holds the radio: 244 bytes is about
+// 16 ms on S8.)
+#define DATA_LEN_OCTETS 251
+#define DATA_LEN_TIME_US 17040
 
 #define VAL_MAX 64
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
@@ -678,6 +682,8 @@ static void on_connect(uint16_t h)
     if (rc) ESP_LOGW(TAG, "conn %d: read phy: %d", h, rc);
     c->coded = rc == 0 && tx == BLE_GAP_LE_PHY_CODED && rx == BLE_GAP_LE_PHY_CODED;
     if (drop_if_duplicate(c)) return;
+    rc = ble_gap_set_data_len(h, DATA_LEN_OCTETS, DATA_LEN_TIME_US);
+    if (rc) ESP_LOGW(TAG, "conn %d: data length request: %d", h, rc);
 
     if (c->central) {
         // A button we found on Coded: find its network characteristic.
@@ -792,6 +798,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (ev->adv_complete.reason)
             ESP_LOGI(TAG, "adv %d ended: %d", ev->adv_complete.instance, ev->adv_complete.reason);
         advertise();
+        break;
+    case BLE_GAP_EVENT_DATA_LEN_CHG:
+        ESP_LOGI(TAG, "conn %d: data length tx %d B %d us, rx %d B %d us", ev->data_len_chg.conn_handle,
+                 ev->data_len_chg.max_tx_octets, ev->data_len_chg.max_tx_time, ev->data_len_chg.max_rx_octets,
+                 ev->data_len_chg.max_rx_time);
         break;
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "conn %d: mtu %d", ev->mtu.conn_handle, ev->mtu.value);
@@ -932,11 +943,9 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
 
 size_t ble_frame_max(uint16_t conn)
 {
-    conn_t *c = conn_get(conn);
     uint16_t mtu = ble_att_mtu(conn);
     size_t n = mtu > 3 ? mtu - 3u : 20u;
     if (n > BLE_FRAME_MAX) n = BLE_FRAME_MAX;
-    if (c && c->coded && n > FRAME_MAX_CODED) n = FRAME_MAX_CODED;
     return n;
 }
 
