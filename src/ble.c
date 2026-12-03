@@ -65,10 +65,13 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 // Link-layer data length asked for on every link: a whole 247-byte ATT MTU (244-byte frame) in one
 // packet, instead of 27-byte fragments that each pay the packet overhead (about 720 us on Coded S8).
 // The time allows that length on Coded S8 (17040 us, the most there is); the controller uses less on 1M.
-// (Frames on Coded used to be kept to 120 bytes, as a long packet holds the radio: 244 bytes is about
-// 16 ms on S8.)
 #define DATA_LEN_OCTETS 251
 #define DATA_LEN_TIME_US 17040
+// Largest network frame per link: on Coded a long packet holds the radio (about 64 us a byte: a
+// 244-byte frame is about 16 ms on S8, and Coded has no interleaving, so a burst of interference
+// anywhere in it loses the whole packet), so keep frames short there; 1M can use the whole ATT payload.
+// With the data length above, a 120-byte frame is one packet of about 9 ms on S8.
+#define FRAME_MAX_CODED 120
 
 #define VAL_MAX 64
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
@@ -943,9 +946,11 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
 
 size_t ble_frame_max(uint16_t conn)
 {
+    conn_t *c = conn_get(conn);
     uint16_t mtu = ble_att_mtu(conn);
     size_t n = mtu > 3 ? mtu - 3u : 20u;
     if (n > BLE_FRAME_MAX) n = BLE_FRAME_MAX;
+    if (c && c->coded && n > FRAME_MAX_CODED) n = FRAME_MAX_CODED;
     return n;
 }
 
