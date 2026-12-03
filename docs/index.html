@@ -1485,6 +1485,7 @@ function statsText(dv) {
     const s = { ms: u(), wakes: u(), awake: u(), hist: arr(8), kf: arr(4), kb: arr(4), tf: arr(12), tb: arr(12) };
     [s.scans, s.scanMs, s.connects, s.connected] = arr(4);
     if (words >= 53) { s.scansDone = u(); s.skips = arr(5); }
+    if (words >= 56) s.heals = arr(3);
     return s;
   };
   const show = (title, s) => {
@@ -1498,10 +1499,26 @@ function statsText(dv) {
     L.push("  by type (tx / rx bytes): " + TYPES.map((t, k) => `${t} ${s.tb[2 * k]} / ${s.tb[2 * k + 1]}`).join(", "));
     L.push(`  scans ${s.scans} (${pct(s.scanMs)} of the time${s.skips ? `, ${s.scansDone} ran their time` : ""}), connects to buttons ${s.connected} of ${s.connects}`);
     if (s.skips) L.push(`  scans due but skipped: ${["off", "connecting", "connections full", "already active", "start failed"].map((n, k) => `${n} ${s.skips[k]}`).join(", ")}`);
+    if (s.heals) L.push(`  scan chain put right: no scan scheduled ${s.heals[0]}, connect never reported ${s.heals[1]}, scan never ended ${s.heals[2]}`);
     return L;
   };
-  const a = set(4), b = set(4 + words * 4);
-  return [...show("No phone (last stretch)", a), ...show("Since the start", b)].join("\n");
+  const a = set(4), b = set(4 + words * 4), out = [...show("No phone (last stretch)", a), ...show("Since the start", b)];
+  // Then the scan chain log (RAM, newest last): u8 count, u8 0, u16 now; entries u16 time, u8 step, u8 arg (100 ms units).
+  const o = 4 + 2 * words * 4;
+  if (dv.byteLength >= o + 4) {
+    const n = dv.getUint8(o), now = dv.getUint16(o + 2, true);
+    const SKIP = ["off", "connecting", "connections full", "scan active", "start failed"];
+    const HEAL = ["no scan was scheduled", "connect never reported", "scan never ended"];
+    const step = (e, a) => [, "scan started", "scan ran its time", `scan skipped: ${SKIP[a] || a}`, `scan start failed (${a})`,
+      `connecting to …${a.toString(16).padStart(2, "0").toUpperCase()}`, "connected", `connect failed (status ${a})`,
+      `incoming link${a ? " while our connect was pending" : ""}`, `put right: ${HEAL[a] || a}`][e] || `step ${e} (${a})`;
+    out.push("Scan chain, last steps:");
+    for (let i = 0; i < n && o + 8 + 4 * i <= dv.byteLength; i++) {
+      const p = o + 4 + 4 * i, ago = ((now - dv.getUint16(p, true)) & 0xffff) / 10;
+      out.push(`  ${(ago.toFixed(1) + " s ago").padStart(11)}  ${step(dv.getUint8(p + 2), dv.getUint8(p + 3))}`);
+    }
+  }
+  return out.join("\n");
 }
 
 // ---- page -----------------------------------------------------------------

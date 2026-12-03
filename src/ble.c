@@ -75,7 +75,7 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 
 #define VAL_MAX 64
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
-#define READ_MAX 440   // the largest read value (the stats: 4 + 2 x 212 bytes)
+#define READ_MAX 512   // the largest read value (the stats: 4 + 2 x 224 bytes, then the scan log, 56)
 #define LINK_LEN 9
 #define MAX_CONN CONFIG_BT_NIMBLE_MAX_CONNECTIONS
 
@@ -103,6 +103,7 @@ static volatile int s_conns;
 static volatile bool s_slow;  // "off": slow adverts at lower power, no scanning
 static bool s_adv_ready;      // both sets configured with the current speed and name (host task only)
 static bool s_connecting;     // an outgoing connection is being set up
+static uint32_t s_connecting_at, s_scan_at;  // when it started; when the running scan started (host ms)
 static uint32_t s_synced_at;
 static conn_t s_conn[MAX_CONN];
 static struct ble_npl_event s_restart_ev;
@@ -463,6 +464,8 @@ static void scan_start(struct ble_npl_event *ev)
                                        : -1;
     if (skip >= 0) {
         stats_scan_skip(skip);
+        stats_scanlog(SL_SKIP, (uint8_t)skip);
+        ESP_LOGI(TAG, "scan due, skipped (%s)", (const char *[]){"off", "connecting", "connections full", "scan active"}[skip]);
         scan_later(scan_gap_ms());
         return;
     }
@@ -476,9 +479,14 @@ static void scan_start(struct ble_npl_event *ev)
     if (rc) {
         ESP_LOGW(TAG, "coded scan start: %d", rc);
         stats_scan_skip(SKIP_ERROR);
+        stats_scanlog(SL_SCAN_FAIL, (uint8_t)rc);
         scan_later(scan_gap_ms());
-    } else
+    } else {
         stats_scan(true);
+        stats_scanlog(SL_SCAN, 0);
+        s_scan_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
+        ESP_LOGI(TAG, "scanning (Coded, %d ms)", SCAN_MS);
+    }
 }
 
 static bool linked_to(const ble_addr_t *a)
@@ -523,7 +531,9 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
         return;
     }
     s_connecting = true;
+    s_connecting_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
     stats_connect(false);
+    stats_scanlog(SL_CONNECT, (uint8_t)addr_node_id(a));
     ESP_LOGI(TAG, "connecting to button %04X (%d dBm, Coded)", addr_node_id(a), rssi);
 }
 
@@ -613,8 +623,37 @@ static void request_params(uint16_t conn, bool coded)
 #define PARAM_CHECK_MS 5000
 #define PARAM_TRIES 3
 
+// The scan chain (scan, connect, scan again later) only goes on when one of its events comes back. If
+// one never does, nothing ever starts a scan again, and the button stops finding buttons. Put it right
+// here, and count it (stats heals) and log it, so how often it happens shows.
+static void scan_chain_check(void)
+{
+    if (!s_synced) return;
+    uint32_t now = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
+    int heal = -1;
+    if (s_connecting && now - s_connecting_at > CONNECT_TIMEOUT_MS + 2000) {
+        int rc = ble_gap_conn_cancel();
+        ESP_LOGW(TAG, "scan chain: connect pending %lu ms with no outcome (cancel: %d)", (unsigned long)(now - s_connecting_at), rc);
+        s_connecting = false;
+        heal = HEAL_CONNECTING;
+    } else if (!s_connecting && ble_gap_disc_active() && now - s_scan_at > SCAN_MS + 2000) {
+        int rc = ble_gap_disc_cancel();
+        ESP_LOGW(TAG, "scan chain: scan running %lu ms, never reported its end (cancel: %d)", (unsigned long)(now - s_scan_at), rc);
+        stats_scan(false);
+        heal = HEAL_SCAN;
+    } else if (!s_connecting && !ble_gap_disc_active() && !ble_npl_callout_is_active(&s_scan_co)) {
+        ESP_LOGW(TAG, "scan chain: no scan scheduled");
+        heal = HEAL_NO_TIMER;
+    }
+    if (heal < 0) return;
+    stats_heal(heal);
+    stats_scanlog(SL_HEAL, (uint8_t)heal);
+    scan_later(scan_gap_ms());
+}
+
 static void param_check(struct ble_npl_event *ev)
 {
+    scan_chain_check();
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
         // Phone links only, once the phone has said so (a button's link keeps the button parameters).
@@ -720,7 +759,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         bool was_connecting = s_connecting;
         if (ev->connect.status != 0) {
             // Includes our own connect attempts timing out.
-            ESP_LOGW(TAG, "connect failed: %d", ev->connect.status);
+            ESP_LOGW(TAG, "connect failed: %d%s", ev->connect.status, was_connecting ? " (ours: scanning again later)" : "");
+            if (was_connecting) stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->connect.status);
             s_connecting = false;
             if (was_connecting) scan_later(scan_gap_ms());
             advertise();
@@ -733,8 +773,12 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         struct ble_gap_conn_desc d;
         if (ble_gap_conn_find(h, &d) == 0 && d.role == BLE_GAP_ROLE_MASTER) {
             if (s_connecting) stats_connect(true);
+            stats_scanlog(SL_CONNECTED, 0);
             s_connecting = false;
             scan_later(scan_gap_ms());
+        } else {
+            stats_scanlog(SL_INCOMING, s_connecting);
+            if (s_connecting) ESP_LOGI(TAG, "conn %d: incoming link while our connect is pending", h);
         }
         on_connect(h);
         advertise();  // stay visible for more centrals while there are free slots
@@ -763,6 +807,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     case BLE_GAP_EVENT_DISC_COMPLETE:
         stats_scan(false);
         stats_scan_done();
+        stats_scanlog(SL_SCAN_DONE, 0);
+        ESP_LOGI(TAG, "scan done%s", s_connecting ? " (connecting: no next scan yet)" : "");
         if (!s_connecting) scan_later(scan_gap_ms());
         break;
     case BLE_GAP_EVENT_NOTIFY_RX: {

@@ -76,6 +76,27 @@ void stats_scan_skip(int why)
     if (why >= 0 && why < STATS_SKIPS) s_cur.scan_skips[why]++;
 }
 
+void stats_heal(int what)
+{
+    if (what >= 0 && what < STATS_HEALS) s_cur.heals[what]++;
+}
+
+// Scan chain log: u16 time in 100 ms units (wraps after 109 min), u8 step, u8 arg.
+static uint8_t s_log[SCANLOG_N][4];
+static uint8_t s_log_n, s_log_next;
+static uint16_t now_ds(void) { return (uint16_t)(esp_timer_get_time() / 100000); }
+void stats_scanlog(uint8_t ev, uint8_t arg)
+{
+    uint16_t t = now_ds();
+    uint8_t *e = s_log[s_log_next];
+    e[0] = (uint8_t)t;
+    e[1] = (uint8_t)(t >> 8);
+    e[2] = ev;
+    e[3] = arg;
+    s_log_next = (uint8_t)((s_log_next + 1) % SCANLOG_N);
+    if (s_log_n < SCANLOG_N) s_log_n++;
+}
+
 void stats_connect(bool made)
 {
     if (made) s_cur.connected++;
@@ -105,7 +126,7 @@ void stats_phones(int n)
 
 size_t stats_read(uint8_t *buf, size_t max)
 {
-    if (max < 4 + 2 * sizeof(stats_t)) return 0;
+    if (max < 4 + 2 * sizeof(stats_t) + 4 + sizeof s_log) return 0;
     stats_t w, all = s_cur;
     all.ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (s_phones == 0 || !s_clean_ok) {  // still in it (or none finished): what it has so far
@@ -118,7 +139,16 @@ size_t stats_read(uint8_t *buf, size_t max)
     buf[2] = buf[3] = 0;
     memcpy(buf + 4, &w, sizeof w);
     memcpy(buf + 4 + sizeof w, &all, sizeof all);
-    return 4 + 2 * sizeof(stats_t);
+    // Then the scan chain log: u8 count, u8 0, u16 now (100 ms units), entries oldest first.
+    uint8_t *q = buf + 4 + 2 * sizeof(stats_t);
+    uint16_t t = now_ds();
+    q[0] = s_log_n;
+    q[1] = 0;
+    q[2] = (uint8_t)t;
+    q[3] = (uint8_t)(t >> 8);
+    for (int i = 0; i < s_log_n; i++)
+        memcpy(q + 4 + 4 * i, s_log[(s_log_next + SCANLOG_N - s_log_n + i) % SCANLOG_N], 4);
+    return 4 + 2 * sizeof(stats_t) + 4 + 4 * s_log_n;
 }
 
 void stats_log(uint32_t now_ms)
@@ -139,9 +169,9 @@ void stats_log(uint32_t now_ms)
     ESP_LOGI(TAG,
              "%lu s: %lu wakes, awake %lu ms (%lu/1000), lengths <.5 %lu <1 %lu <2 %lu <5 %lu <10 %lu <20 %lu <50 %lu "
              "more %lu; button tx %lu/%lu B rx %lu/%lu B; phone tx %lu/%lu B rx %lu/%lu B; scans %lu (%lu ran out), %lu ms; "
-             "skipped: off %lu connecting %lu full %lu active %lu error %lu",
+             "skipped: off %lu connecting %lu full %lu active %lu error %lu; healed %lu/%lu/%lu",
              span / 1000, d.wakes, d.awake_ms, d.awake_ms * 1000 / span, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
              d.kind_frames[0][0], d.kind_bytes[0][0], d.kind_frames[0][1], d.kind_bytes[0][1], d.kind_frames[1][0],
              d.kind_bytes[1][0], d.kind_frames[1][1], d.kind_bytes[1][1], d.scans, d.scans_done, d.scan_ms, d.scan_skips[0],
-             d.scan_skips[1], d.scan_skips[2], d.scan_skips[3], d.scan_skips[4]);
+             d.scan_skips[1], d.scan_skips[2], d.scan_skips[3], d.scan_skips[4], d.heals[0], d.heals[1], d.heals[2]);
 }

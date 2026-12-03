@@ -31,19 +31,22 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 5 | link (9 bytes) | read |
 | 6 | network frames | write, write without response, notify |
 | 7 | wake log (up to 248 bytes) | read |
-| 8 | radio stats (428 bytes) | read |
+| 8 | radio stats (up to 508 bytes) | read |
 
 The control page uses 5 to 8. Characteristics 2–4 still work for talking to one button directly.
 
 ## Radio stats
 
 Counters for auditing radio and awake time (src/stats.h, `stats_t`). Header: u8 version (1), u8 words per set
-(53), u16 0; then two sets of u32s: the last stretch with no phone link (from the last phone link going away, or
+(56), u16 0; then two sets of u32s: the last stretch with no phone link (from the last phone link going away, or
 the start, to the next phone link appearing; while none is connected, the stretch so far) and since the start.
 Each set: span ms, light-sleep wakes, awake ms, wake lengths in 8 bins (<0.5, <1, <2, <5, <10, <20, <50, 50+
 ms), network frames and bytes per link kind (button, phone; tx then rx), frames and bytes per frame type 1-6
 (tx then rx), Coded scans and their ms, connects to buttons tried and made, scans that ran their time, and due scans not
-started by reason (powered off, a connect in progress, connections full, a scan already active, start failed). The button also logs the last
+started by reason (powered off, a connect in progress, connections full, a scan already active, start failed),
+and scan-chain repairs by the 5 s check (no scan scheduled, a connect that never reported, a scan that never
+ended). After the two sets, the scan chain log (RAM only, the last 13 steps): u8 count, u8 0, u16 now; then
+entries oldest first, each u16 time, u8 step, u8 arg (times in 100 ms units, wrapping; steps as stats.h SL_*). The button also logs the last
 minute's counts once a minute.
 
 ## Wake log
