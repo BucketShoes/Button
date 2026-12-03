@@ -69,6 +69,13 @@ void stats_scan(bool start)
     }
 }
 
+void stats_scan_done(void) { s_cur.scans_done++; }
+
+void stats_scan_skip(int why)
+{
+    if (why >= 0 && why < STATS_SKIPS) s_cur.scan_skips[why]++;
+}
+
 void stats_connect(bool made)
 {
     if (made) s_cur.connected++;
@@ -131,8 +138,10 @@ void stats_log(uint32_t now_ms)
     const uint32_t *h = d.wake_hist;
     ESP_LOGI(TAG,
              "%lu s: %lu wakes, awake %lu ms (%lu/1000), lengths <.5 %lu <1 %lu <2 %lu <5 %lu <10 %lu <20 %lu <50 %lu "
-             "more %lu; button tx %lu/%lu B rx %lu/%lu B; phone tx %lu/%lu B rx %lu/%lu B; scans %lu, %lu ms",
+             "more %lu; button tx %lu/%lu B rx %lu/%lu B; phone tx %lu/%lu B rx %lu/%lu B; scans %lu (%lu ran out), %lu ms; "
+             "skipped: off %lu connecting %lu full %lu active %lu error %lu",
              span / 1000, d.wakes, d.awake_ms, d.awake_ms * 1000 / span, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
              d.kind_frames[0][0], d.kind_bytes[0][0], d.kind_frames[0][1], d.kind_bytes[0][1], d.kind_frames[1][0],
-             d.kind_bytes[1][0], d.kind_frames[1][1], d.kind_bytes[1][1], d.scans, d.scan_ms);
+             d.kind_bytes[1][0], d.kind_frames[1][1], d.kind_bytes[1][1], d.scans, d.scans_done, d.scan_ms, d.scan_skips[0],
+             d.scan_skips[1], d.scan_skips[2], d.scan_skips[3], d.scan_skips[4]);
 }

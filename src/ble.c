@@ -75,7 +75,7 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 
 #define VAL_MAX 64
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
-#define READ_MAX 400   // the largest read value (the stats: 4 + 2 x 188 bytes)
+#define READ_MAX 440   // the largest read value (the stats: 4 + 2 x 212 bytes)
 #define LINK_LEN 9
 #define MAX_CONN CONFIG_BT_NIMBLE_MAX_CONNECTIONS
 
@@ -456,7 +456,13 @@ static uint32_t scan_gap_ms(void)
 static void scan_start(struct ble_npl_event *ev)
 {
     if (!s_synced) return;
-    if (s_slow || s_connecting || s_conns >= MAX_CONN - PHONE_SLOTS || ble_gap_disc_active()) {
+    int skip = s_slow ? SKIP_SLOW
+               : s_connecting ? SKIP_CONNECTING
+               : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
+               : ble_gap_disc_active() ? SKIP_ACTIVE
+                                       : -1;
+    if (skip >= 0) {
+        stats_scan_skip(skip);
         scan_later(scan_gap_ms());
         return;
     }
@@ -469,6 +475,7 @@ static void scan_start(struct ble_npl_event *ev)
                               gap_event, NULL);
     if (rc) {
         ESP_LOGW(TAG, "coded scan start: %d", rc);
+        stats_scan_skip(SKIP_ERROR);
         scan_later(scan_gap_ms());
     } else
         stats_scan(true);
@@ -755,6 +762,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:
         stats_scan(false);
+        stats_scan_done();
         if (!s_connecting) scan_later(scan_gap_ms());
         break;
     case BLE_GAP_EVENT_NOTIFY_RX: {
