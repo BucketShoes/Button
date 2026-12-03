@@ -58,6 +58,7 @@
 #include "ble.h"
 #include "board.h"
 #include "mesh.h"
+#include "stats.h"
 #include "tlog.h"
 #include "config.h"
 #include "display.h"
@@ -3031,12 +3032,14 @@ static void startup_lights(void)
 static esp_err_t IRAM_ATTR sleep_enter_cb(int64_t expect_us, void *arg)
 {
     if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, 0);
+    stats_wake_enter();
     return ESP_OK;
 }
 
 static esp_err_t IRAM_ATTR sleep_exit_cb(int64_t slept_us, void *arg)
 {
     s_slept_us += (uint32_t)slept_us;
+    stats_wake_exit((uint32_t)slept_us);
     if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, 1);
     return ESP_OK;
 }
@@ -3548,6 +3551,7 @@ void app_main(void)
         if (s_radio) {
             ble_service(now);
             mesh_tick(now);
+            stats_log(now);
         }
         if (s_factory_off_at && (int32_t)(now - s_factory_off_at) >= 0) {
             s_factory_off_at = 0;

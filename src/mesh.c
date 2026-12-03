@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "host/ble_hs.h"  // error codes from ble_send_frame
 #include "nvs.h"
+#include "stats.h"
 #include "tlog.h"
 
 static const char *TAG = "mesh";
@@ -338,7 +339,10 @@ static bool fb_item(fb_t *f, uint16_t origin, uint8_t stream, uint32_t ver, cons
 static bool fb_send(link_t *l, const fb_t *f)
 {
     int rc = ble_send_frame(l->conn, f->b, f->n);
-    if (rc == 0) return true;
+    if (rc == 0) {
+        stats_frame(l->kind == K_BUTTON ? STATS_KIND_BUTTON : STATS_KIND_PHONE, f->b[1], false, f->n);
+        return true;
+    }
     if (rc != BLE_HS_ENOMEM && rc != BLE_HS_EBUSY) ESP_LOGW(TAG, "conn %d: send frame type %d: %d", l->conn, f->b[1], rc);
     return false;
 }
@@ -891,6 +895,7 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
 static void on_frame(link_t *l, const uint8_t *p, size_t n)
 {
     if (n < HDR || p[0] != FRAME_VERSION) return;
+    stats_frame(l->kind == K_BUTTON ? STATS_KIND_BUTTON : STATS_KIND_PHONE, p[1], true, n);
     l->last_rx = s_now;
     uint32_t their_net = rd32(p + 2);
     if (l->kind == K_BUTTON && their_net) {

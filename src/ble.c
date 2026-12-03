@@ -13,6 +13,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "stats.h"
 
 static const char *TAG = "ble";
 
@@ -26,8 +27,9 @@ static const ble_uuid128_t CMD_UUID = BTN_UUID(4);
 static const ble_uuid128_t LINK_UUID = BTN_UUID(5);
 static const ble_uuid128_t NET_UUID = BTN_UUID(6);
 static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
+static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
 
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES };
+enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS };
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -66,6 +68,7 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 
 #define VAL_MAX 64
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
+#define READ_MAX 400   // the largest read value (the stats: 4 + 2 x 188 bytes)
 #define LINK_LEN 9
 #define MAX_CONN CONFIG_BT_NIMBLE_MAX_CONNECTIONS
 
@@ -151,6 +154,13 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .arg = (void *)CHR_WAKES,
                     .flags = BLE_GATT_CHR_F_READ,
                 },
+                {
+                    // Radio and wake counters (stats.c): read on demand.
+                    .uuid = &STATS_UUID.u,
+                    .access_cb = chr_access,
+                    .arg = (void *)CHR_STATS,
+                    .flags = BLE_GATT_CHR_F_READ,
+                },
                 {0},
             },
     },
@@ -172,6 +182,15 @@ static conn_t *conn_get(uint16_t h)
     for (int i = 0; i < MAX_CONN; i++)
         if (s_conn[i].used && s_conn[i].h == h) return &s_conn[i];
     return NULL;
+}
+
+// Links known to be phones (the stats' phone-free window follows them).
+static int phone_links(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_CONN; i++)
+        if (s_conn[i].used && s_conn[i].kind == LINK_PHONE) n++;
+    return n;
 }
 
 static TaskHandle_t s_notify_task;
@@ -233,10 +252,12 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 {
     int which = (int)(intptr_t)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        static uint8_t buf[WAKES_MAX];  // host task only
+        static uint8_t buf[READ_MAX];  // host task only
         size_t n = 0;
         if (which == CHR_WAKES) {
-            n = s_wakes_reader ? s_wakes_reader(buf, sizeof buf) : 0;
+            n = s_wakes_reader ? s_wakes_reader(buf, WAKES_MAX) : 0;
+        } else if (which == CHR_STATS) {
+            n = stats_read(buf, sizeof buf);
         } else if (which == CHR_LINK) {
             link_info(conn, buf);
             n = LINK_LEN;
@@ -442,7 +463,8 @@ static void scan_start(struct ble_npl_event *ev)
     if (rc) {
         ESP_LOGW(TAG, "coded scan start: %d", rc);
         scan_later(scan_gap_ms());
-    }
+    } else
+        stats_scan(true);
 }
 
 static bool linked_to(const ble_addr_t *a)
@@ -470,6 +492,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
 {
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
+    stats_scan(false);
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
         .scan_window = BLE_GAP_SCAN_WIN_MS(100),
@@ -486,6 +509,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
         return;
     }
     s_connecting = true;
+    stats_connect(false);
     ESP_LOGI(TAG, "connecting to button %04X (%d dBm, Coded)", addr_node_id(a), rssi);
 }
 
@@ -692,6 +716,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         ESP_LOGI(TAG, "%d connected", s_conns);
         struct ble_gap_conn_desc d;
         if (ble_gap_conn_find(h, &d) == 0 && d.role == BLE_GAP_ROLE_MASTER) {
+            if (s_connecting) stats_connect(true);
             s_connecting = false;
             scan_later(scan_gap_ms());
         }
@@ -707,6 +732,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (c) {
             post_ev(BLE_EV_DOWN, h, c->central, NULL);
             c->used = false;
+            stats_phones(phone_links());
         }
         advertise();
         break;
@@ -719,6 +745,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         break;
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:
+        stats_scan(false);
         if (!s_connecting) scan_later(scan_gap_ms());
         break;
     case BLE_GAP_EVENT_NOTIFY_RX: {
@@ -941,6 +968,7 @@ void ble_set_link_kind(uint16_t conn, int kind)
         c->kind = (uint8_t)kind;
         ESP_LOGI(TAG, "conn %d: %s link", conn, kind == LINK_BUTTON ? "button" : kind == LINK_PHONE ? "phone" : "unknown");
     }
+    stats_phones(phone_links());
 }
 
 void ble_drop(uint16_t conn)

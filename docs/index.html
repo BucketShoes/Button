@@ -265,7 +265,7 @@
       <summary>Advanced</summary>
       <div class="net muted"></div>
       <div class="diag muted"></div>
-      <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
+      <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="stats" title="Wakes, awake time and network traffic: the last stretch with no phone connected (from the last phone leaving, or the start, until this one connected), and since the start. Read over a direct link.">Radio stats</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
       <pre class="wlog" hidden></pre>
       <div class="grid">
         <label>Name</label><input class="f-name" maxlength="15" placeholder="(default)">
@@ -333,7 +333,7 @@
 "use strict";
 // ---- protocol (see design/ble-protocol.md) --------------------------------
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
-const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7);
+const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8);
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 3, CONFIG_VERSION = 4, CONFIG_LEN = 46, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
@@ -1054,6 +1054,16 @@ class Link {
     this.queue = p.catch(() => {});
     return p;
   }
+  readStats() {
+    const p = this.queue.then(async () => {
+      if (!this.up || !this.svc) throw new Error("not connected");
+      const c = await this.svc.getCharacteristic(CHR_STATS).catch(() => null);
+      if (!c) throw new Error("firmware too old (no radio stats)");
+      return c.readValue();
+    });
+    this.queue = p.catch(() => {});
+    return p;
+  }
   readLink() {
     if (!this.chrLink || !this.up) return;
     this.queue = this.queue.then(() => this.chrLink.readValue()).then(dv => {
@@ -1215,6 +1225,7 @@ class Btn {
         case "disconnect": if (this.link()) this.link().close(); return;
         case "reconnect": return reconnect(this);
         case "wakes": return this.showWakes();
+        case "stats": return this.showWakes(true);
         case "wakeshide": $(e, ".wlog").hidden = $(e, ".wlog-hide").hidden = true; return;
       }
     });
@@ -1227,12 +1238,12 @@ class Btn {
     });
   }
 
-  async showWakes() {
+  async showWakes(stats) {
     const st = $(this.el, ".wstat"), pre = $(this.el, ".wlog"), l = this.link();
     if (!l || !l.up) { st.textContent = "needs a direct link to this button"; return; }
     st.textContent = "reading…";
     try {
-      pre.textContent = wakeLogText(await l.readWakes());
+      pre.textContent = stats ? statsText(await l.readStats()) : wakeLogText(await l.readWakes());
       pre.hidden = false;
       $(this.el, ".wlog-hide").hidden = false;
       st.textContent = "";
@@ -1461,6 +1472,34 @@ function wakeLogText(dv) {
       `${WENT[went & 127] || went & 127}${went & 128 ? " · radio" : ""} · ${mv10 ? ((2500 + mv10 * 10) / 1000).toFixed(2) + " V" : "no reading"} · ${awake} ms awake`);
   }
   return lines.length ? lines.join("\n") : "(empty)";
+}
+
+// Radio stats (firmware stats.h stats_t): two sets of u32s, the last phone-free stretch and since the start.
+function statsText(dv) {
+  if (dv.byteLength < 4 || dv.getUint8(0) !== 1) return "(unknown format)";
+  const words = dv.getUint8(1), TYPES = ["hello", "items", "heartbeat", "summary", "evsum", "logreq"];
+  const HIST = ["<0.5", "0.5-1", "1-2", "2-5", "5-10", "10-20", "20-50", "50+"];
+  const set = o => {
+    let i = 0;
+    const u = () => dv.getUint32(o + 4 * i++, true), arr = n => Array.from({ length: n }, u);
+    const s = { ms: u(), wakes: u(), awake: u(), hist: arr(8), kf: arr(4), kb: arr(4), tf: arr(12), tb: arr(12) };
+    [s.scans, s.scanMs, s.connects, s.connected] = arr(4);
+    return s;
+  };
+  const show = (title, s) => {
+    const sec = s.ms / 1000, ps = v => (v / sec).toFixed(1), pct = v => (100 * v / s.ms).toFixed(1) + "%";
+    const L = [`${title}: ${sec < 120 ? sec.toFixed(0) + " s" : (sec / 60).toFixed(1) + " min"}`];
+    if (!sec) return L;
+    L.push(`  wakes ${ps(s.wakes)}/s, awake ${pct(s.awake)} (mean ${s.wakes ? (s.awake / s.wakes).toFixed(1) : 0} ms)`);
+    L.push(`  wake lengths, ms: ${HIST.map((h, k) => `${h} ${s.hist[k]}`).join(", ")}`);
+    ["button links", "phone links"].forEach((name, k) =>
+      L.push(`  ${name}: tx ${ps(s.kf[2 * k])} frames/s ${ps(s.kb[2 * k])} B/s, rx ${ps(s.kf[2 * k + 1])} frames/s ${ps(s.kb[2 * k + 1])} B/s`));
+    L.push("  by type (tx / rx bytes): " + TYPES.map((t, k) => `${t} ${s.tb[2 * k]} / ${s.tb[2 * k + 1]}`).join(", "));
+    L.push(`  scans ${s.scans} (${pct(s.scanMs)} of the time), connects to buttons ${s.connected} of ${s.connects}`);
+    return L;
+  };
+  const a = set(4), b = set(4 + words * 4);
+  return [...show("No phone (last stretch)", a), ...show("Since the start", b)].join("\n");
 }
 
 // ---- page -----------------------------------------------------------------
