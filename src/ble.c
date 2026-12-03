@@ -91,7 +91,11 @@ typedef struct {
     volatile bool coded;
     uint8_t param_tries;  // phone links: interval requests since the last change of speed
     volatile uint8_t kind;  // LINK_*: what the other end said it is in its hello (ble_set_link_kind)
+    bool len_asked;         // the data length request has gone (after any PHY change we asked for)
+    uint32_t phy_try_at;    // host ms of our last request to move this link to Coded (0: none)
 } conn_t;
+
+static uint32_t host_ms(void) { return ble_npl_time_ticks_to_ms32(ble_npl_time_get()); }
 
 static SemaphoreHandle_t s_mu;
 static QueueHandle_t s_q, s_evq;
@@ -115,6 +119,7 @@ static struct ble_npl_callout s_param_co;
 
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static void request_params(uint16_t conn, bool coded);
+static bool ask_coded(conn_t *c);
 
 static const struct ble_gatt_svc_def SVCS[] = {
     {
@@ -664,9 +669,25 @@ static void scan_chain_check(void)
     scan_later(scan_gap_ms());
 }
 
+// A link we're peripheral on that isn't on Coded (a phone that came in on 1M, or whose move to Coded
+// failed): ask again now and then. A phone that can't do Coded just says no each time.
+#define PHY_RETRY_MS (3 * 60 * 1000)
+static void phy_retry(void)
+{
+    uint32_t now = host_ms();
+    for (int i = 0; i < MAX_CONN; i++) {
+        conn_t *c = &s_conn[i];
+        if (!c->used || c->central || c->coded || c->kind == LINK_BUTTON) continue;
+        if (c->phy_try_at && now - c->phy_try_at < PHY_RETRY_MS) continue;
+        ESP_LOGI(TAG, "conn %d: on 1M, asking for Coded again", c->h);
+        ask_coded(c);
+    }
+}
+
 static void param_check(struct ble_npl_event *ev)
 {
     scan_chain_check();
+    phy_retry();
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
         // Phone links only, once the phone has said so (a button's link keeps the button parameters).
@@ -719,6 +740,27 @@ static bool drop_if_duplicate(conn_t *nc)
     return false;
 }
 
+// The data length request, once per link. Not at the same moment as a PHY change we've asked for:
+// two link-layer procedures started together can collide, and the PHY change was the one that failed
+// (phone links then stayed on 1M for good).
+static void ask_data_len(conn_t *c)
+{
+    if (c->len_asked) return;
+    c->len_asked = true;
+    int rc = ble_gap_set_data_len(c->h, DATA_LEN_OCTETS, DATA_LEN_TIME_US);
+    if (rc) ESP_LOGW(TAG, "conn %d: data length request: %d", c->h, rc);
+}
+
+// Asks a link's central to move it to Coded (S8). False if the request couldn't be sent.
+static bool ask_coded(conn_t *c)
+{
+    c->phy_try_at = host_ms() | 1;
+    int rc = ble_gap_set_prefered_le_phy(c->h, BLE_GAP_LE_PHY_CODED_MASK, BLE_GAP_LE_PHY_CODED_MASK,
+                                         BLE_GAP_LE_PHY_CODED_S8);
+    if (rc) ESP_LOGW(TAG, "conn %d: coded phy request: %d", c->h, rc);
+    return rc == 0;
+}
+
 static void on_connect(uint16_t h)
 {
     struct ble_gap_conn_desc d;
@@ -744,23 +786,21 @@ static void on_connect(uint16_t h)
     if (rc) ESP_LOGW(TAG, "conn %d: read phy: %d", h, rc);
     c->coded = rc == 0 && tx == BLE_GAP_LE_PHY_CODED && rx == BLE_GAP_LE_PHY_CODED;
     if (drop_if_duplicate(c)) return;
-    rc = ble_gap_set_data_len(h, DATA_LEN_OCTETS, DATA_LEN_TIME_US);
-    if (rc) ESP_LOGW(TAG, "conn %d: data length request: %d", h, rc);
 
     if (c->central) {
         // A button we found on Coded: find its network characteristic.
+        ask_data_len(c);
         rc = ble_gattc_exchange_mtu(h, on_mtu, NULL);
         if (rc) gattc_fail(h, "mtu exchange request", rc);
     } else if (c->coded) {
         // Connected on Coded already (a button or an app): the central has chosen its parameters.
+        ask_data_len(c);
     } else {
         // Chrome can only connect through the legacy 1M adverts; move the link to Coded where the
-        // central supports it. Interval and timeout are requested once the PHY has settled.
-        rc = ble_gap_set_prefered_le_phy(h, BLE_GAP_LE_PHY_CODED_MASK, BLE_GAP_LE_PHY_CODED_MASK,
-                                         BLE_GAP_LE_PHY_CODED_S8);
-        if (rc) {
-            ESP_LOGW(TAG, "conn %d: coded phy request: %d", h, rc);
+        // central supports it. Interval, timeout and data length are asked for once the PHY has settled.
+        if (!ask_coded(c)) {
             request_params(h, false);
+            ask_data_len(c);
         }
     }
 }
@@ -842,6 +882,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
                      phy_name(ev->phy_updated.rx_phy));
         if (c) c->coded = coded;
         if (c && !c->central) request_params(h, coded);
+        if (c) ask_data_len(c);
         break;
     }
     case BLE_GAP_EVENT_CONN_UPDATE_REQ:
