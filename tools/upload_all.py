@@ -23,7 +23,7 @@ import subprocess
 import time
 
 ESPRESSIF_VID = 0x303A
-WAIT_S = 1.0  # after the last upload, how long to wait for another board to appear
+WAIT_S = 10.0  # after the last upload, how long to wait for another board to appear
 
 
 def ports(min_com):
