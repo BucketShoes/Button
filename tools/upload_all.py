@@ -3,7 +3,12 @@
 #
 # Which ports: Espressif USB (VID 0x303A, the C6's own USB Serial/JTAG) numbered above COM12
 # (custom_upload_all_min in platformio.ini), so lower-numbered ports and other USB serial
-# devices are never touched. It lists them before writing anything.
+# devices are never touched.
+#
+# Boards can be plugged in one at a time: after each upload it looks again, and once nothing is left
+# it waits WAIT_S for one more to appear before finishing. A board is known by its USB serial number
+# (its MAC), so one that comes back after its reset isn't written twice. A port that has gone by the
+# time its turn comes is skipped and listed at the end, not counted as a failure.
 #
 #   pio run -e button -t upload_all            (or Project Tasks > Custom > Upload All in VS Code)
 #   set UPLOAD_ALL_DRY=1 first to only print the ports and the command
@@ -15,8 +20,10 @@ Import("env")  # noqa: F821  (provided by PlatformIO)
 import os
 import re
 import subprocess
+import time
 
 ESPRESSIF_VID = 0x303A
+WAIT_S = 1.0  # after the last upload, how long to wait for another board to appear
 
 
 def ports(min_com):
@@ -32,29 +39,46 @@ def ports(min_com):
 
 def upload_all(source, target, env):
     min_com = int(env.GetProjectOption("custom_upload_all_min", "12"))
-    found = ports(min_com)
-    if not found:
-        print("Upload All: no Espressif ports above COM%d" % min_com)
-        return 1
-    print("Upload All: %d port(s) above COM%d:" % (len(found), min_com))
-    for p in found:
-        print("  %s  %s  (serial %s)" % (p.device, p.description, p.serial_number))
     dry = os.environ.get("UPLOAD_ALL_DRY") == "1"
-    failed = []
-    for p in found:
+    key = lambda p: p.serial_number or p.device
+    done, ok, failed, gone = set(), [], [], []
+    print("Upload All: Espressif ports above COM%d (plug more in as it goes)" % min_com)
+    while True:
+        todo = [p for p in ports(min_com) if key(p) not in done]
+        if not todo:
+            # Nothing left: give a board being plugged in a moment to appear.
+            t = time.time() + WAIT_S
+            while not todo and time.time() < t:
+                time.sleep(0.2)
+                todo = [p for p in ports(min_com) if key(p) not in done]
+            if not todo:
+                break
+        p = todo[0]
+        done.add(key(p))
+        name = "%s (%s)" % (p.device, p.serial_number)
+        if not any(key(q) == key(p) for q in ports(min_com)):
+            print("\n=== %s: gone, skipped ===" % name)
+            gone.append(name)
+            continue
         e = env.Clone()
         e.Replace(UPLOAD_PORT=p.device)
         cmd = e.subst("$UPLOADCMD", source=source, target=target)
-        print("\n=== %s ===\n%s" % (p.device, cmd))
+        print("\n=== %s ===\n%s" % (name, cmd))
         if dry:
+            ok.append(name)
             continue
-        if subprocess.call(cmd, shell=True) != 0:
-            failed.append(p.device)
-    if dry:
-        print("\nUpload All: dry run, nothing written")
-        return 0
-    ok = [p.device for p in found if p.device not in failed]
-    print("\nUpload All: written to %s%s" % (", ".join(ok) or "none", "; FAILED: " + ", ".join(failed) if failed else ""))
+        if subprocess.call(cmd, shell=True) == 0:
+            ok.append(name)
+        elif not any(key(q) == key(p) for q in ports(min_com)):
+            gone.append(name + ", unplugged during the upload")
+        else:
+            failed.append(name)
+    print("\nUpload All%s:" % (" (dry run, nothing written)" if dry else ""))
+    print("  written: %s" % (", ".join(ok) or "none"))
+    if gone:
+        print("  gone:    %s" % ", ".join(gone))
+    if failed:
+        print("  FAILED:  %s" % ", ".join(failed))
     return 1 if failed else 0
 
 
@@ -66,5 +90,5 @@ env.AddCustomTarget(  # noqa: F821
     dependencies=deps,
     actions=upload_all,
     title="Upload All",
-    description="Build once, then upload to every Espressif port above COM12",
+    description="Build once, then upload to every Espressif port above COM12, including ones plugged in as it goes",
 )
