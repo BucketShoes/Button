@@ -403,13 +403,13 @@ typedef struct __attribute__((packed)) {
 } line_t;
 _Static_assert(sizeof(line_t) == 12, "line_t layout is part of the BLE protocol (after config_t in the config item)");
 enum { LINE_TUG = 0, LINE_FORGE = 1 };
-#define LINE_RETAKE_S      0      // defaults
-#define LINE_ADVANCE_S     20
+#define LINE_RETAKE_S      3      // defaults
+#define LINE_ADVANCE_S     5
 #define LINE_JOIN_SHOW_MS  15000  // "LinE" on joining, with the sweep down the line
 #define LINE_TAP_SHOW_MS   2000   // the same on a quadruple tap
 #define NEED_SHOW_MS       2000   // "nEEd" after a denied press
 #define DENIED_FLASH_MS    150
-#define FORM_WINDOW_MS     1000   // holds that started this close together form a line at the reset
+#define FORM_WINDOW_MS     1250   // holds that started this close together form a line at the reset
 #define FORM_WAIT_MS       1500   // after this button's reset, for the others' to be heard
 static line_t s_line;
 static uint32_t s_owned_since;  // local ms the owner changed, moved on while not running (game time; sent as
