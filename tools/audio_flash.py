@@ -17,7 +17,7 @@ AUDIO_SIZE = 0x400000
 
 mode = env.GetProjectOption("custom_audio", "keep").strip().lower()  # noqa: F821
 
-if "upload" in COMMAND_LINE_TARGETS and mode != "keep":
+if ("upload" in COMMAND_LINE_TARGETS or "upload_all" in COMMAND_LINE_TARGETS) and mode != "keep":
     if mode == "upload":
         img = os.path.join(env.subst("$PROJECT_DIR"), "audio", "test_audio.bin")  # noqa: F821
         if not os.path.isfile(img):
