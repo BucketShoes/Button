@@ -264,6 +264,7 @@
     <details>
       <summary>Advanced</summary>
       <div class="net muted"></div>
+      <div class="fw muted"></div>
       <div class="diag muted"></div>
       <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="stats" title="Wakes, awake time and network traffic: the last stretch with no phone connected (from the last phone leaving, or the start, until this one connected), and since the start. Read over a direct link.">Radio stats</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
       <pre class="wlog" hidden></pre>
@@ -333,7 +334,7 @@
 "use strict";
 // ---- protocol (see design/ble-protocol.md) --------------------------------
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
-const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8);
+const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9);
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 3, CONFIG_VERSION = 4, CONFIG_LEN = 46, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
@@ -971,6 +972,9 @@ class Link {
         return;
       }
       this.chrLink = await svc.getCharacteristic(CHR_LINK).catch(() => null);
+      // The firmware's build info (version, date, time), read once per connect (a reflash reconnects).
+      this.fw = await svc.getCharacteristic(CHR_FW).then(c => c.readValue())
+        .then(dv => new TextDecoder().decode(dv).split("\n")).catch(() => null);
       // On every connect: after the button reboots (or is reflashed) Chrome hands out a new
       // characteristic object, and a listener left on the old one hears nothing. That left a link
       // "up" (its signal strength still updating) with no network data, and the page showing the old game.
@@ -1413,6 +1417,9 @@ class Btn {
     // Voltages and sleep, in Advanced (always the same fields, so the line doesn't jump about): the battery
     // estimate and the latest VSYS reading (the cell's terminal, charging or not), USB, time awake.
     const V = mv => (mv / 1000).toFixed(2) + "v";
+    // Firmware build (git describe, and when it was built), over a direct link only.
+    const fl = this.link(), fw = fl && fl.fw;
+    $(e, ".fw").textContent = fw ? `Firmware ${fw[0]} · built ${fw[1]} ${fw[2]}` : fl && fl.up ? "Firmware: older than the build-info read" : "Firmware: needs a direct link";
     const d = $(e, ".diag");
     d.textContent = `Batt ${V(s.battMv)} ocv/${V(s.vsys)} read · USB ${V(s.vbus)} · awake ${(s.awakePm / 10).toFixed(1)}%`;
     d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status.";

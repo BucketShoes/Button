@@ -13,6 +13,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "esp_app_desc.h"
 #include "stats.h"
 
 static const char *TAG = "ble";
@@ -28,8 +29,9 @@ static const ble_uuid128_t LINK_UUID = BTN_UUID(5);
 static const ble_uuid128_t NET_UUID = BTN_UUID(6);
 static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
 static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
+static const ble_uuid128_t FW_UUID = BTN_UUID(9);
 
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS };
+enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW };
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -169,6 +171,13 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .arg = (void *)CHR_STATS,
                     .flags = BLE_GATT_CHR_F_READ,
                 },
+                {
+                    // Firmware: version, date, time, one per line (the build info: git describe, and when it was built).
+                    .uuid = &FW_UUID.u,
+                    .access_cb = chr_access,
+                    .arg = (void *)CHR_FW,
+                    .flags = BLE_GATT_CHR_F_READ,
+                },
                 {0},
             },
     },
@@ -266,6 +275,10 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
             n = s_wakes_reader ? s_wakes_reader(buf, WAKES_MAX) : 0;
         } else if (which == CHR_STATS) {
             n = stats_read(buf, sizeof buf);
+        } else if (which == CHR_FW) {
+            const esp_app_desc_t *d = esp_app_get_description();
+            int k = snprintf((char *)buf, sizeof buf, "%s\n%s\n%s", d->version, d->date, d->time);
+            n = k < 0 ? 0 : (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1;
         } else if (which == CHR_LINK) {
             link_info(conn, buf);
             n = LINK_LEN;
