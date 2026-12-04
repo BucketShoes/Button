@@ -1432,7 +1432,7 @@ class Btn {
     const V = mv => (mv / 1000).toFixed(2) + "v";
     // Firmware build (git describe, and when it was built), over a direct link only.
     const fl = this.link(), fw = fl && fl.fw;
-    $(e, ".fw").textContent = fw ? `Firmware ${fw[0]} · built ${fw[1]} ${fw[2]}` : fl && fl.up ? "Firmware: older than the build-info read" : "Firmware: needs a direct link";
+    $(e, ".fw").textContent = fw ? `Firmware ${fw[0]} · built ${fw[1]} ${fw[2]}` : fl && fl.up ? "Firmware: not read" : "Firmware: needs a direct link";
     const d = $(e, ".diag");
     d.textContent = `Batt ${V(s.battMv)} ocv/${V(s.vsys)} read · USB ${V(s.vbus)} · awake ${(s.awakePm / 10).toFixed(1)}%`;
     d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status.";
@@ -1498,7 +1498,6 @@ function wakeLogText(dv) {
 // host) and phone/USB (any state), each with an airtime estimate; det: characteristic 10, the details
 // since the start and the scan chain log.
 function statsText(dv, det) {
-  if (dv.byteLength >= 4 && dv.getUint8(0) === 1) return statsTextV1(dv);
   if (dv.byteLength < 4 || dv.getUint8(0) !== 2) return "(unknown format)";
   const words = dv.getUint8(1), nsets = dv.getUint8(2);
   const HIST = ["<0.5", "0.5-1", "1-2", "2-5", "5-10", "10-20", "20-50", "50+"];
@@ -1554,52 +1553,6 @@ function scanLogText(dv, o) {
     out.push(`  ${(ago.toFixed(1) + " s ago").padStart(11)}  ${step(dv.getUint8(p + 2), dv.getUint8(p + 3))}`);
   }
   return out;
-}
-
-// Version 1 (firmware from before the split by power state): the last phone-free stretch and since the start.
-function statsTextV1(dv) {
-  const words = dv.getUint8(1), TYPES = ["hello", "items", "heartbeat", "summary", "evsum", "logreq"];
-  const HIST = ["<0.5", "0.5-1", "1-2", "2-5", "5-10", "10-20", "20-50", "50+"];
-  const set = o => {
-    let i = 0;
-    const u = () => dv.getUint32(o + 4 * i++, true), arr = n => Array.from({ length: n }, u);
-    const s = { ms: u(), wakes: u(), awake: u(), hist: arr(8), kf: arr(4), kb: arr(4), tf: arr(12), tb: arr(12) };
-    [s.scans, s.scanMs, s.connects, s.connected] = arr(4);
-    if (words >= 53) { s.scansDone = u(); s.skips = arr(5); }
-    if (words >= 56) s.heals = arr(3);
-    return s;
-  };
-  const show = (title, s) => {
-    const sec = s.ms / 1000, ps = v => (v / sec).toFixed(1), pct = v => (100 * v / s.ms).toFixed(1) + "%";
-    const L = [`${title}: ${sec < 120 ? sec.toFixed(0) + " s" : (sec / 60).toFixed(1) + " min"}`];
-    if (!sec) return L;
-    L.push(`  wakes ${ps(s.wakes)}/s, awake ${pct(s.awake)} (mean ${s.wakes ? (s.awake / s.wakes).toFixed(1) : 0} ms)`);
-    L.push(`  wake lengths, ms: ${HIST.map((h, k) => `${h} ${s.hist[k]}`).join(", ")}`);
-    ["button links", "phone links"].forEach((name, k) =>
-      L.push(`  ${name}: tx ${ps(s.kf[2 * k])} frames/s ${ps(s.kb[2 * k])} B/s, rx ${ps(s.kf[2 * k + 1])} frames/s ${ps(s.kb[2 * k + 1])} B/s`));
-    L.push("  by type (tx / rx bytes): " + TYPES.map((t, k) => `${t} ${s.tb[2 * k]} / ${s.tb[2 * k + 1]}`).join(", "));
-    L.push(`  scans ${s.scans} (${pct(s.scanMs)} of the time${s.skips ? `, ${s.scansDone} ran their time` : ""}), connects to buttons ${s.connected} of ${s.connects}`);
-    if (s.skips) L.push(`  scans due but skipped: ${["off", "connecting", "connections full", "already active", "start failed"].map((n, k) => `${n} ${s.skips[k]}`).join(", ")}`);
-    if (s.heals) L.push(`  scan chain put right: no scan scheduled ${s.heals[0]}, connect never reported ${s.heals[1]}, scan never ended ${s.heals[2]}`);
-    return L;
-  };
-  const a = set(4), b = set(4 + words * 4), out = [...show("No phone (last stretch)", a), ...show("Since the start", b)];
-  // Then the scan chain log (RAM, newest last): u8 count, u8 0, u16 now; entries u16 time, u8 step, u8 arg (100 ms units).
-  const o = 4 + 2 * words * 4;
-  if (dv.byteLength >= o + 4) {
-    const n = dv.getUint8(o), now = dv.getUint16(o + 2, true);
-    const SKIP = ["off", "connecting", "connections full", "scan active", "start failed"];
-    const HEAL = ["no scan was scheduled", "connect never reported", "scan never ended"];
-    const step = (e, a) => [, "scan started", "scan ran its time", `scan skipped: ${SKIP[a] || a}`, `scan start failed (${a})`,
-      `connecting to …${a.toString(16).padStart(2, "0").toUpperCase()}`, "connected", `connect failed (status ${a})`,
-      `incoming link${a ? " while our connect was pending" : ""}`, `put right: ${HEAL[a] || a}`][e] || `step ${e} (${a})`;
-    out.push("Scan chain, last steps:");
-    for (let i = 0; i < n && o + 8 + 4 * i <= dv.byteLength; i++) {
-      const p = o + 4 + 4 * i, ago = ((now - dv.getUint16(p, true)) & 0xffff) / 10;
-      out.push(`  ${(ago.toFixed(1) + " s ago").padStart(11)}  ${step(dv.getUint8(p + 2), dv.getUint8(p + 3))}`);
-    }
-  }
-  return out.join("\n");
 }
 
 // ---- page -----------------------------------------------------------------

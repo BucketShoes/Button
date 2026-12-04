@@ -179,7 +179,7 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .flags = BLE_GATT_CHR_F_READ,
                 },
                 {
-                    // Firmware: version ("g" + commit hash [-dirty] + "-e" + ELF hash start), build date, build time, one per line.
+                    // Firmware: "git:<commit hash>[-dirty] elf:<ELF hash start>", build date, build time, one per line.
                     .uuid = &FW_UUID.u,
                     .access_cb = chr_access,
                     .arg = (void *)CHR_FW,
@@ -294,8 +294,8 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
             n = stats_read_detail(buf, sizeof buf);
         } else if (which == CHR_FW) {
             const esp_app_desc_t *d = esp_app_get_description();
-            const uint8_t *e = d->app_elf_sha256;  // "-e" + the start of the ELF hash: this exact binary
-            int k = snprintf((char *)buf, sizeof buf, "%s-e%02x%02x%02x%02x%02x\n%s\n%s", d->version, e[0], e[1], e[2],
+            const uint8_t *e = d->app_elf_sha256;  // the start of the ELF hash: this exact binary
+            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s", d->version, e[0], e[1], e[2],
                              e[3], e[4], d->date, d->time);
             n = k < 0 ? 0 : (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1;
         } else if (which == CHR_LINK) {

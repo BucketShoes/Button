@@ -1,6 +1,6 @@
 # PlatformIO pre-script: keeps the app's build info (esp_app_desc_t: version, date, time) current.
 #
-# The version (CMakeLists.txt: "g" + git describe --always --dirty --abbrev=10 --exclude=*, the commit
+# The version (CMakeLists.txt: git describe --always --dirty --abbrev=10 --exclude=*, the commit
 # hash and "-dirty", never a tag) is taken when CMake configures, and the
 # PlatformIO builder only reconfigures when sdkconfig or a CMakeLists.txt changes. So without this
 # the version and build time stayed at the first configure (8bd3d3b-dirty, Nov 23) on every build,
