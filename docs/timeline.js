@@ -24,110 +24,18 @@
   const names = root.querySelector(".tl-names"), scroll = root.querySelector(".tl-scroll"), svg = root.querySelector(".tl-svg");
   const info = root.querySelector("#tl-info");
 
-  // ---- time: positions are network ms as of now, with each button's later jumps taken out
-  function now64() {
-    let newest = 0;
-    for (const l of timeline.ev.values()) if (l.length && l[l.length - 1].t > newest) newest = l[l.length - 1].t;
-    const n = net.now();
-    if (n === null) return newest;
-    return newest ? newest + ((n - (newest >>> 0)) | 0) : n;
-  }
+  // ---- time: positions are network ms as of now, with each button's later jumps taken out (TL, in index.html)
+  const now64 = () => TL.nowPos();
   const wall = (pos, nowPos) => new Date(Date.now() - (nowPos - pos));
-  const u16 = (d, k) => d[k] | d[k + 1] << 8;
-  const i32 = (d, k) => d[k] | d[k + 1] << 8 | d[k + 2] << 16 | d[k + 3] << 24;
-  const i8 = (d, k) => (d[k] << 24) >> 24;
-
-  // Where each event goes: its stamp plus the jumps this button logged after it, up to its next power-on (the
-  // time it was unpowered isn't known, so earlier ones stay where they were).
-  function positions(list) {
-    const at = new Array(list.length);
-    let j = 0, cut = false;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const e = list[i];
-      if (cut && !(e.type === EV.SNAP && e.d[0] === 0)) { j = 0; cut = false; }
-      at[i] = e.t + j;
-      if (cut) { j = 0; cut = false; }
-      if (e.type === EV.JUMP) j += (e.d[0] | e.d[1] << 8 | e.d[2] << 16) + e.d[3] * 2 ** 24;
-      if (e.type === EV.BOOT && e.d[0] === 1) cut = true;  // a power-on start (and its snapshot just before)
-    }
-    return at;
-  }
-
-  // ---- replay one button's events: its state over time
-  function replay(list) {
-    const at = positions(list), segs = [], marks = [], holds = [], states = [];
-    let s = null, from = 0, hold = null;
-    const key = s => `${s.owner}|${s.run}|${s.gp}|${s.winner}|${s.power === 2}`;
-    const advance = to => { if (s) run(s, to); };
-    for (let i = 0; i < list.length; i++) {
-      const e = list[i], d = e.d, p = at[i];
-      advance(p);
-      const before = s && key(s);
-      switch (e.type) {
-        case EV.SNAP: {
-          // How long its owner has held it, running (a line's lockouts count it, like a clock): sent as the
-          // network time the owner changed, moved on by the time it wasn't running, so as long before the snapshot.
-          const stamp = (d[14] | d[15] << 8 | d[16] << 16) + d[17] * 2 ** 24, age = ((e.t >>> 0) - stamp) | 0;
-          s = { at: p, run: !!(d[1] & 1), gp: !!(d[1] & 2), was: !!(d[1] & 4), up: !!(d[1] & 16), line: !!(d[1] & 32),
-                owner: i8(d, 2), winner: i8(d, 3), clk: [i32(d, 4), i32(d, 8)], mode: d[12], power: d[13],
-                owned: stamp && age >= 0 ? age : null };
-          const k = { 2: "reset", 3: "settings", 4: "line", 6: "rewind" }[d[0]];
-          if (k) marks.push({ p, k });
-          break;
-        }
-        case EV.CAPTURE: if (s) { s.owner = i8(d, 0); s.run = true; s.gp = false; s.owned = 0; } marks.push({ p, k: "cap", team: i8(d, 0) }); break;
-        case EV.OWNER: if (s) { s.owner = i8(d, 0); s.owned = null; } marks.push({ p, k: "admin", team: i8(d, 0) }); break;
-        case EV.CLOCK: if (s) { s.clk[d[0] & 1] = i32(d, 1); if (s.mode === MODE_ONE) s.clk[1 - (d[0] & 1)] = i32(d, 1); }
-          marks.push({ p, k: "admin" }); break;
-        case EV.RUN: if (s) s.run = !!d[0]; if (u16(d, 1)) marks.push({ p, k: "admin" }); break;
-        case EV.GPAUSE: if (s) { s.gp = !!d[0]; s.was = !!d[1]; s.run = s.gp ? false : s.was && s.winner < 0; } break;
-        case EV.WIN: if (s) { s.winner = i8(d, 0); if (s.winner >= 0) s.run = false; } marks.push({ p, k: i8(d, 0) >= 0 ? "win" : "unwin", team: i8(d, 0) }); break;
-        case EV.POWER: if (s) s.power = d[0]; break;
-        case EV.BOOT: marks.push({ p, k: "boot" }); break;
-        case EV.HOLD: hold = { a: p, team: i8(d, 0) }; break;
-        case EV.RELEASE: if (hold) { holds.push({ a: hold.a, b: p, team: hold.team, took: d[2] >= 1 }); hold = null; } break;
-      }
-      if (s) states.push({ p, s: { ...s, clk: s.clk.slice() } });
-      if (s && key(s) !== before) {
-        if (segs.length) segs[segs.length - 1].b = p;
-        segs.push({ a: p, b: p, owner: s.owner, run: s.run, gp: s.gp, winner: s.winner, off: s.power === 2 });
-      }
-      from = p;
-    }
-    return { at, segs, marks, holds, states, first: at.length ? at[0] : 0, last: from };
-  }
-
-  // Game time passing for one button's state, up to position `to`: while it runs, the owner's clock and how long
-  // the owner has held it (the line lockouts) move on.
-  function run(s, to) {
-    const dt = to - s.at;
-    if (s.run && dt > 0) {
-      if (s.owner >= 0 && s.mode !== MODE_TEAMS) {
-        s.clk[s.owner] = Math.max(0, s.clk[s.owner] + (s.up ? dt : -dt));
-        if (s.mode === MODE_ONE) s.clk[1 - s.owner] = s.clk[s.owner];
-      }
-      if (s.owned !== null) s.owned += dt;
-    }
-    s.at = to;
-  }
-
-  // The state of one button at a moment (run on from the event before it).
-  function stateAt(r, p) {
-    let lo = 0, hi = r.states.length - 1, k = -1;
-    while (lo <= hi) { const m = (lo + hi) >> 1; if (r.states[m].p <= p) { k = m; lo = m + 1; } else hi = m - 1; }
-    if (k < 0) return null;
-    const s = { ...r.states[k].s, clk: r.states[k].s.clk.slice() };
-    run(s, p);
-    return s;
-  }
+  const stateAt = TL.stateAt;
 
   function build() {
     const nowPos = now64(), rows = [];
-    for (const [o, list] of timeline.ev) {
-      if (!list.length) continue;
-      const r = replay(list), b = buttons.get(o);
-      // Until now while it's still heard from, else until it was last heard (or its last event).
-      r.end = b && b.live() ? nowPos : Math.max(r.last, b && b.hot ? nowPos - b.heardAgo() : r.last);
+    for (const [o, r0] of timeline.replays) {  // (buttons only: a page's own events are its actions)
+      if (!r0.at.length) continue;
+      const b = buttons.get(o), r = { ...r0, segs: r0.segs.map(s => ({ ...s })) };
+      // Until now while it's reachable, else until its last event.
+      r.end = b && b.live() ? nowPos : r.last;
       if (r.segs.length) r.segs[r.segs.length - 1].b = r.end;
       rows.push({ o, b, r, name: b ? b.label() : `Button-${hex4(o)}` });
     }
@@ -156,6 +64,7 @@
       [sw(`<rect y="6" width="22" height="2" fill="${NEUTRAL}"/>`), "off"],
       [sw(`<rect y="1" width="22" height="12" fill="${c1}" opacity=".65"/><text x="6" y="11" class="tl-mk">★</text>`), "won"],
       [sw(`<rect y="5" width="16" height="3" fill="${c0}"/><rect x="17" y="5" width="5" height="3" fill="${c0}" opacity=".5"/>`), "lid held (faint: let go early)"],
+      [sw(`<rect x="1" y="5" width="20" height="3" fill="none" stroke="${c0}" stroke-dasharray="3 2"/>`), "still held (not final)"],
       [sw(`<path d="M7 2h8l-4 5z" fill="${c1}" stroke="var(--text)" stroke-width=".6"/>`), "captured"],
       [sw(`<path d="M11 1l3 3-3 3-3-3z" fill="var(--text)"/>`), "admin change"],
       [sw(`<text x="6" y="11" class="tl-mk">✕</text>`), "win undone"],
@@ -270,9 +179,12 @@
         else out.push(`<rect x="${xa}" y="${yb}" width="${w}" height="${BAR}" fill="${hatch(col, s.gp)}"/>`);
       }
       for (const h of row.r.holds) {
-        if (h.b < view.t0 || h.a > view.t1) continue;
-        const xa = x(Math.max(h.a, view.t0));
-        out.push(`<rect x="${xa}" y="${yb + BAR + 2}" width="${Math.max(1, x(h.b) - xa)}" height="3" fill="${colour(row, h.team)}" opacity="${h.took ? 1 : .5}"/>`);
+        // Full: it captured (or paused or reset); faint: let go early, or nothing; dashed: still held (not final).
+        const hb = h.b === null ? row.r.end : h.b;
+        if (hb < view.t0 || h.a > view.t1) continue;
+        const xa = x(Math.max(h.a, view.t0)), w = Math.max(1, x(hb) - xa), col = colour(row, h.team);
+        if (h.b === null) out.push(`<rect x="${xa}" y="${yb + BAR + 2}" width="${w}" height="3" fill="none" stroke="${col}" stroke-dasharray="3 2"/>`);
+        else out.push(`<rect x="${xa}" y="${yb + BAR + 2}" width="${w}" height="3" fill="${col}" opacity="${h.result >= 1 && h.result <= 3 ? 1 : .5}"><title>${RESULT_NAME[h.result] || ""} after ${(h.ms / 1000).toFixed(1)} s</title></rect>`);
       }
       for (const m of row.r.marks) {
         if (m.p < view.t0 || m.p > view.t1) continue;
@@ -401,41 +313,49 @@
   // button logs it as a snapshot ("rewind"), so the timeline still shows what really happened, then the rewind.
   // Anywhere in the timeline: the snapshots and events give the whole game state at any moment. Across a reset it
   // simply sets the state back. Across a settings change, the mode and whether the clocks count up are put back
-  // too (in the snapshots), with the button's other settings as they are now (the log doesn't keep those). Not
-  // across a line change: which line a button was in, and where, isn't in the log.
+  // too, with the button's other settings (colours, idle times and so on) left as they are now. Across a line
+  // change, the lines go back to as they were (the buttons log their line whenever it changes).
   function rewind() {
     const B = view.built, p = view.cursor;
     if (!B || p === null) return;
     if (!net.up().length) return alert("Not connected to any button.");
     const blocked = [], unknown = [], plan = [];
+    const lkey = l => l ? [l.id, l.type, l.ends, l.retake, l.advance, ...l.members].join() : "";
     for (const r of B.rows) {
       const s = stateAt(r.r, p);
       if (!s) { unknown.push(r.name); continue; }
-      const m = r.r.marks.find(m => m.p > p && m.k === "line");
-      if (m) { blocked.push(`${r.name}: joined or left a line at ${wall(m.p, B.nowPos).toLocaleTimeString()}`); continue; }
       const c = r.b && r.b.cfg;
-      const modeChange = c && (c.mode !== s.mode || !!c.countUp !== s.up);
-      if (!c && r.r.marks.some(m => m.p > p && m.k === "settings")) {
-        blocked.push(`${r.name}: its settings changed since, and this page hasn't got them yet`);
-        continue;
-      }
-      plan.push({ r, s, c, modeChange });
+      if (!c) { blocked.push(`${r.name}: this page hasn't got its settings yet`); continue; }
+      const then = TL.lineAt(r.r, p), lineChange = lkey(then) !== lkey(r.r.line);
+      const modeChange = c.mode !== s.mode || !!c.countUp !== s.up;
+      plan.push({ r, s, c, then, lineChange, modeChange });
     }
     if (blocked.length) return alert("Can't rewind to then:\n\n" + blocked.join("\n"));
     if (!plan.length) return alert("No button's state is known at that moment.");
     const MODES = ["teams only", "one timer", "two timers"];
-    const lines = plan.map(({ r, s, modeChange }) => {
+    const text = plan.map(({ r, s, then, lineChange, modeChange }) => {
       const st = s.winner >= 0 ? `${teamName(s.winner)} won` : s.owner < 0 ? "uncaptured" : `${teamName(s.owner)}${s.run ? "" : ", stopped"}`;
       const clk = s.mode === MODE_TEAMS ? "" : s.mode === MODE_ONE ? " " + fmtMs(s.clk[0], true) : ` ${fmtMs(s.clk[0], true)} / ${fmtMs(s.clk[1], true)}`;
-      return `${r.name}: ${st}${clk}${modeChange ? ` (back to ${MODES[s.mode] || s.mode}, counting ${s.up ? "up" : "down"})` : ""}`;
+      return `${r.name}: ${st}${clk}${lineChange ? (then ? ` (back into line ${lineNo(then.id)}, #${then.index})` : " (out of its line)") : ""}` +
+        `${modeChange ? ` (back to ${MODES[s.mode] || s.mode}, counting ${s.up ? "up" : "down"})` : ""}`;
     });
-    if (!confirm(`Rewind every button to ${wall(p, B.nowPos).toLocaleTimeString()}?\n\n${lines.join("\n")}` +
+    if (!confirm(`Rewind every button to ${wall(p, B.nowPos).toLocaleTimeString()}?\n\n${text.join("\n")}` +
       (unknown.length ? `\n\nNot known then, left as they are: ${unknown.join(", ")}` : "") +
       "\n\nThe game is paused first and stays paused: press Resume game when play starts again.")) return;
+    // In this order on every button (they're events: none can be lost, and each button takes them in order):
+    // the pause, the lines as they were then, the mode as it was then (either may reset the game), then the state.
     net.command(ALL, CMD_KIND_OP, cmd(OP.GAME_PAUSE));
-    for (const { r, s, c, modeChange } of plan) {
-      // (a mode change resets the game on the button, so it goes first; the restore then sets the state)
-      if (modeChange) net.command(r.o, CMD_KIND_CONFIG, new Uint8Array(encodeConfig({ ...c, mode: s.mode, countUp: s.up ? 1 : 0 })));
+    if (plan.some(x => x.lineChange)) {
+      const thenLines = new Map(), nowIds = new Set();
+      for (const { r, then } of plan) {
+        if (then) thenLines.set(then.id, then);
+        if (r.r.line) nowIds.add(r.r.line.id);
+      }
+      for (const l of thenLines.values()) lines.send(l, l.members.map(id => ({ id, owner: -1 })));
+      for (const id of nowIds) if (!thenLines.has(id)) lines.send({ id }, []);  // (everyone in it leaves)
+    }
+    for (const { r, s, c, lineChange, modeChange } of plan) {
+      if (modeChange || lineChange) net.command(r.o, CMD_KIND_CONFIG, new Uint8Array(encodeConfig({ ...c, mode: s.mode, countUp: s.up ? 1 : 0 })));
       const owned = s.owned !== null && s.owned !== undefined ? Math.min(Math.round(s.owned), 0xfffffffe) : 0xffffffff;
       net.command(r.o, CMD_KIND_OP, cmd(OP.RESTORE, ["i8", s.owner], ["i8", s.winner], ["u8", s.run || (s.gp && s.was) ? 1 : 0],
         ["i32", Math.round(s.clk[0])], ["i32", Math.round(s.clk[1])], ["u32", owned]));

@@ -380,20 +380,23 @@ function setColour(input, hex) {
     .filter((v, i, a) => a.indexOf(v) === i).map(v => Object.assign(document.createElement("option"), { value: v })));
 }
 // ---- lines (tug-of-war, forge-a-path) -------------------------------------------
-// Each button's config item carries its line after the settings: u16 id (0 = none), u8 index, u8 n, u8 type,
-// u8 ends (low nibble: the team beyond #1, high: beyond #n; 0 none), u16 retake s, u16 advance s, u8, u8.
-const LINE_LEN = 12, LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 0, LINE_ADVANCE_S = 20;  // (defaults)
+// Each button logs its line (EV.LINE) whenever it changes: u16 id (0 = none), u8 type, u8 ends (low nibble: the
+// team beyond #1, high: beyond #n; 0 none), u16 retake s, u16 advance s, u8 start, u8 n, n x u16 members in order.
+const LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 0, LINE_ADVANCE_S = 20;  // (defaults)
 // As the firmware's LINE_COLOURS (which are set for the LEDs, not the screen): red, orange, green, blue, white, sky.
 const LINE_COLOURS = ["#ff0000", "#ff7000", "#00c000", "#0030ff", "#ffffff", "#00a0ff"];
 const lineNo = id => id % LINE_COLOURS.length + 1, lineCol = id => LINE_COLOURS[id % LINE_COLOURS.length];
-function parseLine(dv, o) {
-  return { id: dv.getUint16(o, true), index: dv.getUint8(o + 2), n: dv.getUint8(o + 3), type: dv.getUint8(o + 4),
-           ends: dv.getUint8(o + 5), retake: dv.getUint16(o + 6, true), advance: dv.getUint16(o + 8, true) };
+function parseLine(d, me) {  // d: the event's bytes; me: the button that logged it
+  const u16 = k => d[k] | d[k + 1] << 8, n = Math.min(d[9] || 0, (d.length - 10) >> 1), members = [];
+  for (let k = 0; k < n; k++) members.push(u16(10 + 2 * k));
+  return { id: u16(0), type: d[2], ends: d[3], retake: u16(4), advance: u16(6), start: d[8], n, members,
+           index: members.indexOf(me) + 1 };
 }
 // As the firmware's line_rule: can team take button b now, or after wait ms (enabled), or not at all.
 // A neighbour never heard from doesn't block. (A press for its own owner is a resume, never refused.)
-function lineRule(b, team, net) {
-  const L = b.line, own = b.hot ? b.hot.owner : -1;
+// The lockouts count the time a button's owner has held it while running (b.state.owned, ms; null unknown).
+function lineRule(b, team) {
+  const L = b.line, s = b.state, own = s ? s.owner : -1;
   if (own === team || (L.type === LINE_FORGE && own >= 0)) return { enabled: false, wait: 0 };
   let enabled = false, wait = Infinity;
   for (const side of [-1, 1]) {
@@ -402,15 +405,15 @@ function lineRule(b, team, net) {
     if (idx < 1 || idx > L.n) {
       if ((side < 0 ? L.ends & 15 : L.ends >> 4) - 1 !== team) continue;
     } else {
-      const nb = [...buttons.values()].find(x => x.line && x.line.id === L.id && x.line.index === idx && x.hot);
-      if (nb && nb.hot.owner !== team) continue;
-      if (nb && nb.hot.ownedSince) w = (nb.hot.ownedSince + L.advance * 1000 - net) | 0;
+      const nb = buttons.get(L.members[idx - 1]), ns = nb && nb.state;
+      if (ns && ns.owner !== team) continue;
+      if (ns && ns.owned !== null) w = L.advance * 1000 - ns.owned;
     }
     enabled = true;
     wait = Math.min(wait, w);
   }
   if (!enabled) return { enabled, wait: 0 };
-  if (own >= 0 && b.hot.ownedSince) wait = Math.max(wait, (b.hot.ownedSince + L.retake * 1000 - net) | 0);
+  if (own >= 0 && s.owned !== null) wait = Math.max(wait, L.retake * 1000 - s.owned);
   return { enabled, wait: Math.max(0, wait) };
 }
 
@@ -432,19 +435,23 @@ const lines = {
     const a = document.activeElement, box = document.getElementById("lines");
     if (this.dragging || (a && /INPUT|SELECT/.test(a.tagName) && box && box.contains(a))) return;  // later
     const k = [...buttons.values()].map(b => [b.id, b.label(), b.line ? Object.values(b.line).join() : "",
-      b.hot ? b.hot.owner : "", b.cfg ? b.cfg.colour.join() : ""].join()).join("|");
+      b.state ? b.state.owner : "", b.cfg ? b.cfg.colour.join() : ""].join()).join("|");
     if (k !== this.key) { this.key = k; this.render(); }
   },
-  send(b, l, owner = -1) {
-    return b.send(OP.SET_LINE, ["u16", l.id], ["u8", l.index || 0], ["u8", l.n || 0], ["u8", l.type || 0], ["u8", l.ends ?? 0x21],
-      ["u16", l.retake ?? LINE_RETAKE_S], ["u16", l.advance ?? LINE_ADVANCE_S], ["i8", owner]);
+  // One action for every button: the line's members in order, each with its owner (-1 as it is, 0 / 1 a team, 2
+  // uncaptured). A button in this line that isn't listed leaves it.
+  send(l, members) {
+    return net.command(ALL, CMD_KIND_OP, cmd(OP.SET_LINE, ["u16", l.id], ["u8", l.type || 0], ["u8", l.ends ?? 0x21],
+      ["u16", l.retake ?? LINE_RETAKE_S], ["u16", l.advance ?? LINE_ADVANCE_S], ["u8", members.length],
+      ...members.flatMap(m => [["u16", m.id], ["i8", m.owner]])));
   },
   // The line as shown: its unsaved edits, or as the buttons say.
   view(id, g) {
     if (this.drafts.has(id)) return this.drafts.get(id);
     const l = g[0].line;
     return { id, type: l.type, ends: l.ends, retake: l.retake, advance: l.advance,
-             members: g.map(b => ({ id: b.id, owner: b.hot ? b.hot.owner : -1 })), fresh: new Set() };
+             members: (l.members.length ? l.members : g.map(b => b.id)).map(id => ({ id, owner: buttons.get(id) && buttons.get(id).state ? buttons.get(id).state.owner : -1 })),
+             fresh: new Set() };
   },
   draft(id) {
     if (!this.drafts.has(id)) this.drafts.set(id, structuredClone(this.view(id, this.groups().get(id) || [])));
@@ -484,9 +491,9 @@ const lines = {
     const v = this.view(id, g), dirty = this.drafts.has(id), el = document.createElement("div");
     el.className = "ln";
     const warn = [];
-    if (!dirty) g.forEach((b, i) => {
-      if (b.line.n !== g.length) warn.push(`${b.label()} has the line as ${b.line.n} long`);
-      if (b.line.index !== i + 1) warn.push(`numbering has a gap or a repeat at #${i + 1}`);
+    if (!dirty) g.forEach(b => {
+      if (b.line.members.join() !== g[0].line.members.join()) warn.push(`${b.label()} has the line differently`);
+      else if (b.line.members.length !== g.length) warn.push(`${b.line.members.length - g.length} member(s) not heard from`);
     });
     const first = v.members[0] ? v.members[0].id : 0, last = v.members.length ? v.members[v.members.length - 1].id : 0;
     const others = [...buttons.values()].filter(b => !v.members.some(m => m.id === b.id)).sort((a, b) => a.label().localeCompare(b.label()));
@@ -579,24 +586,21 @@ const lines = {
     });
   },
   // Every member gets its place and the line's settings; an owner that was changed (or a button just added:
-  // half team 1, half team 2, the middle one either) goes with it. Ones taken out leave the line.
+  // the team of the end it's nearer) goes with it. Ones taken out leave the line. One action, to every button.
   save(id, v) {
     const n = v.members.length;
-    v.members.forEach((m, i) => {
-      const b = buttons.get(m.id), index = i + 1;
-      if (!b) return;
+    const members = v.members.map((m, i) => {
+      const b = buttons.get(m.id);
       let owner = m.owner;
       if (owner === -2) {  // just added: the team of the end it's nearer (either end's if that one has none)
         const e1 = (v.ends & 15) - 1, e2 = (v.ends >> 4) - 1, near = i < n - 1 - i ? e1 : i > n - 1 - i ? e2 : -1;
         owner = near >= 0 ? near : e1 >= 0 && e2 < 0 ? e1 : e2 >= 0 && e1 < 0 ? e2 : -1;
       }
-      const now = b.hot ? b.hot.owner : -1;
+      const now = b && b.state ? b.state.owner : -1;
       // (on the wire: -1 leave it as it is, 0 / 1 a team, 2 uncaptured)
-      this.send(b, { id, index, n, type: v.type, ends: v.ends, retake: v.retake, advance: v.advance },
-        owner !== now || v.fresh.has(m.id) ? (owner < 0 ? 2 : owner) : -1);
+      return { id: m.id, owner: owner !== now || v.fresh.has(m.id) ? (owner < 0 ? 2 : owner) : -1 };
     });
-    for (const b of buttons.values())
-      if (b.line && b.line.id === id && !v.members.some(m => m.id === b.id)) this.send(b, { id: 0 });
+    this.send({ id, type: v.type, ends: v.ends, retake: v.retake, advance: v.advance }, members);
     this.drafts.delete(id);
     this.render();
   },
@@ -655,37 +659,47 @@ function parseTime(str) {  // "m", "m:ss" or "h:mm:ss" -> ms (null if bad)
 const battIcon = s => s.battLow ? "\u{1FAAB}" : "\u{1F50B}";  // low battery / battery emoji
 const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 
-// ---- the button network (see design/ble-protocol.md, "Network") ------------------
-// The page connects directly to one or more buttons (Links). Each button streams what it knows about
-// every button in the network over its network characteristic, so a single connection shows them all.
-// One link is active (gets everything); the rest stay passive (heartbeats only) and take over when the
-// active one goes quiet, e.g. walking out of its range. Commands carry this page's own origin id and
-// a sequence number, so sending one again through another link can't make it happen twice.
-const FRAME_VERSION = 1, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_SUMMARY = 4, F_EVSUM = 5, F_LOGREQ = 6;
-const S_HOT = 0, S_SLOW = 1, S_CFG = 2, S_CMD = 3, S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
+// ---- the button network (see design/ble-protocol.md, "Network", and design/event-sync.md) ------------------
+// The page connects directly to one or more buttons (Links). Everything moves as events: each button logs its
+// own and passes everyone's on, so a single connection gets every button's. One link is active (gets
+// everything); the rest stay passive (heartbeats only) and take over when the active one goes quiet, e.g.
+// walking out of its range. What an admin does is an event too, from this page's own origin: sent through the
+// active link and passed on like any other, so it can't be lost or happen twice.
+const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6;
+const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
-const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, HOLD: 7, RELEASE: 8, POWER: 9, BOOT: 10, JUMP: 11 };
-const SNAP_CAUSE = ["start", "every 30 min", "reset", "settings", "line", "hold to pause", "rewind"];
+const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
+             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17 };
+const SNAP_CAUSE = ["start", "every 30 min", "reset", "settings", "line", "hold to pause", "rewind", "page"];
+const SNAP_ADMIN = 7;
+const STAGE_NAME = ["", "capture point", "pause", "reset", "power off"];
+const RESULT_NAME = ["nothing", "captured", "paused", "reset", "power off", "abandoned (it restarted)"];
 const ADMIN_DIRECT = 0xffff;
 const CMD_KIND_OP = 0, CMD_KIND_CONFIG = 1;
-const CMD_TTL = 10000;         // a command not acted on within this is dropped (ms)
-const STALE_MS = 30000;        // a button not heard from for this long is shown as stale
 const SILENT_MS = 3000;        // a link that's up but has sent nothing for this long says so
 const SILENT_RECONNECT_MS = 10000;  // ... and is reconnected after this
 const QUIET_MS = 2500;         // the active link has sent nothing for this long: switch
-const SUMMARY_EVERY_MS = 15000;
+const ADMIN_RESEND_MS = 2000;  // this page's events not back from the network yet: sent again
+const RECENT_MS = 2 * 3600e3;  // a button not reachable now is shown only if it logged something this recently
 const FRAME_MAX = 180;
 const newer32 = (a, b) => ((a - b) | 0) > 0;
 const hex4 = n => n.toString(16).toUpperCase().padStart(4, "0");
 
 const buttons = new Map();  // node id -> Btn (every button heard of, directly or not)
 const net = {
-  origin: 0x8000 | Math.floor(Math.random() * 0x7fff),  // this page's id as a command sender
-  seq: 0,
+  // This page's id as an origin of events (kept, so its events carry on in order after a reload).
+  origin: (() => {
+    let o = 0;
+    try { o = +localStorage.getItem("adminOrigin") || 0; } catch {}
+    if (!(o >= 0x8000 && o < 0xffff)) {
+      o = 0x8000 | Math.floor(Math.random() * 0x7fff);
+      try { localStorage.setItem("adminOrigin", o); } catch {}
+    }
+    return o;
+  })(),
   off: null, offAt: 0,  // network ms = performance.now() + off
   links: new Set(),
   active: null,
-  lastSummary: 0,
 
   now() { return this.off === null ? null : (performance.now() + this.off) >>> 0; },
   // Follows the active link's clock: the largest estimate (latency only makes them smaller),
@@ -695,9 +709,11 @@ const net = {
     const est = ms - performance.now(), t = performance.now();
     if (this.off === null || est > this.off || t - this.offAt > 5000) { this.off = est; this.offAt = t; }
   },
-  ageOf(t) {  // ms since network time t (0 if unknown)
-    const n = this.now();
-    return n === null ? 0 : Math.max(0, (n - t) | 0);
+  // Network time, all of it (the buttons send the low 32 bits; the events have the rest). null: not yet known.
+  now64() {
+    const n = this.now(), newest = timeline.newestAll();
+    if (n === null || !newest) return null;
+    return newest + ((n - (newest >>> 0)) | 0);
   },
   up() { return [...this.links].filter(l => l.up); },
 
@@ -720,24 +736,11 @@ const net = {
     this.sendSummary(link);
   },
 
-  // What this page already has, so the button sends only what's missing.
+  // What this page already has, so the button sends only what's missing; then this page's own events
+  // that haven't come back yet.
   sendSummary(link) {
-    this.lastSummary = performance.now();
-    const all = [...buttons.values()].filter(b => b.ver.some(v => v));
-    let i = 0, first = true;
-    do {
-      const n = Math.min(all.length - i, Math.floor((FRAME_MAX - 7) / 17));
-      const [f, dv] = frame(F_SUMMARY, 1 + n * 17);
-      dv.setUint8(6, (first ? 1 : 0) | (i + n >= all.length ? 2 : 0));
-      for (let k = 0; k < n; k++) {
-        const b = all[i + k], o = 7 + k * 17;
-        dv.setUint16(o, b.id, true); dv.setUint8(o + 2, K_BUTTON);
-        for (let s = 0; s < 3; s++) dv.setUint32(o + 3 + s * 4, b.ver[s] >>> 0, true);
-      }
-      link.write(f).catch(e => console.warn("summary:", e.message));
-      i += n; first = false;
-    } while (i < all.length);
     timeline.sendSummary(link);
+    admin.send(true);
   },
 
   onItems(dv) {
@@ -746,40 +749,81 @@ const net = {
       if (o + 8 + len > dv.byteLength) break;
       const p = new DataView(dv.buffer, dv.byteOffset + o + 8, len);
       o += 8 + len;
-      if (s === S_EV) { timeline.add(id, ver, p); continue; }
-      if (s > S_CFG) continue;
-      const b = buttons.get(id) || new Btn(id);
-      if (b.ver[s] && !newer32(ver, b.ver[s])) continue;
-      b.ver[s] = ver;
-      b.onItem(s, p);
+      if (s === S_EV) timeline.add(id, ver, p);
     }
   },
 
-  // A command for one button (or ALL), sent through the active link; on failure tried again
-  // (same id) through another one.
+  // An admin action, for one button (or ALL): an event from this page, carried out by the button(s) whenever it
+  // reaches them (identifying one button: only within a few seconds).
   command(target, kind, data) {
-    if (!this.up().length) { alert("Not connected to any button."); return Promise.resolve(); }
-    if (this.now() === null) { alert("Still connecting; try again in a moment."); return Promise.resolve(); }
-    const c = { seq: ++this.seq & 0xffff, target, kind, data: new Uint8Array(data), expiry: (this.now() + CMD_TTL) >>> 0, tried: new Set() };
-    return this.sendCmd(c);
+    if (!this.up().length) { alert("Not connected to any button."); return; }
+    if (this.now64() === null) { alert("Still connecting; try again in a moment."); return; }
+    const d = new Uint8Array(data), body = new Uint8Array(3 + d.length);
+    body[0] = target & 255; body[1] = target >> 8; body[2] = kind;
+    body.set(d, 3);
+    admin.put(EV.ACTION, body);
   },
-  sendCmd(c) {
-    const link = this.active && this.active.up && !c.tried.has(this.active) ? this.active
-      : this.up().filter(l => !c.tried.has(l)).sort((a, b) => b.lastRx - a.lastRx)[0];
-    if (!link) {
-      alert("That didn't reach any button (out of range, or reconnecting). Try again in a moment.");
-      return Promise.resolve();
+};
+
+// ---- this page's own events (admin actions) --------------------------------------------
+// Logged here first, then sent through the active link until they come back from the network (the button
+// it reached passes them on, and back to this page). Each frame starts with the newest of them that has come
+// back (the anchor), so a button takes them only in order, joined on to what it has; a page's first event
+// each session, and the first after half an hour, is a snapshot (SNAP_ADMIN), so a button can place them in time.
+const admin = {
+  mine: [],      // [{t, type, body}], oldest first, not yet back from the network (the first may be the anchor)
+  anchor: null,  // the newest of them that has come back
+  lastSent: 0,
+  put(type, body) {
+    const now = net.now64(), newest = timeline.newest(net.origin);
+    let t = Math.max(now, newest + 1, this.mine.length ? this.mine[this.mine.length - 1].t + 1 : 0);
+    const lastSnap = [...this.mine].reverse().find(e => e.type === EV.SNAP) || timeline.lastSnap(net.origin);
+    // (the first this session too: without an anchor a button can't join it on to what it has)
+    if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length)) {
+      this.mine.push({ t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
+      t++;
     }
-    c.tried.add(link);
-    const n = 9 + c.data.length, [f, dv] = frame(F_ITEMS, 8 + n);
-    dv.setUint16(6, this.origin, true); dv.setUint8(8, S_CMD); dv.setUint32(9, c.seq, true); dv.setUint8(13, n);
-    dv.setUint16(14, link.nodeId || 0, true); dv.setUint32(16, c.expiry, true); dv.setUint16(20, c.target, true);
-    dv.setUint8(22, c.kind); f.set(c.data, 23);
-    return link.write(f).catch(e => {
-      console.warn(`command via ${link.label()}:`, e.message);
-      if (this.now() !== null && newer32(c.expiry, this.now())) return this.sendCmd(c);
-      alert("That didn't reach any button in time. Try again.");
-    });
+    this.mine.push({ t, type, body });
+    timeline.addOwn(t, type, body);  // (shown at once; the button's echo confirms it)
+    this.send(true);
+  },
+  // An event of this page's came back from the network: it's in.
+  back(t) {
+    const done = this.mine.filter(e => e.t <= t);
+    if (!done.length) return;
+    this.anchor = done[done.length - 1];
+    this.mine = this.mine.filter(e => e.t > t);
+    timeline.changed();
+    if (this.mine.length && !this.soon) {  // (the rest, if they didn't all fit in one frame)
+      this.soon = true;
+      setTimeout(() => { this.soon = false; this.send(true); }, 50);
+    }
+  },
+  pending() { return this.mine.length; },
+  send(now) {
+    const link = net.active && net.active.up ? net.active : null;
+    if (!link || !this.mine.length) return;
+    if (!now && performance.now() - this.lastSent < ADMIN_RESEND_MS) return;
+    this.lastSent = performance.now();
+    const items = [...(this.anchor ? [this.anchor] : []), ...this.mine], out = [];
+    let size = 6;
+    for (const e of items) {
+      const len = 1 + (e.type === EV.SNAP ? 5 : 0) + e.body.length;
+      if (size + 8 + len > FRAME_MAX) break;
+      out.push(e);
+      size += 8 + len;
+    }
+    const [f, dv] = frame(F_ITEMS, size - 6);
+    let o = 6;
+    for (const e of out) {
+      const snap = e.type === EV.SNAP, len = 1 + (snap ? 5 : 0) + e.body.length;
+      dv.setUint16(o, net.origin, true); dv.setUint8(o + 2, S_EV); dv.setUint32(o + 3, e.t >>> 0, true); dv.setUint8(o + 7, len);
+      f[o + 8] = e.type;
+      if (snap) { let hi = Math.floor(e.t / 2 ** 24); for (let k = 0; k < 5; k++) { f[o + 9 + k] = hi & 255; hi = Math.floor(hi / 256); } }
+      f.set(e.body, o + 9 + (snap ? 5 : 0));
+      o += 8 + len;
+    }
+    link.write(f).catch(e => console.warn("admin events:", e.message));
   },
 };
 
@@ -792,21 +836,28 @@ function frame(type, bodyLen) {
 // ---- the timeline: every button's events ------------------------------------------------
 // The buttons keep everyone's events in a flash log and pass them on in order. Live ones arrive as items
 // (stream 4); after a gap, the button this page is connected to sends what this page doesn't have, from
-// each button's latest snapshot (the whole game state) on. Older ones on request. Kept in localStorage.
-// Times are network ms: a snapshot carries all of it, other events the low 32 bits, placed from the one
-// before them from the same button.
-const TL_KEY = "timeline-v1", TL_MAX_PER_BUTTON = 6000;
+// each button's latest snapshot (the whole game state, its settings, line and status) on. Older ones on
+// request. Kept in localStorage. Times are network ms: a snapshot carries all of it, other events the low
+// 32 bits, placed from the one before them from the same origin. Everything shown about a button comes from
+// replaying its events (TL.replay).
+const TL_KEY = "timeline-v2", TL_MAX_PER_BUTTON = 6000;
 const timeline = {
   ev: new Map(),   // origin -> [{t, type, d: Uint8Array}], in time order
   ctx: new Map(),  // origin -> time of the last event received (places the next one)
-  dirty: false,
+  admins: new Set(),  // origins that are pages
+  fresh: new Set(),   // origins heard of from the network in this session (not just from storage)
+  dirty: new Set(),   // origins with new events since they were last replayed
+  replays: new Map(), // origin -> TL.replay(...)
 
   load() {
     try {
       const j = JSON.parse(localStorage.getItem(TL_KEY) || "null");
       if (!j) return;
-      for (const [o, list] of Object.entries(j))
+      for (const [o, list] of Object.entries(j)) {
         this.ev.set(+o, list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) })));
+        this.dirty.add(+o);
+      }
+      for (const [o, list] of this.ev) if (list.some(e => this.isAdminEv(e))) this.admins.add(o);
     } catch (e) { console.warn("timeline:", e); }
   },
   saveSoon() {
@@ -819,7 +870,25 @@ const timeline = {
     }, 2000);
   },
   newest(o) { const l = this.ev.get(o); return l && l.length ? l[l.length - 1].t : 0; },
+  newestAll() { let n = 0; for (const l of this.ev.values()) if (l.length && l[l.length - 1].t > n) n = l[l.length - 1].t; return n; },
+  lastSnap(o) { const l = this.ev.get(o) || []; for (let i = l.length - 1; i >= 0; i--) if (l[i].type === EV.SNAP) return l[i]; return null; },
+  isAdminEv(e) { return (e.type === EV.SNAP && e.d[0] === SNAP_ADMIN) || e.type === EV.ACTION; },
 
+  insert(origin, t, type, d) {
+    let list = this.ev.get(origin);
+    if (!list) this.ev.set(origin, list = []);
+    let i = list.length;
+    while (i > 0 && list[i - 1].t > t) i--;
+    if (i > 0 && list[i - 1].t === t) return false;  // have it
+    const e = { t, type, d };
+    list.splice(i, 0, e);
+    if (list.length > TL_MAX_PER_BUTTON) list.splice(0, list.length - TL_MAX_PER_BUTTON);
+    if (this.isAdminEv(e)) this.admins.add(origin);
+    this.dirty.add(origin);
+    this.saveSoon();
+    this.changed();
+    return true;
+  },
   add(origin, ver, p) {
     if (p.byteLength < 1) return;
     const type = p.getUint8(0);
@@ -836,25 +905,37 @@ const timeline = {
       t = ctx + ((ver - (ctx >>> 0)) | 0);
     }
     this.ctx.set(origin, t);
-    let list = this.ev.get(origin);
-    if (!list) this.ev.set(origin, list = []);
-    let i = list.length;
-    while (i > 0 && list[i - 1].t > t) i--;
-    if (i > 0 && list[i - 1].t === t) return;  // have it
-    list.splice(i, 0, { t, type, d: new Uint8Array(p.buffer, p.byteOffset + off, p.byteLength - off).slice() });
-    if (list.length > TL_MAX_PER_BUTTON) list.splice(0, list.length - TL_MAX_PER_BUTTON);
-    this.saveSoon();
-    this.changed();
+    this.fresh.add(origin);
+    if (origin === net.origin) admin.back(t);
+    this.insert(origin, t, type, new Uint8Array(p.buffer, p.byteOffset + off, p.byteLength - off).slice());
   },
+  // This page's own event, shown before it's back from the network.
+  addOwn(t, type, body) { this.insert(net.origin, t, type, body.slice()); },
   changed() {
     if (this.renderQueued) return;
     this.renderQueued = true;
-    requestAnimationFrame(() => { this.renderQueued = false; this.render(); });
+    requestAnimationFrame(() => { this.renderQueued = false; this.update(); this.render(); });
+  },
+  // Replays what changed, and brings each button's card up to date.
+  update() {
+    for (const o of this.dirty) {
+      const list = this.ev.get(o);
+      if (list && !this.admins.has(o)) this.replays.set(o, TL.replay(list, o));
+      else this.replays.delete(o);
+    }
+    this.dirty.clear();
+    reach.update();
+    for (const [o, r] of this.replays) {
+      let b = buttons.get(o);
+      if (!b && this.fresh.has(o) && (reach.has(o) || TL.nowPos() - r.last < RECENT_MS)) b = new Btn(o);
+      if (b) b.fromReplay(r);
+    }
+    lines.changed();
   },
 
   // What this page has, so the button sends only the rest.
   sendSummary(link) {
-    const all = [...this.ev.keys()].filter(o => this.newest(o));
+    const all = [...this.ev.keys()].filter(o => this.newest(o) && o !== net.origin);
     this.ctx.clear();
     let i = 0, first = true;
     do {
@@ -881,6 +962,8 @@ const timeline = {
   clear() {
     this.ev.clear();
     this.ctx.clear();
+    this.replays.clear();
+    this.admins.clear();
     try { localStorage.removeItem(TL_KEY); } catch {}
     this.render();
   },
@@ -891,12 +974,14 @@ const timeline = {
     if (a === ADMIN_DIRECT) return "by a page (direct)";
     return a === net.origin ? "from this page" : `by admin ${hex4(a)}`;
   },
-  text(e) {
+  name(o) { const b = buttons.get(o); return b ? b.label() : o === ALL ? "every button" : `Button-${hex4(o)}`; },
+  text(e, origin) {
     const d = new DataView(e.d.buffer, e.d.byteOffset, e.d.byteLength), n = d.byteLength;
     const u8 = k => k < n ? d.getUint8(k) : 0, i8 = k => k < n ? d.getInt8(k) : 0;
     const u16 = k => k + 2 <= n ? d.getUint16(k, true) : 0, i32 = k => k + 4 <= n ? d.getInt32(k, true) : 0;
     switch (e.type) {
       case EV.SNAP: {
+        if (u8(0) === SNAP_ADMIN) return "page connected";
         const f = u8(1), st = f & 1 ? "running" : f & 2 ? "game-paused" : "stopped";
         return `state (${SNAP_CAUSE[u8(0)] || u8(0)}): ${teamName(i8(2))}, ${st}${i8(3) >= 0 ? `, ${teamName(i8(3))} won` : ""}` +
           `${u8(12) !== MODE_TEAMS ? `, clocks ${fmtMs(i32(4))} / ${fmtMs(i32(8))}` : ""}${f & 32 ? ", in a line" : ""}`;
@@ -907,12 +992,26 @@ const timeline = {
       case EV.RUN: return `${u8(0) ? "started" : "stopped"} ${this.who(u16(1))}`;
       case EV.GPAUSE: return `${u8(0) ? "game paused" : "game resumed"} ${this.who(u16(2))}`;
       case EV.WIN: return i8(0) >= 0 ? `${teamName(i8(0))} won` : "win undone";
-      case EV.HOLD: return `lid pressed (for ${teamName(i8(0))})${u8(1) & 1 ? ", line says no" : ""}${u8(1) & 2 ? ", game paused" : ""}`;
-      case EV.RELEASE: return `let go after ${(u16(0) / 1000).toFixed(1)} s` +
-        (["", " (captured)", " (paused)", " (reset)", " (power off)"][u8(2)] || "");
+      case EV.PRESS: return `lid pressed (for ${teamName(i8(0))})${u8(1) & 1 ? ", line says no" : ""}${u8(1) & 2 ? ", game paused" : ""}`;
+      case EV.STAGE: return `still held at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
+      case EV.RESULT: return `let go after ${(u16(0) / 1000).toFixed(1)} s: ` +
+        (n >= 4 ? RESULT_NAME[u8(3)] || u8(3) : ["nothing", "captured", "paused", "reset", "power off"][u8(2)] || "");
       case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
       case EV.BOOT: return `started (${RESET_REASON[u8(0)] || "reset " + u8(0)})`;
       case EV.JUMP: return `network time jumped ${(d.getUint32(0, true) / 1000).toFixed(1)} s`;
+      case EV.SETTINGS: return n >= CONFIG_LEN ? `settings: ${["teams only", "one timer", "two timers"][u8(1)] || "mode " + u8(1)}, hold ${(u16(8) / 1000).toFixed(1)} s` : "settings";
+      case EV.LINE: { const l = parseLine(e.d, origin); return l.id ? `in line ${lineNo(l.id)}: #${l.index} of ${l.n}` : "not in a line"; }
+      case EV.PROPOSE: return `forming a line: proposes line ${lineNo(u16(0))} of ${u8(2)}`;
+      case EV.STATUS: {
+        const s = TL.parseStatus(e.d);
+        return `status: battery ${s.batt}%${s.usb ? ", USB" : ""}${s.battLow ? ", low" : ""}${s.dimmed ? ", dimmed" : ""}, ` +
+          `${s.neighbours.length} link${s.neighbours.length === 1 ? "" : "s"}${s.conns ? `, ${s.conns} phone${s.conns > 1 ? "s" : ""}` : ""}`;
+      }
+      case EV.ACTION: {
+        const tg = u16(0), kind = u8(2), op = u8(3);
+        const what = kind === CMD_KIND_CONFIG ? "save settings" : (Object.entries(OP).find(([, v]) => v === op) || [`op ${op}`])[0].toLowerCase().replace(/_/g, " ");
+        return `${what} → ${this.name(tg)}${origin === net.origin && admin.mine.some(m => m.t === e.t) ? " (sending…)" : ""}`;
+      }
     }
     return `event ${e.type}`;
   },
@@ -927,12 +1026,161 @@ const timeline = {
     all.sort((a, b) => b[1].t - a[1].t);
     const now = net.now();
     box.innerHTML = all.slice(0, 300).map(([o, e]) => {
-      const b = buttons.get(o), name = b ? b.label() : `Button-${hex4(o)}`;
+      const name = this.admins.has(o) ? (o === net.origin ? "This page" : `Admin ${hex4(o)}`) : this.name(o);
       const at = now === null ? "" : new Date(Date.now() - ((now - (e.t >>> 0)) | 0)).toLocaleTimeString();
-      return `<div class="tl-row"><span class="tl-t">${at}</span><span class="tl-b">${escHtml(name)}</span><span>${escHtml(this.text(e))}</span></div>`;
+      return `<div class="tl-row"><span class="tl-t">${at}</span><span class="tl-b">${escHtml(name)}</span><span>${escHtml(this.text(e, o))}</span></div>`;
     }).join("") || `<p class="note">No events yet.</p>`;
   },
 };
+
+// ---- replaying one button's events: its state over time --------------------------------
+// Positions are network ms as of now, with each button's later time jumps added (see positions). The same
+// rules as the firmware's (src/main.c, "timeline"). Also used by the timeline (timeline.js).
+const TL = (() => {
+  const u16 = (d, k) => d[k] | d[k + 1] << 8;
+  const u32 = (d, k) => (d[k] | d[k + 1] << 8 | d[k + 2] << 16) + d[k + 3] * 2 ** 24;
+  const i32 = (d, k) => d[k] | d[k + 1] << 8 | d[k + 2] << 16 | d[k + 3] << 24;
+  const i8 = (d, k) => (d[k] << 24) >> 24;
+  const nowPos = () => net.now64() ?? timeline.newestAll();
+
+  // Where each event goes: its stamp plus the jumps this button logged after it, up to its next power-on (the
+  // time it was unpowered isn't known, so earlier ones stay where they were).
+  function positions(list) {
+    const at = new Array(list.length);
+    let j = 0, cut = false;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      if (cut && !(e.type === EV.SNAP && e.d[0] === 0)) { j = 0; cut = false; }
+      at[i] = e.t + j;
+      if (cut) { j = 0; cut = false; }
+      if (e.type === EV.JUMP) j += u32(e.d, 0);
+      if (e.type === EV.BOOT && e.d[0] === 1) cut = true;  // a power-on start (and its snapshot just before)
+    }
+    return at;
+  }
+
+  function parseStatus(d) {
+    const f = d[0] || 0, n = Math.min(d[11] || 0, (d.length - 12) >> 2), nb = [];
+    for (let k = 0; k < n; k++) nb.push({ id: u16(d, 12 + 4 * k), rssi: i8(d, 14 + 4 * k), phy: d[15 + 4 * k] });
+    return { usb: !!(f & 1), dimmed: !!(f & 2), sparse: !!(f & 4), battLow: !!(f & 8), batt: i8(d, 1), battMv: u16(d, 2),
+             vsys: u16(d, 4), vbus: u16(d, 6), awakePm: u16(d, 8), conns: d[10] || 0, neighbours: nb };
+  }
+
+  // Game time passing for one button's state, up to position `to`: while it runs, the owner's clock and how long
+  // the owner has held it (the line lockouts) move on.
+  function run(s, to) {
+    const dt = to - s.at;
+    if (s.run && dt > 0) {
+      if (s.owner >= 0 && s.mode !== MODE_TEAMS && s.winner < 0) {
+        s.clk[s.owner] = Math.max(0, s.clk[s.owner] + (s.up ? dt : -dt));
+        if (s.mode === MODE_ONE) s.clk[1 - s.owner] = s.clk[s.owner];
+      }
+      if (s.owned !== null) s.owned += dt;
+    }
+    s.at = to;
+  }
+
+  // One button's events, in order: its state after each (states), the spans of one state (segs), the marks to
+  // draw, its holds, its lines over time, and what it is now (settings, line, status, its latest start and hold).
+  function replay(list, me) {
+    const at = positions(list), segs = [], marks = [], holds = [], states = [], lineHist = [];
+    let s = null, from = 0, hold = null, cfg = null, line = null, status = null, boot = null;
+    const key = s => `${s.owner}|${s.run}|${s.gp}|${s.winner}|${s.power === 2}`;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i], d = e.d, p = at[i];
+      if (s) run(s, p);
+      const before = s && key(s);
+      switch (e.type) {
+        case EV.SNAP: {
+          if (d[0] === SNAP_ADMIN) break;
+          // How long its owner has held it, running (a line's lockouts count it, like a clock): sent as the
+          // network time the owner changed, moved on by the time it wasn't running, so as long before the snapshot.
+          const stamp = u32(d, 14), age = ((e.t >>> 0) - stamp) | 0;
+          s = { at: p, run: !!(d[1] & 1), gp: !!(d[1] & 2), was: !!(d[1] & 4), up: !!(d[1] & 16), line: !!(d[1] & 32),
+                owner: i8(d, 2), winner: i8(d, 3), clk: [i32(d, 4), i32(d, 8)], mode: d[12], power: d[13],
+                owned: stamp && age >= 0 ? age : null };
+          const k = { 2: "reset", 3: "settings", 4: "line", 6: "rewind" }[d[0]];
+          if (k) marks.push({ p, k });
+          break;
+        }
+        case EV.CAPTURE:
+          if (s) { s.owner = i8(d, 0); s.run = true; s.gp = false; s.owned = d.length >= 3 ? u16(d, 1) : 0; }
+          marks.push({ p, k: "cap", team: i8(d, 0) });
+          break;
+        case EV.OWNER: if (s) { s.owner = i8(d, 0); s.owned = null; } marks.push({ p, k: "admin", team: i8(d, 0) }); break;
+        case EV.CLOCK: if (s) { s.clk[d[0] & 1] = i32(d, 1); if (s.mode === MODE_ONE) s.clk[1 - (d[0] & 1)] = i32(d, 1); }
+          marks.push({ p, k: "admin" }); break;
+        case EV.RUN: if (s) s.run = !!d[0]; if (u16(d, 1)) marks.push({ p, k: "admin" }); break;
+        case EV.GPAUSE: if (s) { s.gp = !!d[0]; s.was = !!d[1]; s.run = s.gp ? false : s.was && s.winner < 0; } break;
+        case EV.WIN: if (s) { s.winner = i8(d, 0); if (s.winner >= 0) s.run = false; } marks.push({ p, k: i8(d, 0) >= 0 ? "win" : "unwin", team: i8(d, 0) }); break;
+        case EV.POWER: if (s) s.power = d[0]; break;
+        case EV.BOOT:
+          marks.push({ p, k: "boot" });
+          if (hold && hold.b === null) { hold.b = p; hold.result = 5; }  // restarted while held: abandoned
+          boot = { p, reason: d[0], boots: u32(d, 1) };
+          break;
+        case EV.PRESS: hold = { a: p, b: null, team: i8(d, 0), flags: d[1], stage: 0, result: null, ms: 0 }; holds.push(hold); break;
+        case EV.STAGE: if (hold && hold.b === null) hold.stage = d[0]; break;
+        case EV.RESULT:
+          if (hold && hold.b === null) {
+            hold.b = p; hold.stage = d[2]; hold.ms = u16(d, 0);
+            hold.result = d.length >= 4 ? d[3] : d[2] === 3 ? 3 : d[2] === 1 ? 1 : 0;
+          }
+          break;
+        case EV.SETTINGS:
+          if (d.length >= CONFIG_LEN && d[0] === CONFIG_VERSION) {
+            cfg = parseConfig(new DataView(d.buffer, d.byteOffset, d.byteLength));
+            if (s) { s.mode = cfg.mode; s.up = !!cfg.countUp; }
+          }
+          break;
+        case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line }); if (s) s.line = !!line.id; break;
+        case EV.STATUS: status = { p, ...parseStatus(d) }; break;
+      }
+      if (s) states.push({ p, s: { ...s, clk: s.clk.slice() } });
+      if (s && key(s) !== before) {
+        if (segs.length) segs[segs.length - 1].b = p;
+        segs.push({ a: p, b: p, owner: s.owner, run: s.run, gp: s.gp, winner: s.winner, off: s.power === 2 });
+      }
+      from = p;
+    }
+    return { at, segs, marks, holds, states, lineHist, first: at.length ? at[0] : 0, last: from,
+             cfg, line: line && line.id ? line : null, status, boot, hold };
+  }
+
+  // The state of one button at a moment (run on from the event before it).
+  function stateAt(r, p) {
+    let lo = 0, hi = r.states.length - 1, k = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (r.states[m].p <= p) { k = m; lo = m + 1; } else hi = m - 1; }
+    if (k < 0) return null;
+    const s = { ...r.states[k].s, clk: r.states[k].s.clk.slice() };
+    run(s, p);
+    return s;
+  }
+  // Its line at a moment (null: none).
+  function lineAt(r, p) {
+    let l = null;
+    for (const h of r.lineHist) { if (h.p > p) break; l = h.line; }
+    return l && l.id ? l : null;
+  }
+  return { positions, parseStatus, replay, run, stateAt, lineAt, nowPos };
+})();
+
+// ---- which buttons are there now --------------------------------------------------------
+// The buttons this page links to directly, and from there every button in a reachable one's latest neighbour
+// list (each logs its links whenever they change). The others are shown as not heard from.
+const reach = {
+  set: new Set(),
+  update() {
+    const s = new Set(net.up().map(l => l.nodeId).filter(id => id !== null)), todo = [...s];
+    while (todo.length) {
+      const r = timeline.replays.get(todo.pop());
+      for (const nb of (r && r.status ? r.status.neighbours : [])) if (!s.has(nb.id)) { s.add(nb.id); todo.push(nb.id); }
+    }
+    this.set = s;
+  },
+  has(id) { return this.set.has(id); },
+};
+
 const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 // ---- one direct connection ------------------------------------------------------
@@ -1003,7 +1251,9 @@ class Link {
     return this.write(f).catch(e => console.warn("hello:", e.message));
   }
   onFrame(dv) {
-    if (dv.byteLength < 6 || dv.getUint8(0) !== FRAME_VERSION) return;
+    if (dv.byteLength < 6) return;
+    if (dv.getUint8(0) !== FRAME_VERSION) { this.version = dv.getUint8(0); return; }  // (firmware for another page version)
+    this.version = 0;
     this.lastRx = performance.now();
     if (this === net.active) net.clock(dv.getUint32(2, true));
     else if (net.off === null) net.clock(dv.getUint32(2, true));
@@ -1083,6 +1333,7 @@ class Link {
   linkText() {
     const l = this.info;
     if (!this.up) return this.error ? `not connected (${this.error})` : "reconnecting…";
+    if (this.version) return `firmware ${this.version < FRAME_VERSION ? "older" : "newer"} than this page: update ${this.version < FRAME_VERSION ? "the button" : "the page (reload)"}`;
     if (performance.now() - this.lastRx > SILENT_MS) return "connected, but no data";
     if (!l) return "connected";
     const phy = l.tx === l.rx ? PHY[l.tx] || "?" : `${PHY[l.tx] || "?"}/${PHY[l.rx] || "?"}`;
@@ -1094,11 +1345,10 @@ class Link {
 class Btn {
   constructor(id) {
     this.id = id;
-    this.ver = [0, 0, 0];
-    this.hot = null;
-    this.slow = null;
-    this.state = null;
+    this.r = null;      // its events replayed (TL.replay)
+    this.state = null;  // as of now (see now)
     this.cfg = null;
+    this.line = null;
     this.el = document.getElementById("card-tpl").content.firstElementChild.cloneNode(true);
     document.getElementById("cards").append(this.el);
     $(this.el, ".name").textContent = this.label();
@@ -1119,81 +1369,73 @@ class Btn {
   }
   link() { return [...net.links].find(l => l.nodeId === this.id) || null; }
   label() { return (this.cfg && this.cfg.name) || `Button-${hex4(this.id)}`; }
-  heardAgo() { return this.hot ? net.ageOf(this.hot.t) : Infinity; }
-  live() { return !!(this.state && net.up().length && this.heardAgo() < STALE_MS); }
+  // Reachable now (directly, or in a reachable button's links), and its state known.
+  live() { return !!(this.state && net.up().length && reach.has(this.id)); }
+  // How long ago it last logged anything (ms).
+  quietFor() { return this.r ? Math.max(0, TL.nowPos() - this.r.last) : Infinity; }
   setStatus(text) { const o = $(this.el, ".owner"); o.textContent = text; o.style.background = ""; o.style.color = ""; }
 
   send(op, ...parts) { return net.command(this.id, CMD_KIND_OP, cmd(op, ...parts)); }
   write(_, data) { return net.command(this.id, CMD_KIND_CONFIG, data); }  // ("config", bytes)
 
-  onItem(s, dv) {
-    if (s === S_HOT && dv.byteLength >= 21) {
-      const f = dv.getUint8(4), f2 = dv.getUint8(20);
-      this.hot = {
-        t: dv.getUint32(0, true), running: !!(f & 1), won: !!(f & 2), gamePaused: !!(f & 4), held: !!(f & 8),
-        identifying: !!(f & 16), usb: !!(f & 32), clip: !!(f & 64),
-        owner: dv.getInt8(5), winner: dv.getInt8(6), target: dv.getInt8(7), holdStage: dv.getUint8(8),
-        heldMs: dv.getUint16(9, true), time: [dv.getInt32(11, true), dv.getInt32(15, true)], power: dv.getUint8(19),
-        dimmed: !!(f2 & 1), battLow: !!(f2 & 2), sparse: !!(f2 & 4),
-        ownedSince: dv.byteLength >= 25 ? dv.getUint32(21, true) : 0,  // network ms the owner last changed (lines)
-      };
-    } else if (s === S_SLOW && dv.byteLength >= 29) {
-      const n = dv.getUint8(28), nb = [];
-      for (let k = 0; k < n && 29 + k * 4 + 4 <= dv.byteLength; k++)
-        nb.push({ id: dv.getUint16(29 + k * 4, true), rssi: dv.getInt8(31 + k * 4), phy: dv.getUint8(32 + k * 4) });
-      this.slow = {
-        vsys: dv.getUint16(4, true), vbus: dv.getUint16(6, true), batt: dv.getInt16(8, true), battMv: dv.getUint16(10, true),
-        conns: dv.getUint8(12), resetReason: dv.getUint8(13), uptime: dv.getUint32(14, true), boots: dv.getUint32(18, true),
-        vsysAdc: dv.getUint16(22, true), vsysPin: dv.getUint16(24, true), awakePm: dv.getUint16(26, true),
-        neighbours: nb,
-        wakes: 0, wakeCause: 0, wakeAgo: 0,
-      };
-      const tl = 29 + n * 4;  // after the neighbours: deep-sleep wakes since the last restart (newer firmware)
-      if (dv.byteLength >= tl + 8)
-        Object.assign(this.slow, { wakes: dv.getUint16(tl, true), wakeCause: dv.getUint8(tl + 2), wakeAgo: dv.getUint32(tl + 4, true) });
-    } else if (s === S_CFG) {
-      if (dv.byteLength < CONFIG_LEN || dv.getUint8(0) !== CONFIG_VERSION) {
-        this.setStatus("Firmware/page version mismatch: update the button or reload the page"); return;
-      }
-      // Config items can arrive again unchanged (resyncs); refilling then would undo edits in progress
-      // and reset an open colour picker.
-      this.line = dv.byteLength >= CONFIG_LEN + LINE_LEN ? parseLine(dv, CONFIG_LEN) : null;
-      lines.changed();
-      const key = new Uint8Array(dv.buffer, dv.byteOffset, CONFIG_LEN).join();
+  // Its events, replayed again (something new came in).
+  fromReplay(r) {
+    this.r = r;
+    this.line = r.line;
+    // Settings come again unchanged with every snapshot; refilling then would undo edits in progress and reset
+    // an open colour picker.
+    if (r.cfg) {
+      const key = JSON.stringify(r.cfg);
       if (key !== this.cfgKey) {
         this.cfgKey = key;
-        this.cfg = parseConfig(dv);
+        this.cfg = r.cfg;
         this.fillSettings();
         this.buildClocks();
       }
     }
-    if (this.hot) {
-      const slow = this.slow || { vsys: 0, vbus: 0, batt: "?", battMv: 0, conns: 0, resetReason: 0, uptime: 0, boots: 1, vsysAdc: 0, vsysPin: 0, awakePm: 0, neighbours: [] };
-      this.state = { ...slow, ...this.hot, rx: performance.now() - net.ageOf(this.hot.t) };
-    }
+    this.now();
     this.render();
+  }
+  // Its state as of now: the latest replayed, with game time run on to now, its status, its start and any hold.
+  now() {
+    const r = this.r;
+    if (!r || !r.states.length) { this.state = null; return null; }
+    const p = TL.nowPos(), g = { ...r.states[r.states.length - 1].s }, c = this.cfg;
+    g.clk = g.clk.slice();
+    TL.run(g, p);
+    if (c && g.up) for (const t of [0, 1]) { const dur = c.dur[c.mode === MODE_ONE ? 0 : t]; if (dur) g.clk[t] = Math.min(g.clk[t], dur); }
+    const st = r.status || { usb: false, dimmed: false, sparse: false, battLow: false, batt: "?", battMv: 0, vsys: 0, vbus: 0,
+                             awakePm: 0, conns: 0, neighbours: [] };
+    const h = r.hold && r.hold.b === null ? r.hold : null;
+    this.state = {
+      ...st, owner: g.owner, winner: g.winner, won: g.winner >= 0, running: g.run, gamePaused: g.gp, power: g.power,
+      time: g.clk, owned: g.owned, held: !!h, target: h ? h.team : -1, holdStage: h ? h.stage : 0,
+      heldMs: h ? Math.max(0, p - h.a) : 0,
+      boots: r.boot ? r.boot.boots : 1, resetReason: r.boot ? r.boot.reason : 0,
+      uptime: r.boot ? Math.max(0, (p - r.boot.p) / 1000) : 0,
+    };
+    return this.state;
   }
   // The connection, in Advanced: "direct" is a BLE link from this page to the button (the PHY, the
   // connection interval and its RSSI); "(active)" marks the link the page sends through and gets the
-  // network's items from, when it has more than one (the others only keep heartbeats going, ready to
+  // network's events from, when it has more than one (the others only keep heartbeats going, ready to
   // take over). Then the button's own links to other buttons, its restarts and its phones.
   netText() {
     const l = this.link(), parts = [], s = this.state;
     parts.push(l ? `direct: ${l.linkText()}${l === net.active && net.up().length > 1 ? " (active)" : ""}` : "via the network");
-    const nb = this.slow ? this.slow.neighbours : [];
+    const nb = s ? s.neighbours : [];
     if (nb.length) parts.push("links: " + nb.map(x => {
       const o = buttons.get(x.id);
       return `${o ? o.label() : hex4(x.id)}${x.rssi !== 127 ? ` ${x.rssi}` : ""}`;
     }).join(", "));
-    else if (this.slow) parts.push("no links to other buttons");
-    const age = this.heardAgo();
-    if (this.hot && age >= STALE_MS) parts.push(`last heard ${Math.round(age / 1000)} s ago`);
+    else if (this.r && this.r.status) parts.push("no links to other buttons");
+    if (!this.live()) parts.push(`not reachable; last event ${Math.round(this.quietFor() / 60000)} min ago`);
     // Phones and browsers connected to it (this page's own direct link counts): someone unexpected shows here.
     if (s && s.conns) parts.push(`phones/browsers: ${s.conns}`);
-    // Restarts since power-on (deep-sleep wakes don't count), the last one's reason and how long ago.
-    const since = u => u < 120 ? `${u} s` : u < 7200 ? `${Math.round(u / 60)} min` : u < 172800 ? `${Math.round(u / 3600)} h` : `${Math.round(u / 86400)} days`;
-    if (s && s.boots > 1) parts.push(`${s.boots - 1} reboot${s.boots > 2 ? "s" : ""} (last: ${RESET_REASON[s.resetReason] || s.resetReason}, ${since(s.uptime)} ago)`);
-    if (s && s.wakes) parts.push(`${s.wakes} deep-sleep wake${s.wakes > 1 ? "s" : ""} since (last: ${["other", "battery check", "lid", "USB", "ext1, no pin"][s.wakeCause] || s.wakeCause}, ${since(s.wakeAgo)} ago)`);
+    // Its latest start: why, how long ago, and the restarts since power-on (deep-sleep wakes don't count).
+    const since = u => u < 120 ? `${Math.round(u)} s` : u < 7200 ? `${Math.round(u / 60)} min` : u < 172800 ? `${Math.round(u / 3600)} h` : `${Math.round(u / 86400)} days`;
+    if (s && this.r.boot) parts.push(`started ${since(s.uptime)} ago (${RESET_REASON[s.resetReason] || s.resetReason})` +
+      (s.boots > 1 ? `, ${s.boots - 1} reboot${s.boots > 2 ? "s" : ""} since power-on` : ""));
     return parts.join(" · ");
   }
 
@@ -1351,20 +1593,9 @@ class Btn {
     for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name }));
   }
 
-  // Clock value now, extrapolated from the last update while it's running.
-  liveTime(t) {
-    const s = this.state, c = this.cfg;
-    let v = s.time[t];
-    // Two timers: the owner's clock runs. One timer: the shared clock runs for either owner.
-    // Stale (faded): still counted forward, as a guess, since a running clock most likely kept running.
-    if (s.running && !s.won && s.owner >= 0 && (c.mode === MODE_TWO ? s.owner === t : c.mode === MODE_ONE)) {
-      const dt = performance.now() - s.rx;
-      v = c.countUp ? v + dt : v - dt;
-      const dur = c.dur[c.mode === MODE_ONE ? 0 : t];
-      if (c.countUp && dur) v = Math.min(v, dur);
-    }
-    return Math.max(0, v);
-  }
+  // Clock value now (the replay runs it on to now; a button not reachable is counted on as a guess, since a
+  // running clock most likely kept running).
+  liveTime(t) { return Math.max(0, this.state.time[t]); }
 
   renderRow() {
     const r = this.row, s = this.state, c = this.cfg, live = !!(this.live() && c);
@@ -1393,14 +1624,14 @@ class Btn {
         // A line, as the button's displays: nobody can take it: --:-- in both; a team's count to when it can,
         // in its box;
         // (otherwise it's a teams-only button)
-        const n = net.now(), r = [lineRule(this, 0, n), lineRule(this, 1, n)];
+        const r = [lineRule(this, 0), lineRule(this, 1)];
         if (!r[0].enabled && !r[1].enabled) tv = "--:--";
         else if (r[t].enabled && r[t].wait > 0) tv = fmtMs(r[t].wait, true);
       }
       $(box, ".tv").textContent = tv;
       const pie = $(box, ".pie");
       if (live && s.held && s.holdStage === 0 && !s.won && !s.gamePaused && s.target === t) {
-        const ms = s.heldMs + (performance.now() - s.rx), deg = Math.min(360, 360 * ms / c.holdMs);
+        const deg = Math.min(360, 360 * s.heldMs / c.holdMs);
         pie.style.background = `conic-gradient(${own ? "#111" : col} ${deg}deg, #0006 0)`;
         pie.style.display = "block";
       } else pie.style.display = "none";
@@ -1424,7 +1655,7 @@ class Btn {
     // Beside the name, one line that never wraps: USB, the battery (the icon is red-crossed when low),
     // how the page reaches it, and how many other buttons it links to.
     const known = s.power !== 2 || s.battMv;  // off: the % is from the last rest reading
-    const nb = this.slow ? this.slow.neighbours.length : 0;
+    const nb = s.neighbours.length;
     $(e, ".batt").textContent = [(s.usb ? "⚡" : "") + (known ? `${battIcon(s)}${s.batt}%` : ""),
       this.link() ? "direct" : "indirect", `${nb} link${nb === 1 ? "" : "s"}`].filter(x => x).join(" · ");
     // Voltages and sleep, in Advanced (always the same fields, so the line doesn't jump about): the battery
@@ -1440,14 +1671,15 @@ class Btn {
     let text, col = null;
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }
     else if (s.owner >= 0) { text = `${teamName(s.owner)} ${s.running ? "owns it" : "owns it – paused"}`; col = c.colour[s.owner]; }
-    else text = `Uncaptured · next capture: ${s.target >= 0 ? teamName(s.target) : "random"}${s.running ? "" : " · not started"}`;
+    else text = `Uncaptured${s.running ? "" : " · not started"}`;
     if (s.power === 2) text = "Powered off · Power on, or press its lid";
     else if (s.power === 1) text = "Peeking (showing battery) · press its lid twice, or hold 1.5 s, or Power on";
     else if (s.power === 3) text += " · auto-off: dark, still in the game · a tap or any command brings it back";
     else if (s.dimmed) text += ` · idle ${c.idle[1]} min+ (dimmed; auto-off at ${c.idle[2]} min)`;
     else if (s.sparse) text += ` · idle ${c.idle[0]} min+ (half the LEDs)`;
     if (s.gamePaused) text += " · game paused";
-    if (s.held) text += ` · being held ${(s.heldMs / 1000).toFixed(1)} s`;
+    // A hold under way: how far it's got (shown as it goes; only final when it's let go).
+    if (s.held) text += ` · being held ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : ` for ${teamName(s.target)}`);
     o.textContent = text;
     o.style.background = col && (s.running || s.won) ? col : "";
     o.style.color = col && (s.running || s.won) ? "#111" : "";
@@ -1647,7 +1879,8 @@ function tick() {
     l.device.gatt.disconnect();  // onDisconnect reconnects
   }
   net.pickActive(false);
-  if (net.active && net.active.up && performance.now() - net.lastSummary > SUMMARY_EVERY_MS) net.sendSummary(net.active);
+  admin.send(false);  // (this page's events not back from the network yet: again, every few seconds)
+  reach.update();
   const all = [...buttons.values()], live = all.filter(x => x.live());
   document.getElementById("game").hidden = document.getElementById("det-title").hidden = !net.links.size && !all.length;
   document.getElementById("all-count").textContent = `(${live.length} in the network)`;
@@ -1658,7 +1891,7 @@ function tick() {
   document.getElementById("g-pause").classList.toggle("primary", gp === 0 && live.length > 0);
   const first = all.find(x => x.cfg);
   for (const t of [0, 1]) document.getElementById("th" + t).style.borderBottomColor = first ? first.cfg.colour[t] : "";
-  for (const b of all) b.render();
+  for (const b of all) { b.now(); b.render(); }
 }
 setInterval(tick, 200);
 setInterval(() => net.links.forEach(l => l.readLink()), 5000);  // RSSI changes; PHY and interval settle after connect

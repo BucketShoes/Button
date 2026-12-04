@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 #define TLOG_SNAP 0        // record type 0 is a snapshot; the rest are up to the caller (main.c)
-#define TLOG_PL_MAX 24     // payload bytes after the type (a snapshot: after its time)
+#define TLOG_PL_MAX 100    // payload bytes after the type (a snapshot: after its time); a Coded frame fits one
 #define TLOG_ORIGINS 48    // origins kept track of (the oldest is forgotten beyond this)
 #define TLOG_SNAP_GAP_MS (60 * 60 * 1000)  // an origin writes a snapshot first after this long quiet
 

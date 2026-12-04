@@ -294,16 +294,24 @@ static bool s_fresh = true;  // nothing has happened since the last reset
 // Game pause from the page: remembers whether the clocks were running, so a
 // game resume puts each button back exactly as it was (running or not).
 static bool s_game_paused, s_game_was_running;
-// The timeline (defined further down, after the network section).
-enum { SNAP_BOOT = 0, SNAP_PERIODIC = 1, SNAP_RESET = 2, SNAP_SETTINGS = 3, SNAP_LINE = 4, SNAP_HOLD_PAUSE = 5, SNAP_REWIND = 6 };
+// The timeline (defined further down, after the network section). SNAP_ADMIN: a page's own (it says nothing
+// of the game; its later events are admin actions).
+enum { SNAP_BOOT = 0, SNAP_PERIODIC = 1, SNAP_RESET = 2, SNAP_SETTINGS = 3, SNAP_LINE = 4, SNAP_HOLD_PAUSE = 5, SNAP_REWIND = 6, SNAP_ADMIN = 7 };
 static void tl_snapshot(uint8_t cause);
 static void tl_hold(bool press, uint32_t held);
+static void tl_stage(void);
+static void tl_result(uint32_t held);
+// A hold under way (pressed while on, not yet let go): what it does is shown and played as it goes, but it's only
+// final at its result, so the game state isn't logged until then (snapshots wait too).
+static bool s_tl_hold;
 
 static struct {
     bool running;
     bool fresh;
-    int owner;
+    int owner, winner;
     int32_t val[2];
+    bool gp, gp_was;
+    uint32_t owned_since;
 } s_snap;                  // state when the current hold started
 
 enum { HS_BUILD, HS_CAPTURED, HS_PAUSED, HS_RESET, HS_OFF };
@@ -387,12 +395,14 @@ static const char *state_name(void)
 static int s_next_pick = -1;
 // Who the next capture goes to (-1 = random, decided at the press).
 // ---------------------------------------------------------------- lines (tug-of-war, forge-a-path)
-// See design/lines-timeline.md. A button in a line has the line's id (shared by its buttons) and its place in
-// it. Whether a team may capture it depends on its neighbours' owners, from their hot items, and on when
-// they changed (the retake and advance times). Lenient: a neighbour never heard from doesn't block.
+// See design/lines-timeline.md and design/event-sync.md. A button in a line has the line's id (shared by its
+// buttons) and the members in order; its place is where it is in that list. Whether a team may capture it
+// depends on its neighbours' owners and when they changed (the retake and advance times), from their events.
+// Lenient: a neighbour never heard from doesn't block.
+#define LINE_MEMBERS 24  // members
 typedef struct __attribute__((packed)) {
     uint16_t id;         // 0 = not in a line
-    uint8_t index;       // 1..n
+    uint8_t index;       // 1..n: where this button is in members (worked out from them)
     uint8_t n;
     uint8_t type;        // LINE_TUG, LINE_FORGE
     uint8_t ends;        // low nibble: the team beyond index 1 (0 none, 1, 2); high nibble: beyond index n
@@ -400,8 +410,8 @@ typedef struct __attribute__((packed)) {
     uint16_t advance_s;  // a node can't be taken for this long after the neighbour that opens it was captured
     uint8_t prev_mode;   // this button's mode before it joined, to go back to
     uint8_t start;       // its team after a reset while in the line (0 uncaptured, 1, 2); its own setting is kept
+    uint16_t members[LINE_MEMBERS];  // node ids, in order
 } line_t;
-_Static_assert(sizeof(line_t) == 12, "line_t layout is part of the BLE protocol (after config_t in the config item)");
 enum { LINE_TUG = 0, LINE_FORGE = 1 };
 #define LINE_RETAKE_S      3      // defaults
 #define LINE_ADVANCE_S     5
@@ -409,8 +419,8 @@ enum { LINE_TUG = 0, LINE_FORGE = 1 };
 #define LINE_TAP_SHOW_MS   2000   // the same on a quadruple tap
 #define NEED_SHOW_MS       2000   // "nEEd" after a denied press
 #define DENIED_FLASH_MS    150
-#define FORM_WINDOW_MS     1250   // holds that started this close together form a line at the reset
-#define FORM_WAIT_MS       1500   // after this button's reset, for the others' to be heard
+#define FORM_WINDOW_MS     1250   // presses this close together (one after another) are a group
+#define FORM_SPAN_MS       90000  // presses further than this from this button's aren't looked at
 static line_t s_line;
 static uint32_t s_owned_since;  // local ms the owner changed, moved on while not running (game time; sent as
                                 // network ms; 0 = unknown: no lockout)
@@ -422,8 +432,13 @@ static int s_line_seen[2] = {-1, -1};  // per team: 0 can't take it, 1 counting 
 static uint32_t net_now(void) { return (uint32_t)mesh_net_ms64(); }
 // Network time only says when, as how long before now; it jumps when it syncs. So what a button keeps track
 // of (a lockout, a hold) is in its own ms: a network stamp is turned into "that long ago by this button's
-// clock" when it's heard, and back into a network stamp only to be sent.
+// clock", and back into a network stamp only to be sent.
 static uint32_t now_ms(void);
+static uint32_t local_of_net64(int64_t stamp)
+{
+    int64_t age = mesh_net_ms64() - stamp;
+    return now_ms() - (uint32_t)(age > 0 ? (age > 0x7FFFFFFF ? 0x7FFFFFFF : age) : 0);
+}
 static uint32_t local_of_net(uint32_t stamp)
 {
     int32_t age = (int32_t)(net_now() - stamp);
@@ -446,56 +461,106 @@ static uint16_t line_id_of(const uint16_t *ids, int n)
     uint16_t id = (uint16_t)esp_rom_crc32_le(0x4C696E65u, (const uint8_t *)ids, (uint32_t)(n * sizeof ids[0]));
     return id ? id : 1;
 }
+static void sort_ids(uint16_t *ids, int n)
+{
+    for (int a = 1; a < n; a++)
+        for (int b = a; b > 0 && ids[b - 1] > ids[b]; b--) {
+            uint16_t t = ids[b];
+            ids[b] = ids[b - 1];
+            ids[b - 1] = t;
+        }
+}
 
-// The config item carries the line after config_t.
-static void publish_config_items(void)
+// ---- other buttons, from their events
+// What this button needs to know about the others, kept up to date from their events as they arrive (and from
+// the log at the start): for the line rules, a neighbour's owner and when it changed; for forming a line, every
+// button's latest hold (press time, stage reached, its result) and its forming proposal. Network times, moved on
+// by the button's own time jumps (EV_JUMP), as the page places them. This button is in here too, from its own events.
+#define PEERS_MAX 24
+enum { HOLD_NONE = 0, HOLD_HELD = 1, HOLD_DONE = 2 };
+// A hold's result (EV_RESULT): what it did. ABANDONED: the button restarted while it was held.
+enum { RES_NOTHING = 0, RES_CAPTURE = 1, RES_PAUSE = 2, RES_RESET = 3, RES_OFF = 4, RES_ABANDONED = 5 };
+typedef struct {
+    uint16_t id;          // 0: free
+    bool admin;           // a page (its events are admin actions)
+    bool known;           // its game state is known (a snapshot came)
+    int8_t owner, winner;
+    bool running;
+    int64_t owned_t;      // network ms the owner changed, moved on while it wasn't running (0: unknown)
+    int64_t stopped_t;    // not running since (network ms; 0: running)
+    int64_t press_t;      // its latest press (0: none)
+    uint8_t hold, stage, result;
+    // The hold this button's forming is about (while s_form.on: its latest press from before this button let go;
+    // later presses, captures in the game, don't change it).
+    int64_t ep_t;
+    uint8_t ep_hold, ep_result;
+    uint16_t line_id;     // the line it's in (0: none)
+    int64_t prop_t;       // its latest forming proposal (0: none), and what it proposed
+    uint16_t prop_id;
+    uint8_t prop_n;
+    uint16_t prop[LINE_MEMBERS];
+    int64_t last_t;       // its newest event
+} peer_t;
+static peer_t s_peers[PEERS_MAX];
+static peer_t *peer_find(uint16_t id)
 {
-    uint8_t b[sizeof(config_t) + sizeof(line_t)];
-    memcpy(b, &s_cfg, sizeof s_cfg);
-    memcpy(b + sizeof s_cfg, &s_line, sizeof s_line);
-    mesh_publish_config(b, sizeof b);
+    for (int i = 0; i < PEERS_MAX; i++)
+        if (s_peers[i].id == id) return &s_peers[i];
+    return NULL;
 }
-static bool peer_line(const mesh_peer_t *p, line_t *l)
+static peer_t *peer_get(uint16_t id)
 {
-    if (p->len[2] < sizeof(config_t) + sizeof(line_t) || p->d[2][0] != CONFIG_VERSION) return false;
-    memcpy(l, p->d[2] + sizeof(config_t), sizeof *l);
-    return true;
+    peer_t *p = peer_find(id);
+    if (p) return p;
+    int pick = 0;  // free, or the one quiet longest (a page first)
+    for (int i = 0; i < PEERS_MAX; i++) {
+        peer_t *q = &s_peers[i];
+        if (!q->id) {
+            pick = i;
+            break;
+        }
+        peer_t *b = &s_peers[pick];
+        if ((q->admin && !b->admin) || (q->admin == b->admin && q->last_t < b->last_t)) pick = i;
+    }
+    p = &s_peers[pick];
+    memset(p, 0, sizeof *p);
+    p->id = id;
+    p->owner = p->winner = -1;
+    return p;
 }
+static int64_t peer_owned(const peer_t *p)  // the owner-changed stamp as of now (0: unknown)
+{
+    if (!p->owned_t) return 0;
+    return p->owned_t + (p->stopped_t ? mesh_net_ms64() - p->stopped_t : 0);
+}
+static void peer_run(peer_t *p, bool run, int64_t t)
+{
+    if (run == p->running) return;
+    if (!run) p->stopped_t = t;
+    else if (p->stopped_t) {
+        if (p->owned_t) p->owned_t += t - p->stopped_t;
+        p->stopped_t = 0;
+    }
+    p->running = run;
+}
+
 typedef struct {
     bool found, since_known;
     int owner;
     uint32_t since;  // local ms
 } line_node_t;
-// Each button's "owner changed at" (network ms, from its state item) in this button's ms, worked out once when
-// heard (a new value, or after this button's network time jumped: line_since_forget).
-static struct {
-    uint16_t id;
-    uint32_t stamp, local;
-} s_since[MESH_MAX_PEERS];
-static void line_since_forget(void) { memset(s_since, 0, sizeof s_since); }
 static line_node_t line_node(int idx)
 {
     line_node_t r = {0};
     if (idx == s_line.index) return (line_node_t){true, true, s_owner, s_owned_since};
-    mesh_peer_t p;
-    line_t l;
-    for (int i = 1; i < MESH_MAX_PEERS; i++) {
-        if (!mesh_peer(i, &p) || p.len[0] < 21 || !peer_line(&p, &l) || l.id != s_line.id || l.index != idx) continue;
-        r.found = true;
-        r.owner = (int8_t)p.d[0][5];
-        if (p.len[0] >= 25) {
-            uint32_t stamp;
-            memcpy(&stamp, p.d[0] + 21, 4);
-            if (s_since[i].id != p.id || s_since[i].stamp != stamp || !s_since[i].id) {
-                s_since[i].id = p.id;
-                s_since[i].stamp = stamp;
-                s_since[i].local = stamp ? local_of_net(stamp) | 1 : 0;
-            }
-            r.since_known = true;
-            r.since = s_since[i].local;
-        }
-        break;
-    }
+    if (idx < 1 || idx > s_line.n) return r;
+    const peer_t *p = peer_find(s_line.members[idx - 1]);
+    if (!p || !p->known) return r;
+    r.found = true;
+    r.owner = p->owner;
+    int64_t o = peer_owned(p);
+    r.since_known = true;
+    r.since = o ? local_of_net64(o) | 1 : 0;
     return r;
 }
 static int line_end_team(int side)
@@ -544,18 +609,33 @@ static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
 
 static void apply_config(const config_t *in, uint32_t now);
 static bool powered_on(void);  // (s_pwr == PWR_ON; declared further down)
-static void line_join(const line_t *in, int owner, uint32_t now)
+static void tl_line(void);
+static void tl_propose(uint16_t id, const uint16_t *ids, int n);
+static bool line_same(const line_t *a, const line_t *b)
 {
-    bool was = in_line();
+    return a->id == b->id && a->n == b->n && a->type == b->type && a->ends == b->ends && a->retake_s == b->retake_s &&
+           a->advance_s == b->advance_s && memcmp(a->members, b->members, a->n * sizeof a->members[0]) == 0;
+}
+// Into a line (or a different place in one, or the same with other settings). owner: -1 as it is, 0 / 1 a team,
+// 2 uncaptured. False if this button isn't in its members.
+static bool line_join(const line_t *in, int owner, uint32_t now)
+{
     line_t l = *in;
+    if (l.n > LINE_MEMBERS) l.n = LINE_MEMBERS;
+    l.index = 0;
+    for (int k = 0; k < l.n; k++)
+        if (l.members[k] == mesh_id()) l.index = (uint8_t)(k + 1);
+    if (!l.id || !l.index) return false;
+    bool was = in_line();
     l.prev_mode = was ? s_line.prev_mode : s_cfg.mode;
     l.start = owner == 2 ? 0 : owner >= 0 ? (uint8_t)(owner + 1) : was ? s_line.start : 0;
     bool moved = !was || l.id != s_line.id || l.index != s_line.index || l.n != s_line.n;
+    if (was && line_same(&l, &s_line) && l.start == s_line.start && owner < 0) return true;  // nothing new
     s_line = l;
-    config_blob_save("line", &s_line, sizeof s_line);
+    config_blob_save("line2", &s_line, sizeof s_line);
     config_t c = s_cfg;
     c.mode = MODE_TEAMS;  // a line tracks position along it, not time
-    apply_config(&c, now);  // (publishes the config item, with the line)
+    if (c.mode != s_cfg.mode) apply_config(&c, now);
     int was_owner = s_owner;
     if (owner == 2) {
         s_owner = -1;
@@ -575,15 +655,17 @@ static void line_join(const line_t *in, int owner, uint32_t now)
     if (moved) s_line_show_until = now + LINE_JOIN_SHOW_MS;
     tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "line %u (%04X): %d of %d, owner team %d", line_number(s_line.id), s_line.id, s_line.index, s_line.n, s_owner + 1);
+    return true;
 }
 static void line_leave(uint32_t now)
 {
+    if (!in_line()) return;
     uint8_t m = s_line.prev_mode <= MODE_TWO_TIMERS ? s_line.prev_mode : s_cfg.mode;
     memset(&s_line, 0, sizeof s_line);
-    config_blob_save("line", &s_line, sizeof s_line);
+    config_blob_save("line2", &s_line, sizeof s_line);
     config_t c = s_cfg;
     c.mode = m;
-    apply_config(&c, now);
+    if (c.mode != s_cfg.mode) apply_config(&c, now);
     s_line_show_until = now + LINE_TAP_SHOW_MS;
     tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "left the line");
@@ -609,89 +691,126 @@ static void line_sounds(uint32_t now)
     }
 }
 
-// Buttons holding at the same time (their hot items: face held, and since when). For the shared flash
-// while they hold, and the line they form if they all reach the reset.
-typedef struct {
-    uint16_t id;
-    bool holding;
-    uint32_t start;     // local ms the hold started
-    uint32_t reset_at;  // local ms it was seen at the reset stage (0: not this hold)
-} holder_t;
-static holder_t s_holders[MESH_MAX_PEERS];
-static uint32_t s_my_hold_start;  // local ms
-static uint32_t s_form_at;        // local ms to form a line (0: none)
-static void holders_watch(uint32_t now)
+// ---- forming a line by holding
+// Every button works out the same answer from the same hold events, so none is in charge and none has to be
+// reachable (design/event-sync.md, "Lines"). Buttons whose presses started close together (each within
+// FORM_WINDOW_MS of the one before, by their network times) are a group; a member still held counts in, one whose
+// result is a reset is confirmed, any other result drops it out. A late event changes the group whenever it
+// comes, and every member works out the same new line.
+// The line's id stays put once formed: at its reset each member proposes one (the group it saw, in node-id
+// order, the id from those); the earliest proposal from the group wins (then the lower id), and members it
+// didn't have (heard of later) go on the end. So a late member joins the line that's there, as the same line.
+static struct {
+    bool on;          // since this button's hold ended in a reset (until its next press, or an admin's line)
+    bool proposed;
+    bool dirty;       // a hold or forming event came in: work it out again
+    int64_t until;    // network ms this button let go: presses after it aren't in its group
+} s_form;
+static bool ep_counts(const peer_t *p)  // still held, or let go at the reset
 {
-    mesh_peer_t p;
-    for (int i = 1; i < MESH_MAX_PEERS; i++) {
-        holder_t *h = &s_holders[i];
-        if (!mesh_peer(i, &p) || p.len[0] < 21) {
-            h->id = 0;
-            continue;
-        }
-        if (h->id != p.id) *h = (holder_t){.id = p.id};
-        const uint8_t *d = p.d[0];
-        h->holding = d[4] & 8;
-        if (!h->holding) continue;
-        uint32_t t;
-        memcpy(&t, d, 4);
-        uint32_t start = local_of_net(t - (uint32_t)(d[9] | d[10] << 8));  // (local ms)
-        int32_t moved = (int32_t)(start - h->start);
-        if (moved > 2000 || moved < -2000) h->reset_at = 0;  // a new hold
-        h->start = start;
-        if (d[8] >= HS_RESET && !h->reset_at) h->reset_at = now | 1;
-    }
+    if (p->admin || !p->ep_t) return false;
+    return p->ep_hold == HOLD_HELD || (p->ep_hold == HOLD_DONE && p->ep_result == RES_RESET);
 }
-// This button and those holding with it (or that reached the reset with it, if reset): sorted ids.
-static int holders(uint16_t *ids, bool reset, uint32_t now)
+// The group this button's latest press is in: counted are those held (held_only) or held and reset (else).
+// Node ids, sorted. 0 if this button has no press.
+static int form_group(uint16_t *ids, bool held_only)
 {
+    const peer_t *me = peer_find(mesh_id());
+    if (!me || !(held_only ? me->press_t : me->ep_t)) return 0;
+    int64_t mine = held_only ? me->press_t : me->ep_t;
+    const peer_t *c[PEERS_MAX];
+    int64_t at[PEERS_MAX];
     int n = 0;
-    ids[n++] = mesh_id();
-    for (int i = 1; i < MESH_MAX_PEERS; i++) {
-        const holder_t *h = &s_holders[i];
-        if (!h->id) continue;
-        int32_t d = (int32_t)(h->start - s_my_hold_start);
-        if (d > FORM_WINDOW_MS || d < -FORM_WINDOW_MS) continue;
-        if (reset ? !(h->reset_at && now - h->reset_at < 10000) : !h->holding) continue;
-        ids[n++] = h->id;
+    for (int i = 0; i < PEERS_MAX; i++) {
+        const peer_t *p = &s_peers[i];
+        if (!p->id || p->admin) continue;
+        int64_t pt = held_only ? p->press_t : p->ep_t;
+        if (!pt) continue;
+        int64_t d = pt - mine;
+        if (d > FORM_SPAN_MS || d < -FORM_SPAN_MS) continue;
+        if (p != me && (held_only ? p->hold != HOLD_HELD : !ep_counts(p))) continue;
+        c[n] = p;
+        at[n++] = pt;
     }
+    // By press time, then split where the gap is more than the window: the run with this button's in it.
     for (int a = 1; a < n; a++)
-        for (int b = a; b > 0 && ids[b - 1] > ids[b]; b--) {
-            uint16_t t = ids[b];
-            ids[b] = ids[b - 1];
-            ids[b - 1] = t;
+        for (int b = a; b > 0 && at[b - 1] > at[b]; b--) {
+            const peer_t *t = c[b];
+            c[b] = c[b - 1];
+            c[b - 1] = t;
+            int64_t x = at[b];
+            at[b] = at[b - 1];
+            at[b - 1] = x;
         }
-    return n;
+    int k = 0;
+    while (c[k] != me) k++;
+    int lo = k, hi = k;
+    while (lo > 0 && at[lo] - at[lo - 1] <= FORM_WINDOW_MS) lo--;
+    while (hi + 1 < n && at[hi + 1] - at[hi] <= FORM_WINDOW_MS) hi++;
+    int m = 0;
+    for (int i = lo; i <= hi; i++) ids[m++] = c[i]->id;
+    sort_ids(ids, m);
+    return m;
 }
-// After a hold-reset: with others, a new line (numbered in id order, the first half team 1, the rest team 2,
-// a middle one either); alone, out of any line.
-static void line_form(uint32_t now)
+static bool id_in(uint16_t id, const uint16_t *ids, int n)
 {
-    uint16_t ids[MESH_MAX_PEERS];
-    int n = holders(ids, true, now);
+    for (int k = 0; k < n; k++)
+        if (ids[k] == id) return true;
+    return false;
+}
+// After a hold-reset, and again whenever a hold or forming event comes in: the line with the others that reset
+// with it (numbered in the order above; while nothing has happened since the reset, the first half team 1, the
+// rest team 2, a middle one either), or out of any line if it's alone.
+static void form_update(uint32_t now)
+{
+    s_form.dirty = false;
+    uint16_t g[PEERS_MAX];
+    int n = form_group(g, false);
     if (n < 2) {
-        if (in_line()) line_leave(now);
+        line_leave(now);
         return;
     }
-    int me = 0;
-    while (ids[me] != mesh_id()) me++;
-    int index = me + 1;
-    // The id from the members (every one of them works out the same), stepped on past any line number
-    // already used by a button outside this group, so two lines in one network don't share a number.
-    uint16_t id = line_id_of(ids, n);
-    bool used[LINE_NUMBERS] = {false};
-    mesh_peer_t p;
-    line_t pl;
-    for (int i = 1; i < MESH_MAX_PEERS; i++) {
-        if (!mesh_peer(i, &p) || !peer_line(&p, &pl) || !pl.id) continue;
-        bool member = false;
-        for (int k = 0; k < n; k++) member |= ids[k] == p.id;
-        if (!member) used[line_number(pl.id) - 1] = true;
+    if (!s_form.proposed) {
+        // The id from the members (every one of them works out the same if they saw the same), stepped on past any
+        // line number used by a button outside this group, so two lines in one network don't share a number.
+        uint16_t id = line_id_of(g, n);
+        bool used[LINE_NUMBERS] = {false};
+        for (int i = 0; i < PEERS_MAX; i++) {
+            const peer_t *p = &s_peers[i];
+            if (p->id && !p->admin && p->line_id && !id_in(p->id, g, n)) used[line_number(p->line_id) - 1] = true;
+        }
+        for (int k = 0; k < LINE_NUMBERS && used[line_number(id) - 1]; k++) id = (uint16_t)(id + 1) ? (uint16_t)(id + 1) : 1;
+        s_form.proposed = true;
+        tl_propose(id, g, n);  // (into this button's own entry too)
     }
-    for (int k = 0; k < LINE_NUMBERS && used[line_number(id) - 1]; k++) id = (uint16_t)(id + 1) ? (uint16_t)(id + 1) : 1;
-    line_t l = {.id = id, .index = (uint8_t)index, .n = (uint8_t)n, .type = LINE_TUG,
-                .ends = 1 | 2 << 4, .retake_s = LINE_RETAKE_S, .advance_s = LINE_ADVANCE_S};
-    int owner = index <= n / 2 ? 0 : index > (n + 1) / 2 ? 1 : (int)(esp_random() & 1);
+    // The winning proposal: the earliest from a member of the group (made since its press), then the lower id.
+    const peer_t *w = NULL;
+    for (int i = 0; i < PEERS_MAX; i++) {
+        const peer_t *p = &s_peers[i];
+        if (!p->id || !id_in(p->id, g, n) || p->prop_t <= p->ep_t || !p->prop_n) continue;
+        if (!w || p->prop_t < w->prop_t || (p->prop_t == w->prop_t && p->prop_id < w->prop_id)) w = p;
+    }
+    if (!w) return;
+    line_t l = {.id = w->prop_id, .type = LINE_TUG, .ends = 1 | 2 << 4, .retake_s = LINE_RETAKE_S, .advance_s = LINE_ADVANCE_S};
+    if (in_line() && s_line.id == l.id) {  // (keeps settings an admin may have changed)
+        l.type = s_line.type, l.ends = s_line.ends, l.retake_s = s_line.retake_s, l.advance_s = s_line.advance_s;
+    }
+    for (int k = 0; k < w->prop_n; k++)
+        if (id_in(w->prop[k], g, n)) l.members[l.n++] = w->prop[k];
+    for (int k = 0; k < n; k++)  // (g is in node-id order)
+        if (!id_in(g[k], w->prop, w->prop_n) && l.n < LINE_MEMBERS) l.members[l.n++] = g[k];
+    if (l.n < 2) {
+        line_leave(now);
+        return;
+    }
+    int owner = -1;
+    if (s_fresh) {  // nothing has happened since the reset: its side of the line
+        int index = 0;
+        for (int k = 0; k < l.n; k++)
+            if (l.members[k] == mesh_id()) index = k + 1;
+        owner = index <= l.n / 2 ? 0 : index > (l.n + 1) / 2 ? 1 : (int)(esp_random() & 1);
+        if (in_line() && s_line.id == l.id && s_line.index == index && s_line.n == l.n && s_owner >= 0) owner = -1;  // (kept)
+    }
     line_join(&l, owner, now);
 }
 
@@ -771,8 +890,13 @@ static void on_face_press(uint32_t now)
     s_snap.running = s_running;
     s_snap.fresh = s_fresh;
     s_snap.owner = s_owner;
+    s_snap.winner = s_winner;
     s_snap.val[0] = s_val[0];
     s_snap.val[1] = s_val[1];
+    s_snap.gp = s_game_paused;
+    s_snap.gp_was = s_game_was_running;
+    s_snap.owned_since = s_owned_since;
+    s_form.on = false;  // (a new hold: a new group, if it comes to that)
     s_hold_stage = HS_BUILD;
     s_hold_last_sec = 0;
     s_build_started = false;
@@ -784,12 +908,11 @@ static void on_face_press(uint32_t now)
     s_hold_target = capture_target();
     // Random is decided now, so the hold shows the team from the first moment.
     if (s_hold_target < 0) s_hold_target = (int)(esp_random() & 1);
-    s_my_hold_start = now;
     // In a line, a press its rule doesn't allow: a short "no", and nothing else happens (no build-up, no
     // capture), so it's clearly working but not worth holding. Holding on still pauses and resets as usual.
     s_denied = false;
     if (in_line() && powered_on() && !s_hold_gp && s_winner < 0) {
-        line_rule_t r = line_rule(s_hold_target, s_my_hold_start);
+        line_rule_t r = line_rule(s_hold_target, now);
         // (a paused button's press goes to its own owner: that's a resume, not a capture, and always allowed)
         if (s_hold_target != s_owner && (!r.enabled || r.wait_ms > 0)) {
             s_denied = true;
@@ -827,10 +950,17 @@ static void on_face_release(uint32_t held)
     } else {
         s_taps = 0;
     }
-    tl_hold(false, held);
+    tl_result(held);
+    if (s_hold_stage == HS_RESET) {  // a reset: a line with the others that reset with it, or out of one
+        s_form.on = true;
+        s_form.until = mesh_net_ms64();
+        s_form.proposed = false;
+        s_form.dirty = true;
+    }
     ESP_LOGI(TAG, "face release after %lu ms (taps %d)", (unsigned long)held, s_taps);
 }
 
+static void game_tick(uint32_t now, uint32_t dt);
 static void hold_progress(uint32_t now, uint32_t held)
 {
     const uint32_t h1 = hold_capture_ms(), h2 = hold_pause_ms(), h3 = hold_reset_ms();
@@ -846,6 +976,7 @@ static void hold_progress(uint32_t now, uint32_t held)
 
     if (s_hold_stage == HS_BUILD && held >= h1) {
         s_hold_stage = HS_CAPTURED;
+        tl_stage();
         stop_build();
         if (s_denied && !won) {
             // (a line said no: nothing at the capture point either)
@@ -890,18 +1021,23 @@ static void hold_progress(uint32_t now, uint32_t held)
             s_val[0] = s_snap.val[0];
             s_val[1] = s_snap.val[1];
             s_fresh = s_snap.fresh;
-            if (s_snap.owner >= 0) s_owner = s_snap.owner;
+            if (s_snap.owner >= 0) {
+                s_owner = s_snap.owner;
+                s_owned_since = s_snap.owned_since;  // (its lockout as it was)
+                s_owned_last = s_owner;
+            }
             s_running = false;
-            tl_snapshot(SNAP_HOLD_PAUSE);  // (the owner and clocks went back: simplest said whole)
+            tl_snapshot(SNAP_HOLD_PAUSE);  // (the owner and clocks went back: simplest said whole; at the result)
             ESP_LOGI(TAG, "PAUSED, owner team %d", s_owner + 1);
         }
         if (!won) AUDIO_PLAY(SLOT_EVENT, SND_PAUSE);  // after a win there is nothing to pause
+        tl_stage();
     }
     if (s_hold_stage == HS_PAUSED && held >= h3) {
         s_hold_stage = HS_RESET;
         game_reset(now);
         AUDIO_PLAY(SLOT_EVENT, SND_RESET);
-        s_form_at = (now + FORM_WAIT_MS) | 1;  // then: a line with the others that reset with it, or out of one
+        tl_stage();  // (the line forms at the result: let go now)
     }
     // Still held after the reset: "HoLd" "oFF" with a falling tone, then power off.
     if (s_hold_stage == HS_RESET && held >= hold_off_warn_ms() && !s_off_warn_started) {
@@ -911,7 +1047,22 @@ static void hold_progress(uint32_t now, uint32_t held)
         AUDIO_PLAY(SLOT_DIAG, s_off_warn);
     }
     if (s_hold_stage == HS_RESET && held >= hold_off_ms()) {
+        // Held on to power off: the pause and the reset on the way never happened. The game goes back to as it was
+        // at the press and runs on by the time held (it keeps ticking while off), and the result ("power off") is
+        // logged before it goes off, so it reaches the network before the links drop.
         s_hold_stage = HS_OFF;
+        s_owner = s_snap.owner;
+        s_winner = s_snap.winner;
+        s_running = s_snap.running;
+        s_fresh = s_snap.fresh;
+        s_val[0] = s_snap.val[0];
+        s_val[1] = s_snap.val[1];
+        s_game_paused = s_snap.gp;
+        s_game_was_running = s_snap.gp_was;
+        s_owned_since = s_snap.owned_since;
+        s_owned_last = s_owner;
+        game_tick(now, held);
+        tl_result(held);
         s_lid_off_request = true;
         ESP_LOGI(TAG, "lid held to power-off");
     }
@@ -1017,7 +1168,8 @@ enum {
     OP_GAME_RESUME = 17, // undo a game pause (runs again only if it was running)
     OP_FACTORY_OFF = 18, // what a low battery does: deep sleep, no BLE; a lid press or USB wakes it
     // 19 was the awake LED switch; it is a setting now (config_t.debug)
-    OP_SET_LINE = 20,    // u16 id (0: leave), u8 index, u8 n, u8 type, u8 ends, u16 retake s, u16 advance s, i8 owner (-1 as is, 0/1, 2 uncaptured)
+    OP_SET_LINE = 20,    // (to every button) u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n x (u16 node, i8 owner:
+                         // -1 as is, 0/1, 2 uncaptured): those listed are the line in that order; others in it leave
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
 };
 
@@ -1030,6 +1182,7 @@ static RTC_NOINIT_ATTR uint64_t s_restart_rtc_us;  // LP timer at the last resta
 static uint32_t since_restart_s(void) { return (uint32_t)((esp_rtc_get_time_us() - s_restart_rtc_us) / 1000000u); }
 #define BOOT_CHECK 0x5A3CB007u
 static uint32_t s_factory_off_at;  // OP_FACTORY_OFF: when to go (0 = not asked)
+static uint32_t s_reboot_at;       // OP_REBOOT: when to go (0 = not asked)
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
 static volatile bool s_awake_led;     // debug: red LED lit while out of light sleep (see pm_init)
 static uint8_t s_reset_reason;
@@ -1093,8 +1246,7 @@ static void apply_config(const config_t *in, uint32_t now)
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
     awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
     ble_publish_config(&s_cfg, sizeof s_cfg);
-    publish_config_items();
-    tl_snapshot(SNAP_SETTINGS);
+    tl_snapshot(SNAP_SETTINGS);  // (and the settings after it)
     ESP_LOGI(TAG, "settings: mode %d, hold %u ms, %s, numbers %s, durations %lu/%lu s, volume %d, leds %d",
              s_cfg.mode, s_cfg.hold_ms, s_cfg.count_up ? "up" : "down", s_cfg.show_numbers ? "shown" : "hidden",
              (unsigned long)(s_cfg.duration_ms[0] / 1000), (unsigned long)(s_cfg.duration_ms[1] / 1000), s_cfg.volume,
@@ -2089,88 +2241,12 @@ static void publish_state(uint32_t now)
     ble_publish_state(&p, sizeof p);
 }
 
-// The network copy of the state: sent when something changes (clocks and the hold time are
-// extrapolated by whoever receives it), plus every 10 s. Status every 30 s and when the phone
-// count changes.
-#define HOT_EVERY_MS 10000
-#define STATUS_EVERY_MS 30000
-#define CLOCK_SLACK_MS 300
-static mesh_hot_t s_hot_last;
-static uint32_t s_hot_last_ms, s_status_next;
-static bool s_hot_sent;
-static int s_status_phones = -1;
-
-static void net_publish(uint32_t now)
-{
-    bool held = s_face.state;
-    uint32_t hm = input_held_ms(&s_face);
-    mesh_hot_t h = {
-        .flags = state_flags(now),
-        .owner = (int8_t)s_owner,
-        .winner = (int8_t)s_winner,
-        .target = (int8_t)(held ? s_hold_target : capture_target()),
-        .hold_stage = (uint8_t)(held ? s_hold_stage : 0),
-        .held_ms = (uint16_t)(hm > 65535 ? 65535 : hm),
-        .time_ms = {s_val[0], s_val[1]},
-        .power = (uint8_t)s_pwr,
-        .flags2 = state_flags2(),
-        .owned_since = s_owned_since ? net_of_local(s_owned_since) | 1 : 0,  // (sent as network ms)
-    };
-    bool send = !s_hot_sent || now - s_hot_last_ms >= HOT_EVERY_MS;
-    if (!send) {
-        mesh_hot_t a = h, b = s_hot_last;
-        a.held_ms = b.held_ms = 0;
-        a.time_ms[0] = a.time_ms[1] = b.time_ms[0] = b.time_ms[1] = 0;
-        send = memcmp(&a, &b, sizeof a) != 0;
-        // A clock that moved other than by running (set or add time): its own change.
-        uint32_t e = now - s_hot_last_ms;
-        for (int t = 0; t < 2 && !send; t++) {
-            int32_t d = h.time_ms[t] - s_hot_last.time_ms[t];
-            uint32_t ad = (uint32_t)(d < 0 ? -d : d);
-            send = ad > CLOCK_SLACK_MS && (ad > e ? ad - e : e - ad) > CLOCK_SLACK_MS;
-        }
-    }
-    if (send) {
-        mesh_publish_hot(&h);
-        s_hot_last = h;
-        s_hot_last_ms = now;
-        s_hot_sent = true;
-    }
-    int phones = phone_links();
-    if (phones != s_status_phones || (int32_t)(now - s_status_next) >= 0) {
-        s_status_phones = phones;
-        s_status_next = now + STATUS_EVERY_MS;
-        mesh_status_t s = {
-            .vsys_mv = (uint16_t)s_vsys_mv,
-            .vbus_mv = (uint16_t)s_vbus_mv,
-            .batt_pct = (int16_t)batt_percent(batt_now_mv()),
-            .batt_mv = (uint16_t)batt_now_mv(),
-            .phones = (uint8_t)phones,
-            .reset_reason = (uint8_t)s_restart_reason,
-            .uptime_s = since_restart_s(),
-            .boots = s_boot_count,
-            .awake_pm = awake_permille(),
-        };
-        int raw, pin;
-        sense_vsys_debug(&raw, &pin);
-        s.vsys_adc = (uint16_t)(raw > 0 ? raw : 0);
-        s.vsys_pin_mv = (uint16_t)(pin > 0 ? pin : 0);
-        // Tail: u16 deep-sleep wakes since the last restart, u8 the last one's WAKE_*, u8 0, u32 seconds since it.
-        uint8_t tail[8] = {0};
-        uint32_t ago = s_wakes ? (uint32_t)((esp_rtc_get_time_us() - s_wake_rtc_us) / 1000000u) : 0;
-        uint16_t w = s_wakes > 65535 ? 65535 : (uint16_t)s_wakes;
-        memcpy(tail, &w, 2);
-        tail[2] = (uint8_t)s_wake_cause;
-        memcpy(tail + 4, &ago, 4);
-        mesh_publish_status(&s, tail, sizeof tail);
-    }
-}
 static void factory_reset(uint32_t now)
 {
     config_t d;
     config_defaults(&d);
     memset(&s_line, 0, sizeof s_line);  // out of any line too (apply_config publishes that with the defaults)
-    config_blob_save("line", &s_line, sizeof s_line);
+    config_blob_save("line2", &s_line, sizeof s_line);
     apply_config(&d, now);
     game_reset(now);
     diag_clear();  // the diagnostics start clean with the settings
@@ -2193,35 +2269,65 @@ static void identify_start(uint32_t now, uint32_t ms)
 }
 
 // ---------------------------------------------------------------- timeline
-// This button's events, into the timeline log (see tlog.h, and design/lines-timeline.md), from where the
-// network passes them on. Each is stamped with network ms, unique to the ms (one in the same ms goes 1 ms
-// later). Most come from comparing the game state with what was last logged (tl_watch), so every path that
-// changes it is covered; the page rebuilds the state from them by the same rules as below. A snapshot
-// (the whole game state) is written at a reset, a settings change, a line change, and before an event
-// when the last one is 30 min old, so a reader can start at one and every record can be placed in time.
+// Everything this button says about itself is an event (design/event-sync.md): into the timeline log (see
+// tlog.h, and design/lines-timeline.md), from where every event crosses every link. Each is stamped with
+// network ms, unique to the ms (one in the same ms goes 1 ms later). The game state's come from comparing it
+// with what was last logged (tl_watch), so every path that changes it is covered; the page rebuilds the state
+// from them by the same rules as below. A snapshot (the whole game state, then the settings, the line and the
+// status, so a reader can start at one) is written at a start, a reset, a settings change, a line change, a
+// hold to pause, a rewind, and before an event when the last one is 30 min old.
 enum {
-    EV_CAPTURE = 1,  // i8 team (a hold): owner, and running, out of any game pause
-    EV_OWNER = 2,    // i8 owner, u16 admin: owner set by an admin
-    EV_CLOCK = 3,    // u8 team, i32 ms, u16 admin: a clock set (or added to) by an admin, the value after
-    EV_RUN = 4,      // u8 running, u16 admin (0: on the button)
-    EV_GPAUSE = 5,   // u8 paused, u8 was running, u16 admin: a game pause (stops it) or resume (runs it if it was)
-    EV_WIN = 6,      // i8 winner (-1: undone): a win stops it
-    EV_HOLD = 7,     // i8 target, u8 flags (bit0 denied by a line, bit1 game paused, bit2 won): the lid pressed
-    EV_RELEASE = 8,  // u16 ms held, u8 stage reached (0 build, 1 captured, 2 paused, 3 reset, 4 off)
-    EV_POWER = 9,    // u8 power (0 on, 1 peek, 2 off, 3 auto-off)
-    EV_BOOT = 10,    // u8 reset reason, u32 boots since power-on
-    EV_JUMP = 11,    // u32 ms: network time jumped forward this much (out of any running clock's time)
+    EV_CAPTURE = 1,   // i8 team, u16 ms since it was taken (a hold): owner, and running, out of any game pause
+    EV_OWNER = 2,     // i8 owner, u16 admin: owner set by an admin
+    EV_CLOCK = 3,     // u8 team, i32 ms, u16 admin: a clock set (or added to) by an admin, the value after
+    EV_RUN = 4,       // u8 running, u16 admin (0: on the button)
+    EV_GPAUSE = 5,    // u8 paused, u8 was running, u16 admin: a game pause (stops it) or resume (runs it if it was)
+    EV_WIN = 6,       // i8 winner (-1: undone): a win stops it
+    EV_PRESS = 7,     // i8 target, u8 flags (bit0 denied by a line, bit1 game paused, bit2 won): the lid pressed
+    EV_RESULT = 8,    // u16 ms held, u8 stage reached (0 build, 1 capture point, 2 pause, 3 reset, 4 off), u8 RES_*
+    EV_POWER = 9,     // u8 power (0 on, 1 peek, 2 off, 3 auto-off)
+    EV_BOOT = 10,     // u8 reset reason, u32 boots since power-on
+    EV_JUMP = 11,     // u32 ms: network time jumped forward this much (out of any running clock's time)
+    EV_STAGE = 12,    // u8 stage reached while still held (as EV_RESULT), u16 ms held: not final until the result
+    EV_SETTINGS = 13, // config_t
+    EV_LINE = 14,     // u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 start (its team
+                      // after a reset: 0 uncaptured, 1, 2), u8 n, n x u16 members
+    EV_STATUS = 15,   // u8 flags (bit0 USB, 1 dimmed, 2 sparse, 3 battery low), i8 battery %, u16 battery mV,
+                      // u16 VSYS mV, u16 VBUS mV, u16 awake per mille, u8 phones, u8 n, n x (u16 node, i8 RSSI, u8 PHY)
+    EV_ACTION = 16,   // (a page's) u16 target (MESH_ALL: every button), u8 ACT_*, then the command or the settings
+    EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
 };
+enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define ADMIN_DIRECT 0xFFFF  // a command from a page connected straight to the characteristic
 #define TL_SNAP_EVERY_MS (30 * 60 * 1000)
-#define TL_JUMP_MIN_MS 1000  // jumps are added up until they come to this
+#define TL_JUMP_MIN_MS 1000      // jumps are added up until they come to this
+#define TL_BATT_EVERY_MS 60000   // the battery is logged at most this often (unless something else changed)
+#define TL_BATT_STEP 2           // ... when the percent has moved this far, or the low warning came or went
+#define ACT_HISTORY_MS 60000     // actions from before this button's start (less this) were before it was here
+#define IDENT_LATE_MS 3000       // identifying one button: not after this (a late flash can be taken for another)
 static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
 static int64_t s_tl_last, s_tl_snap;
 static uint32_t s_tl_jump;
+static int s_tl_pend = -1;     // a snapshot waiting for a hold's result (its cause), or -1
+static int64_t s_act_from;     // actions (admin events) from before this aren't for this button: history
+static uint16_t s_cmd_admin;   // the admin whose action is being carried out (0: none)
 static struct {
     int owner, winner, pwr;
     bool running, gp;
 } s_tl;  // the state as logged
+static struct {
+    uint8_t flags, phones, n;
+    int pct;
+    uint16_t nb[MESH_MAX_NEIGHBOURS];
+    uint32_t batt_at;
+    bool done;
+} s_tl_st;  // the status as logged
+
+static void wr16le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
+static void wr32le(uint8_t *p, uint32_t v) { wr16le(p, v), wr16le(p + 2, v >> 16); }
+static uint16_t rd_u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint16_t tl_admin(void) { return s_cmd_admin; }
+static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n);
 
 static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
 {
@@ -2235,16 +2341,84 @@ static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
     s_tl_last = t;
     if (type == TLOG_SNAP) s_tl_snap = t;
     if (!tlog_add(mesh_id(), t, type, pl, n)) ESP_LOGW(TAG, "timeline: event %u not logged", type);
+    peer_event(mesh_id(), t, type, pl, n);  // (this button's own entry: forming a line counts it too)
 }
-static void wr16le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
-static void wr32le(uint8_t *p, uint32_t v) { wr16le(p, v), wr16le(p + 2, v >> 16); }
-static uint16_t tl_admin(void) { return mesh_cmd_origin(); }
+
+static void tl_settings(void) { tl_put(EV_SETTINGS, (const uint8_t *)&s_cfg, sizeof s_cfg); }
+static void tl_line(void)
+{
+    uint8_t b[11 + 2 * LINE_MEMBERS];
+    line_t l = s_line;
+    if (!in_line()) memset(&l, 0, sizeof l);
+    wr16le(b, l.id);
+    b[2] = l.type;
+    b[3] = l.ends;
+    wr16le(b + 4, l.retake_s);
+    wr16le(b + 6, l.advance_s);
+    b[8] = l.start;
+    b[9] = l.n;
+    for (int k = 0; k < l.n; k++) wr16le(b + 10 + 2 * k, l.members[k]);
+    tl_put(EV_LINE, b, (uint8_t)(10 + 2 * l.n));
+}
+static void tl_propose(uint16_t id, const uint16_t *ids, int n)
+{
+    uint8_t b[3 + 2 * LINE_MEMBERS];
+    if (n > LINE_MEMBERS) n = LINE_MEMBERS;
+    wr16le(b, id);
+    b[2] = (uint8_t)n;
+    for (int k = 0; k < n; k++) wr16le(b + 3 + 2 * k, ids[k]);
+    tl_put(EV_PROPOSE, b, (uint8_t)(3 + 2 * n));
+}
+
+// Status, logged when it changes: USB, dimmed, half the LEDs, the low battery warning, the phones and the links
+// to other buttons; the battery when its percent has moved (at most once a minute). force: now, whatever it is.
+static int phone_links(void);
+static void tl_status(bool force)
+{
+    if (!s_tl_on) return;
+    uint8_t b[12 + 4 * MESH_MAX_NEIGHBOURS];
+    uint16_t ids[MESH_MAX_NEIGHBOURS];
+    int8_t rssi[MESH_MAX_NEIGHBOURS];
+    uint8_t phy[MESH_MAX_NEIGHBOURS];
+    int n = mesh_neighbours(ids, rssi, phy);
+    uint8_t flags = (uint8_t)((on_usb() ? 1 : 0) | (s_dim ? 2 : 0) | (s_sparse ? 4 : 0) | (batt_level() >= BATT_LOW ? 8 : 0));
+    int phones = phone_links(), pct = batt_percent(batt_now_mv());
+    uint32_t now = now_ms();
+    bool change = !s_tl_st.done || flags != s_tl_st.flags || phones != s_tl_st.phones || n != s_tl_st.n ||
+                  memcmp(ids, s_tl_st.nb, n * sizeof ids[0]) != 0;
+    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP) && now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
+    if (!force && !change && !batt) return;
+    s_tl_st.done = true;
+    s_tl_st.flags = flags, s_tl_st.phones = (uint8_t)phones, s_tl_st.n = (uint8_t)n, s_tl_st.pct = pct;
+    memcpy(s_tl_st.nb, ids, n * sizeof ids[0]);
+    s_tl_st.batt_at = now;
+    b[0] = flags;
+    b[1] = (uint8_t)(int8_t)(pct < -128 ? -128 : pct > 127 ? 127 : pct);
+    wr16le(b + 2, (uint32_t)batt_now_mv());
+    wr16le(b + 4, (uint32_t)s_vsys_mv);
+    wr16le(b + 6, (uint32_t)s_vbus_mv);
+    wr16le(b + 8, awake_permille());
+    b[10] = (uint8_t)phones;
+    b[11] = (uint8_t)n;
+    for (int k = 0; k < n; k++) {
+        wr16le(b + 12 + 4 * k, ids[k]);
+        b[14 + 4 * k] = (uint8_t)rssi[k];
+        b[15 + 4 * k] = phy[k];
+    }
+    tl_put(EV_STATUS, b, (uint8_t)(12 + 4 * n));
+}
 
 // cause SNAP_*, flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up,
 // bit5 in a line), i8 owner, i8 winner, i32 x2 clocks, u8 mode, u8 power, u32 owned since (network ms, low
-// bits; 0 unknown), u16 admin (0: on the button).
+// bits; 0 unknown), u16 admin (0: on the button). Then the settings, the line and the status, so it's a whole
+// place to start reading from. During a hold, at its result.
 static void tl_snapshot(uint8_t cause)
 {
+    if (!s_tl_on) return;
+    if (s_tl_hold) {
+        if (cause != SNAP_PERIODIC || s_tl_pend < 0) s_tl_pend = cause;  // (a periodic one doesn't replace a reset)
+        return;
+    }
     uint8_t b[20];
     b[0] = cause;
     b[1] = (uint8_t)(s_running | s_game_paused << 1 | s_game_was_running << 2 | s_fresh << 3 | (s_cfg.count_up != 0) << 4 |
@@ -2260,26 +2434,60 @@ static void tl_snapshot(uint8_t cause)
     s_tl.owner = s_owner, s_tl.winner = s_winner, s_tl.pwr = (int)s_pwr;
     s_tl.running = s_running, s_tl.gp = s_game_paused;
     tl_put(TLOG_SNAP, b, sizeof b);
+    tl_settings();
+    tl_line();
+    tl_status(true);
 }
 
+// The lid pressed (in the game, while on): a hold from here to its result.
 static void tl_hold(bool press, uint32_t held)
 {
+    (void)held;
+    if (!press) return;
+    uint8_t b[2];
+    b[0] = (uint8_t)(int8_t)s_hold_target;
+    b[1] = (uint8_t)(s_denied | s_hold_gp << 1 | (s_winner >= 0) << 2);
+    tl_put(EV_PRESS, b, 2);
+    s_tl_hold = s_tl_on;
+    s_tl_pend = -1;
+}
+static void tl_stage(void)
+{
+    if (!s_tl_hold) return;
     uint8_t b[3];
-    if (press) {
-        b[0] = (uint8_t)(int8_t)s_hold_target;
-        b[1] = (uint8_t)(s_denied | s_hold_gp << 1 | (s_winner >= 0) << 2);
-        tl_put(EV_HOLD, b, 2);
-    } else {
-        wr16le(b, held > 65535 ? 65535 : held);
-        b[2] = (uint8_t)s_hold_stage;
-        tl_put(EV_RELEASE, b, 3);
-    }
+    uint32_t held = input_held_ms(&s_face);
+    b[0] = (uint8_t)s_hold_stage;
+    wr16le(b + 1, held > 65535 ? 65535 : held);
+    tl_put(EV_STAGE, b, 3);
+}
+static void tl_watch(uint16_t admin);
+// The hold's end: what it did, then the game state it left (a snapshot it held back, and what changed).
+static void tl_result(uint32_t held)
+{
+    if (!s_tl_hold) return;
+    s_tl_hold = false;
+    bool won = s_snap.winner >= 0;
+    uint8_t res = s_hold_stage == HS_BUILD     ? RES_NOTHING
+                  : s_hold_stage == HS_CAPTURED ? (s_denied || s_hold_gp || won ? RES_NOTHING : RES_CAPTURE)
+                  : s_hold_stage == HS_PAUSED   ? (won ? RES_NOTHING : RES_PAUSE)
+                  : s_hold_stage == HS_RESET    ? RES_RESET
+                                                : RES_OFF;
+    uint8_t b[4];
+    wr16le(b, held > 65535 ? 65535 : held);
+    b[2] = (uint8_t)s_hold_stage;
+    b[3] = res;
+    tl_put(EV_RESULT, b, 4);
+    int c = s_tl_pend;
+    s_tl_pend = -1;
+    if (c >= 0 && res != RES_OFF) tl_snapshot((uint8_t)c);  // (held to power off: none of it happened)
+    tl_watch(0);
 }
 
-// What changed since it was last logged. admin: whose command changed it (0: on the button).
+// What changed since it was last logged. admin: whose command changed it (0: on the button). Not during a hold
+// (see s_tl_hold).
 static void tl_watch(uint16_t admin)
 {
-    if (!s_tl_on) return;
+    if (!s_tl_on || s_tl_hold) return;
     uint8_t b[4];
     // (s_tl_jump: added to in the main loop)
     if (s_tl_jump >= TL_JUMP_MIN_MS) {
@@ -2293,7 +2501,10 @@ static void tl_watch(uint16_t admin)
             wr16le(b + 1, admin);
             tl_put(EV_OWNER, b, 3);
         } else {
-            tl_put(EV_CAPTURE, b, 1);
+            // (when it was taken: a hold logs it at its result, which can be a moment later)
+            uint32_t ago = s_owned_since ? now_ms() - s_owned_since : 0;
+            wr16le(b + 1, ago > 65535 ? 65535 : ago);
+            tl_put(EV_CAPTURE, b, 3);
             s_tl.running = true, s_tl.gp = false;  // (what a capture does)
         }
         s_tl.owner = s_owner;
@@ -2324,13 +2535,140 @@ static void tl_watch(uint16_t admin)
     }
 }
 
-// From when the network starts (this button's id is known): a boot record and a snapshot.
+// ---- other buttons' events, into s_peers (see "other buttons, from their events" in the lines section)
+static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n)
+{
+    peer_t *p = peer_get(origin);
+    if (t > p->last_t) p->last_t = t;
+    switch (type) {
+    case TLOG_SNAP:
+        if (n >= 1 && pl[0] == SNAP_ADMIN) p->admin = true;
+        if (n < 18 || pl[0] == SNAP_ADMIN) break;
+        p->known = true;
+        p->owner = (int8_t)pl[2];
+        p->winner = (int8_t)pl[3];
+        p->running = pl[1] & 1;
+        p->stopped_t = p->running ? 0 : t;
+        {
+            uint32_t st = rd_u32(pl + 14);  // (moved on by the time it wasn't running, so as of the snapshot)
+            p->owned_t = st ? t + (int32_t)(st - (uint32_t)t) : 0;
+        }
+        if (!(pl[1] & 32)) p->line_id = 0;
+        break;
+    case EV_CAPTURE:
+        if (n < 1) break;
+        p->owner = (int8_t)pl[0];
+        p->running = true;
+        p->stopped_t = 0;
+        p->owned_t = t - (n >= 3 ? rd_u16(pl + 1) : 0);
+        break;
+    case EV_OWNER:
+        if (n < 1) break;
+        p->owner = (int8_t)pl[0];
+        p->owned_t = 0;  // (set by an admin: no lockout)
+        break;
+    case EV_RUN:
+        if (n >= 1) peer_run(p, pl[0], t);
+        break;
+    case EV_GPAUSE:
+        if (n >= 2) peer_run(p, !pl[0] && pl[1] && p->winner < 0, t);
+        break;
+    case EV_WIN:
+        if (n < 1) break;
+        p->winner = (int8_t)pl[0];
+        if (p->winner >= 0) peer_run(p, false, t);
+        break;
+    case EV_JUMP:
+        if (n >= 4) {  // its earlier stamps, as the later ones are (as the page places them)
+            uint32_t j = rd_u32(pl);
+            if (p->owned_t) p->owned_t += j;
+            if (p->stopped_t) p->stopped_t += j;
+            if (p->press_t) p->press_t += j;
+            if (p->ep_t) p->ep_t += j;
+            if (p->prop_t) p->prop_t += j;
+        }
+        break;
+    case EV_PRESS:
+        p->press_t = t;
+        p->hold = HOLD_HELD;
+        p->stage = p->result = 0;
+        if (!s_form.on || t <= s_form.until) {
+            p->ep_t = t;
+            p->ep_hold = HOLD_HELD;
+            p->ep_result = 0;
+        }
+        break;
+    case EV_STAGE:
+        if (n >= 1 && p->hold == HOLD_HELD) p->stage = pl[0];
+        break;
+    case EV_RESULT:
+        if (n < 3) break;
+        p->hold = HOLD_DONE;
+        p->stage = pl[2];
+        p->result = n >= 4 ? pl[3] : pl[2] == HS_RESET ? RES_RESET : RES_NOTHING;
+        if (p->ep_t == p->press_t) p->ep_hold = HOLD_DONE, p->ep_result = p->result;
+        break;
+    case EV_BOOT:
+        if (p->hold == HOLD_HELD) {  // restarted while held: it never finished
+            p->hold = HOLD_DONE;
+            p->result = RES_ABANDONED;
+            if (p->ep_t == p->press_t) p->ep_hold = HOLD_DONE, p->ep_result = RES_ABANDONED;
+        }
+        break;
+    case EV_LINE:
+        if (n >= 2) p->line_id = rd_u16(pl);
+        break;
+    case EV_PROPOSE:
+        if (n < 3) break;
+        p->prop_t = t;
+        p->prop_id = rd_u16(pl);
+        p->prop_n = pl[2] > LINE_MEMBERS ? LINE_MEMBERS : pl[2];
+        if (3 + 2 * p->prop_n > n) p->prop_n = (uint8_t)((n - 3) / 2);
+        for (int k = 0; k < p->prop_n; k++) p->prop[k] = rd_u16(pl + 3 + 2 * k);
+        break;
+    case EV_ACTION:
+        p->admin = true;
+        break;
+    default:
+        break;
+    }
+    if (type == EV_PRESS || type == EV_STAGE || type == EV_RESULT || type == EV_BOOT || type == EV_PROPOSE)
+        s_form.dirty = true;
+}
+
+// Network time jumps: logged once they come to a second; and an action's time is compared with this button's
+// start as the network places it now.
+static void take_jumps(void)
+{
+    uint32_t j = mesh_take_jump();
+    s_tl_jump += j;
+    s_act_from += j;
+}
+
+// From when the network starts (this button's id is known): what the log already holds about everyone (from
+// each one's latest snapshot), then a snapshot and a boot record.
 static void tl_start(void)
 {
     s_tl_on = true;
     s_tl_last = tlog_newest(mesh_id());
     s_tl_snap = 0;
     s_tl_jump = 0;  // (the start's own catching up is in the snapshot)
+    mesh_take_jump();
+    s_act_from = mesh_net_ms64() - ACT_HISTORY_MS;
+    uint32_t start = UINT32_MAX;
+    for (int s = 0; s < TLOG_ORIGINS; s++) {
+        uint32_t a = tlog_start(s, 0, true);
+        if (a && a < start) start = a;
+    }
+    int count = 0;
+    if (start != UINT32_MAX) {
+        static tlog_cur_t c;  // (static: big)
+        tlog_rec_t r;
+        tlog_cur_init(&c, start);
+        while (tlog_read(&c, &r))
+            if (r.t) peer_event(r.origin, r.t, r.type, r.pl, r.n), count++;
+    }
+    ESP_LOGI(TAG, "timeline: %d events read back", count);
     tl_snapshot(SNAP_BOOT);
     uint8_t b[5];
     b[0] = (uint8_t)s_restart_reason;
@@ -2351,6 +2689,45 @@ static void handle_command(const uint8_t *d, int n, uint32_t now)
         tl_put(EV_CLOCK, b, 7);
     }
     tl_watch(admin);
+}
+
+// An event from another origin, just in from the network: into s_peers; an admin action for this button is
+// carried out. In the origin's order, whenever it comes (no deadline, but identifying one button), unless it
+// was from before this button was here.
+static void on_mesh_ev(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n)
+{
+    take_jumps();
+    peer_event(origin, t, type, pl, n);
+    if (type != EV_ACTION || n < 4) return;
+    uint16_t target = rd_u16(pl);
+    uint8_t kind = pl[2];
+    if (target != mesh_id() && target != MESH_ALL) return;
+    if (t < s_act_from) {
+        ESP_LOGI(TAG, "action %04X (op %u) from before this button started: history, not carried out", origin, pl[3]);
+        return;
+    }
+    int64_t late = mesh_net_ms64() - t;
+    if (kind == ACT_OP && pl[3] == OP_IDENTIFY && target != MESH_ALL && late > IDENT_LATE_MS) {
+        ESP_LOGI(TAG, "identify from %04X came %lld ms late: not done", origin, (long long)late);
+        return;
+    }
+    if (late > 2000) ESP_LOGI(TAG, "action %04X (op %u) %lld ms late", origin, pl[3], (long long)late);
+    uint32_t now = now_ms();
+    s_cmd_admin = origin;
+    if (kind == ACT_CONFIG) {
+        if (n - 3 == (int)sizeof(config_t) && pl[3] == CONFIG_VERSION) {
+            config_t c;
+            memcpy(&c, pl + 3, sizeof c);
+            if (s_pwr == PWR_AUTO) power_set(PWR_ON, now);
+            apply_config(&c, now);
+        } else {
+            ESP_LOGW(TAG, "settings from %04X ignored (%d bytes, version %d)", origin, n - 3, pl[3]);
+        }
+    } else if (kind == ACT_OP) {
+        handle_command(pl + 3, n - 3, now);
+    }
+    s_cmd_admin = 0;
+    activity(now);
 }
 
 static void handle_op(const uint8_t *d, int n, uint32_t now)
@@ -2455,9 +2832,9 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         }
         break;
     case OP_REBOOT:
+        // A moment first, so the network passes the action on (and the write response goes out).
         ESP_LOGW(TAG, "reboot requested from the page");
-        vTaskDelay(pdMS_TO_TICKS(100));  // let the write response go out
-        esp_restart();
+        s_reboot_at = (now + 1500) | 1;
         break;
     case OP_SHOW_BATTERY:
         s_batt_until = now + BATT_SHOW_MS;
@@ -2471,15 +2848,26 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         intent_set(INTENT_OFF);  // (also out of shipping, from a shipping peek)
         break;
     case OP_SET_LINE:
-        if (n >= 12) {
+        // A line as the page has it: those listed in order; a button that's in it and not listed leaves.
+        if (n >= 10) {
             line_t l = {0};
-            memcpy(&l, d + 1, 10);
-            int owner = (int8_t)d[11];  // -1 as is, 0 / 1 a team, 2 uncaptured
+            l.id = rd_u16(d + 1);
+            l.type = d[3];
+            l.ends = d[4];
+            l.retake_s = rd_u16(d + 5);
+            l.advance_s = rd_u16(d + 7);
+            int m = d[9], owner = -1;
+            if (m > LINE_MEMBERS) m = LINE_MEMBERS;
+            if (10 + 3 * m > n || l.type > LINE_FORGE) break;
+            for (int k = 0; k < m; k++) {
+                l.members[k] = rd_u16(d + 10 + 3 * k);
+                if (l.members[k] == mesh_id()) owner = (int8_t)d[12 + 3 * k];  // -1 as is, 0 / 1 a team, 2 uncaptured
+            }
+            l.n = (uint8_t)m;
             if (owner > 2 || owner < -1) owner = -1;
-            if (!l.id) {
-                if (in_line()) line_leave(now);
-            } else if (l.n >= 1 && l.index >= 1 && l.index <= l.n && l.type <= LINE_FORGE) {
-                line_join(&l, owner, now);
+            s_form.on = false;  // (an admin's line replaces any forming)
+            if (!l.id || !line_join(&l, owner, now)) {
+                if (in_line() && (!l.id || s_line.id == l.id)) line_leave(now);
             }
         }
         break;
@@ -2887,8 +3275,8 @@ static void render_leds(uint32_t now)
 
     // Holding together with other buttons (towards forming a line): all flash one colour on a shared beat.
     if (s_face.state && s_hold_stage >= HS_PAUSED && s_hold_stage <= HS_RESET && s_radio) {
-        uint16_t ids[MESH_MAX_PEERS];
-        int n = holders(ids, false, now);
+        uint16_t ids[PEERS_MAX];
+        int n = form_group(ids, true);
         if (n >= 2) {
             rgb_t c = line_colour(line_id_of(ids, n));
             bool on = !((net_now() / 250) & 1);
@@ -2967,25 +3355,6 @@ static void status_line(uint32_t now)
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
-// A command for this button that came through the network (from an admin on any button).
-static void on_mesh_cmd(uint8_t kind, const uint8_t *d, int n, uint32_t now)
-{
-    if (kind == MESH_CMD_CONFIG) {
-        if (n == sizeof(config_t) && d[0] == CONFIG_VERSION) {
-            config_t c;
-            memcpy(&c, d, sizeof c);
-            if (s_pwr == PWR_AUTO) power_set(PWR_ON, now);
-            apply_config(&c, now);
-        } else {
-            ESP_LOGW(TAG, "network config ignored (%d bytes, version %d)", n, n ? d[0] : 0);
-        }
-    } else if (kind == MESH_CMD_OP) {
-        handle_command(d, n, now);
-    }
-    activity(now);
-}
-
-// ---------------------------------------------------------------- startup
 static void power_pins_init(void)
 {
     // PWR_EN (VSYS + 3V3_SW) starts low; power_set turns it on.
@@ -3192,8 +3561,7 @@ static void radio_start(void)
     ble_init(name);
     diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
-    mesh_init(on_mesh_cmd);
-    publish_config_items();
+    mesh_init(on_mesh_ev);
     diag_radio(DIAG_RADIO_DONE);
     if (rec_n()) diag_ev(DEV_REC, DIAG_REC_CLEAR, (uint16_t)rec_n());  // started (the run's count stays: REC_WINDOW_MS)
 }
@@ -3298,7 +3666,7 @@ void app_main(void)
         esp_sleep_enable_timer_wakeup((uint64_t)REC_SLEEP_MS * 1000);
         esp_deep_sleep_start();
     }
-    if (!config_blob_load("line", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
+    if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     s_intent = (intent_t)config_load_power();
     awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
     if (s_reset_reason == ESP_RST_BROWNOUT) {
@@ -3565,23 +3933,27 @@ void app_main(void)
             s_owned_last = s_owner;
             s_owned_since = now | 1;  // (local ms; never 0: that's "unknown")
         }
-        // Network time jumping forward (syncing to a button further ahead) changes nothing here but the stamps:
-        // other buttons' stamps are worked out again in local ms. The timeline logs it once it comes to 1 s.
-        uint32_t jumped = mesh_take_jump();
-        if (jumped) {
-            line_since_forget();
-            s_tl_jump += jumped;
-        }
+        // Network time jumping forward (syncing to a button further ahead) changes nothing here but the stamps
+        // (other buttons' are worked out in local ms when they're used). The timeline logs it once it comes to 1 s.
+        take_jumps();
         if (!s_tl_on && s_radio && mesh_id()) tl_start();
+        // A hold that ended without a release (it went off or out of the game meanwhile): its result now.
+        if (s_tl_hold && (!s_face.state || s_pwr != PWR_ON)) tl_result(s_face.last_active_ms - s_face.press_ms);
         tl_watch(0);
-        if (s_radio) holders_watch(now);
         if (in_line() && s_pwr == PWR_ON && s_winner < 0) line_sounds(now);
-        if (s_form_at && (int32_t)(now - s_form_at) >= 0) {
-            s_form_at = 0;
-            if (s_radio) line_form(now);
-        }
+        if (s_form.on && s_form.dirty && s_tl_on) form_update(now);
         game_tick(now, dt);
-        if (s_radio) net_publish(now);
+        if (s_tl_on) {
+            static uint32_t next_st;
+            if ((int32_t)(now - next_st) >= 0) {
+                next_st = now + 1000;
+                tl_status(false);
+            }
+        }
+        if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0) {
+            mesh_flush();
+            esp_restart();
+        }
         if (s_pwr == PWR_ON) countdown_blips();
         // Final minute of a countdown: keep the speaker awake so the blips are on time.
         int32_t tw = s_owner >= 0 ? to_win_ms(s_owner) : -1;
