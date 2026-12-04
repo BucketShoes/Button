@@ -414,7 +414,7 @@ static void take_admin_ev(link_t *src, uint16_t id, uint32_t ver, const uint8_t 
     if (!*joined && type != TLOG_SNAP) return;
     *joined = tlog_add(id, t, type, p, len);
     if (!*joined) return;
-    ev_taken(src, id, t, false);  // (the page gets it back all the same: that's how it knows it's in)
+    // (not marked as had on the page's link: it gets it back from the log, and that's how it knows it's in)
     if (s_on_ev) s_on_ev(id, t, type, p, len);
 }
 
