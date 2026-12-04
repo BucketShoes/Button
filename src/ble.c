@@ -30,8 +30,9 @@ static const ble_uuid128_t NET_UUID = BTN_UUID(6);
 static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
 static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
 static const ble_uuid128_t FW_UUID = BTN_UUID(9);
+static const ble_uuid128_t DETAIL_UUID = BTN_UUID(0x0a);
 
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW };
+enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL };
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -77,7 +78,7 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 
 #define VAL_MAX 64
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
-#define READ_MAX 512   // the largest read value (the stats: 4 + 2 x 224 bytes, then the scan log, 56)
+#define READ_MAX 512   // the largest read value (the stats: 4 + 4 sets x 116 bytes)
 #define LINK_LEN 9
 #define MAX_CONN CONFIG_BT_NIMBLE_MAX_CONNECTIONS
 
@@ -120,6 +121,7 @@ static struct ble_npl_callout s_param_co;
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static void request_params(uint16_t conn, bool coded);
 static bool ask_coded(conn_t *c);
+static void air_frame(uint16_t conn, size_t n, bool rx);
 
 static const struct ble_gatt_svc_def SVCS[] = {
     {
@@ -183,6 +185,13 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .arg = (void *)CHR_FW,
                     .flags = BLE_GATT_CHR_F_READ,
                 },
+                {
+                    // Radio stats details since the start, and the scan chain log (stats.c).
+                    .uuid = &DETAIL_UUID.u,
+                    .access_cb = chr_access,
+                    .arg = (void *)CHR_DETAIL,
+                    .flags = BLE_GATT_CHR_F_READ,
+                },
                 {0},
             },
     },
@@ -235,6 +244,7 @@ static void post_ev(uint8_t kind, uint16_t h, bool central, struct os_mbuf *om)
         }
         if (ble_hs_mbuf_to_flat(om, e.data, sizeof e.data, &len) != 0) return;
         e.len = len;
+        if (kind == BLE_EV_FRAME) air_frame(h, len, true);
     }
     if (xQueueSend(s_evq, &e, 0) != pdTRUE) ESP_LOGW(TAG, "conn %d: network queue full, event %d dropped", h, kind);
     else if (s_notify_task) xTaskNotifyGive(s_notify_task);  // the game loop may be in a long sleep (off)
@@ -280,6 +290,8 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
             n = s_wakes_reader ? s_wakes_reader(buf, WAKES_MAX) : 0;
         } else if (which == CHR_STATS) {
             n = stats_read(buf, sizeof buf);
+        } else if (which == CHR_DETAIL) {
+            n = stats_read_detail(buf, sizeof buf);
         } else if (which == CHR_FW) {
             const esp_app_desc_t *d = esp_app_get_description();
             const uint8_t *e = d->app_elf_sha256;  // "-e" + the start of the ELF hash: this exact binary
@@ -324,6 +336,70 @@ static int gap_event(struct ble_gap_event *ev, void *arg);
 
 // ---- advertising ------------------------------------------------------------
 
+// ---- airtime estimate (stats.h says what it counts) ----------------------------
+// Packet times by payload n (the PDU's payload, after its 2-byte header): 1M is preamble 1, access
+// address 4, header 2, CRC 3 bytes at 8 us; Coded S8 is FEC block 1 (preamble, access address, CI,
+// TERM1: 376 us), then header, payload and CRC at 64 us a byte, and TERM2 (24 us).
+#define PKT_1M_US(n) (((n) + 10) * 8)
+#define PKT_S8_US(n) (720 + (n) * 64)
+#define LISTEN_1M_US 200  // after a connectable advert packet: the 150 us gap and long enough to hear a preamble
+#define LISTEN_S8_US 500
+#define ATT_L2CAP 7       // header bytes a network frame carries on the air (ATT 3, L2CAP 4)
+static uint16_t s_adv_len[2], s_adv_period_ms[2] = {130, 530};
+static SemaphoreHandle_t s_air_mu;
+static uint32_t s_air_at;  // host ms the schedule's airtime was last brought up to
+
+// The schedule's airtime since the last call: adverts and connection events (frames and scans are
+// counted as they happen).
+static void air_accrue(void)
+{
+    if (!s_air_mu) return;
+    xSemaphoreTake(s_air_mu, portMAX_DELAY);
+    uint32_t now = host_ms(), dt = now - s_air_at;
+    s_air_at = now;
+    if (s_synced && dt && dt < 600000) {
+        if (ble_gap_ext_adv_active(ADV_LEGACY) && s_adv_period_ms[ADV_LEGACY]) {
+            // ADV_IND on 37, 38, 39 (address 6 + data), each followed by listening for a request.
+            uint64_t tx = 3 * PKT_1M_US(6 + s_adv_len[ADV_LEGACY]), rx = 3 * LISTEN_1M_US;
+            stats_air(AIR_LEGACY, (uint32_t)(dt * tx / s_adv_period_ms[ADV_LEGACY]),
+                      (uint32_t)(dt * rx / s_adv_period_ms[ADV_LEGACY]));
+        }
+        if (ble_gap_ext_adv_active(ADV_CODED) && s_adv_period_ms[ADV_CODED]) {
+            // ADV_EXT_IND on 37, 38, 39 (extended header 7: flags, ADI, AuxPtr), then AUX_ADV_IND
+            // (extended header 10: flags, AdvA, ADI; then the data), then listening for a connect request.
+            uint64_t tx = 3 * PKT_S8_US(7) + PKT_S8_US(10 + s_adv_len[ADV_CODED]), rx = LISTEN_S8_US;
+            stats_air(AIR_CODED, (uint32_t)(dt * tx / s_adv_period_ms[ADV_CODED]),
+                      (uint32_t)(dt * rx / s_adv_period_ms[ADV_CODED]));
+        }
+        for (int i = 0; i < MAX_CONN; i++) {
+            conn_t *c = &s_conn[i];
+            struct ble_gap_conn_desc d;
+            if (!c->used || ble_gap_conn_find(c->h, &d) || !d.conn_itvl) continue;
+            // One empty packet each way per event; a peripheral only every latency+1 events.
+            uint64_t per = (uint64_t)d.conn_itvl * 1250 * (c->central ? 1 : d.conn_latency + 1);
+            uint32_t us = (uint32_t)((uint64_t)dt * 1000 * (c->coded ? PKT_S8_US(0) : PKT_1M_US(0)) / per);
+            stats_air(AIR_LINKS, us, us);
+        }
+    }
+    xSemaphoreGive(s_air_mu);
+}
+
+// A frame's own bytes (it takes the place of an empty packet in an event).
+static void air_frame(uint16_t conn, size_t n, bool rx)
+{
+    conn_t *c = conn_get(conn);
+    uint32_t us = (uint32_t)(n + ATT_L2CAP) * (c && c->coded ? 64 : 8);
+    stats_air(AIR_DATA, rx ? 0 : us, rx ? us : 0);
+}
+
+// A connect attempt is listening for the button's advert the whole time (scan window = interval).
+static uint32_t s_air_connect_at;
+static void air_connect_over(void)
+{
+    if (s_air_connect_at) stats_air(AIR_SCAN, 0, (host_ms() - s_air_connect_at) * 1000);
+    s_air_connect_at = 0;
+}
+
 // Builds adv data into an mbuf and hands it to the set (set_data frees the mbuf, success or not).
 static int set_adv_fields(uint8_t inst, const struct ble_hs_adv_fields *f, bool rsp)
 {
@@ -339,6 +415,7 @@ static int set_adv_fields(uint8_t inst, const struct ble_hs_adv_fields *f, bool 
         os_mbuf_free_chain(om);
         return rc;
     }
+    if (!rsp && inst < ADV_SETS) s_adv_len[inst] = OS_MBUF_PKTLEN(om);
     rc = rsp ? ble_gap_ext_adv_rsp_set_data(inst, om) : ble_gap_ext_adv_set_data(inst, om);
     if (rc) ESP_LOGW(TAG, "adv %d: set %s: %d", inst, what, rc);
     return rc;
@@ -365,6 +442,7 @@ static void adv_configure(void)
     p.itvl_max = s_slow ? BLE_GAP_ADV_ITVL_MS(2500) : BLE_GAP_ADV_ITVL_MS(150);
     p.tx_power = pwr;
     p.sid = ADV_LEGACY;
+    s_adv_period_ms[ADV_LEGACY] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;  // mean interval + mean 0-10 ms delay
     int rc = ble_gap_ext_adv_configure(ADV_LEGACY, &p, NULL, gap_event, NULL);
     if (rc) {
         ESP_LOGE(TAG, "legacy adv configure: %d", rc);
@@ -393,6 +471,7 @@ static void adv_configure(void)
     p.itvl_max = BLE_GAP_ADV_ITVL_MS(550);
     p.tx_power = pwr;
     p.sid = ADV_CODED;
+    s_adv_period_ms[ADV_CODED] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;
     rc = ble_gap_ext_adv_configure(ADV_CODED, &p, NULL, gap_event, NULL);
     if (rc) {
         ESP_LOGE(TAG, "coded adv configure: %d", rc);
@@ -552,6 +631,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
     }
     s_connecting = true;
     s_connecting_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
+    s_air_connect_at = s_connecting_at | 1;
     stats_connect(false);
     stats_scanlog(SL_CONNECT, (uint8_t)addr_node_id(a));
     ESP_LOGI(TAG, "connecting to button %04X (%d dBm, Coded)", addr_node_id(a), rssi);
@@ -655,6 +735,7 @@ static void scan_chain_check(void)
         int rc = ble_gap_conn_cancel();
         ESP_LOGW(TAG, "scan chain: connect pending %lu ms with no outcome (cancel: %d)", (unsigned long)(now - s_connecting_at), rc);
         s_connecting = false;
+        air_connect_over();
         heal = HEAL_CONNECTING;
     } else if (!s_connecting && ble_gap_disc_active() && now - s_scan_at > SCAN_MS + 2000) {
         int rc = ble_gap_disc_cancel();
@@ -688,6 +769,7 @@ static void phy_retry(void)
 
 static void param_check(struct ble_npl_event *ev)
 {
+    air_accrue();
     scan_chain_check();
     phy_retry();
     for (int i = 0; i < MAX_CONN; i++) {
@@ -815,7 +897,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (ev->connect.status != 0) {
             // Includes our own connect attempts timing out.
             ESP_LOGW(TAG, "connect failed: %d%s", ev->connect.status, was_connecting ? " (ours: scanning again later)" : "");
-            if (was_connecting) stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->connect.status);
+            if (was_connecting) {
+                stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->connect.status);
+                air_connect_over();
+            }
             s_connecting = false;
             if (was_connecting) scan_later(scan_gap_ms());
             advertise();
@@ -829,6 +914,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (ble_gap_conn_find(h, &d) == 0 && d.role == BLE_GAP_ROLE_MASTER) {
             if (s_connecting) stats_connect(true);
             stats_scanlog(SL_CONNECTED, 0);
+            air_connect_over();
             s_connecting = false;
             scan_later(scan_gap_ms());
         } else {
@@ -962,6 +1048,8 @@ static void host_task(void *arg)
 void ble_init(const char *name)
 {
     s_mu = xSemaphoreCreateMutex();
+    s_air_mu = xSemaphoreCreateMutex();
+    stats_set_accrue(air_accrue);
     s_q = xQueueCreate(8, sizeof(ble_msg_t));
     s_evq = xQueueCreate(16, sizeof(ble_ev_t));
 
@@ -1045,13 +1133,17 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
 {
     conn_t *c = conn_get(conn);
     if (!c) return BLE_HS_ENOTCONN;
+    int rc;
     if (c->central) {
         if (!c->net_h) return BLE_HS_ENOTCONN;
-        return ble_gattc_write_no_rsp_flat(conn, c->net_h, p, (uint16_t)n);
+        rc = ble_gattc_write_no_rsp_flat(conn, c->net_h, p, (uint16_t)n);
+    } else {
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(p, (uint16_t)n);
+        if (!om) return BLE_HS_ENOMEM;
+        rc = ble_gatts_notify_custom(conn, s_net_h, om);  // consumes om
     }
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(p, (uint16_t)n);
-    if (!om) return BLE_HS_ENOMEM;
-    return ble_gatts_notify_custom(conn, s_net_h, om);  // consumes om
+    if (rc == 0) air_frame(conn, n, false);
+    return rc;
 }
 
 size_t ble_frame_max(uint16_t conn)

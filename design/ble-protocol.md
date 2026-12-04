@@ -31,24 +31,36 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 5 | link (9 bytes) | read |
 | 6 | network frames | write, write without response, notify |
 | 7 | wake log (up to 248 bytes) | read |
-| 8 | radio stats (up to 508 bytes) | read |
+| 8 | radio stats (468 bytes) | read |
 | 9 | firmware: version, build date, build time, one per line (text) | read |
+| 10 (`5c0b000a-…`) | radio stats details and scan chain log (up to 152 bytes) | read |
 
-The control page uses 5 to 9. Characteristics 2–4 still work for talking to one button directly.
+The control page uses 5 to 10. Characteristics 2–4 still work for talking to one button directly.
 
 ## Radio stats
 
-Counters for auditing radio and awake time (src/stats.h, `stats_t`). Header: u8 version (1), u8 words per set
-(56), u16 0; then two sets of u32s: the last stretch with no phone link (from the last phone link going away, or
-the start, to the next phone link appearing; while none is connected, the stretch so far) and since the start.
-Each set: span ms, light-sleep wakes, awake ms, wake lengths in 8 bins (<0.5, <1, <2, <5, <10, <20, <50, 50+
-ms), network frames and bytes per link kind (button, phone; tx then rx), frames and bytes per frame type 1-6
-(tx then rx), Coded scans and their ms, connects to buttons tried and made, scans that ran their time, and due scans not
+Counters for auditing radio and awake time (src/stats.h). Characteristic 8, `stats_t` sets: header u8 version (2),
+u8 words per set (29), u8 sets (4), u8 0; then the sets, all since the start, split by what the button was
+doing: on (and peek), auto-off and off, each while no phone link and no USB host was connected, then the time
+with a phone link or a USB host (which keeps the chip awake), in any state. They add up to everything since the
+start. Each set, u32s: ms spent in it, light-sleep wakes, awake ms, wake lengths in 8 bins (<0.5, <1, <2, <5,
+<10, <20, <50, 50+ ms), network frames and bytes sent, received, bytes sent and received on phone links, Coded
+scans and their ms, and estimated airtime in ms, transmit then receive, for legacy adverts, Coded adverts,
+connection events, frame data and scans (including connect attempts).
+
+The airtime estimate comes from the schedule the button set up and the frames it sent and received, not the
+radio: per advert event its packets and the listening after each connectable one; per connection event one
+empty packet each way (a peripheral only every latency + 1 events); a frame's bytes on top, as it takes an
+empty packet's place; scans and connect attempts as receive time. Not counted: ramp-up, turnaround, retries,
+scan responses, events added to send data on a link with latency. Coded is counted as S8.
+
+Characteristic 10, `stats_detail_t`, since the start: header u8 version (1), u8 words (23), u16 0; frame bytes per
+frame type 1-6 (tx then rx), connects to buttons tried and made, scans that ran their time, due scans not
 started by reason (powered off, a connect in progress, connections full, a scan already active, start failed),
-and scan-chain repairs by the 5 s check (no scan scheduled, a connect that never reported, a scan that never
-ended). After the two sets, the scan chain log (RAM only, the last 13 steps): u8 count, u8 0, u16 now; then
-entries oldest first, each u16 time, u8 step, u8 arg (times in 100 ms units, wrapping; steps as stats.h SL_*). The button also logs the last
-minute's counts once a minute.
+scan-chain repairs by the 5 s check (no scan scheduled, a connect that never reported, a scan that never
+ended); then the scan chain log (RAM only, the last 13 steps): u8 count, u8 0, u16 now; entries oldest first,
+each u16 time, u8 step, u8 arg (times in 100 ms units, wrapping; steps as stats.h SL_*). The button also logs
+the last minute's counts once a minute.
 
 ## Wake log
 

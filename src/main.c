@@ -3551,6 +3551,7 @@ void app_main(void)
         if (s_radio) {
             ble_service(now);
             mesh_tick(now);
+            stats_power(s_pwr == PWR_AUTO ? STATS_AUTO : s_pwr == PWR_OFF ? STATS_OFF : STATS_ON, s_usb_lock_held);
             stats_log(now);
         }
         if (s_factory_off_at && (int32_t)(now - s_factory_off_at) >= 0) {
