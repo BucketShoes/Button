@@ -21,3 +21,5 @@ pcb/fp-info-cache
 
 # Flash dumps read from buttons (binary, per board)
 dumps/
+/pcb/larp-capture-timer - Shortcut.lnk
+/design/startup-fault-logs

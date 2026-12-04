@@ -234,3 +234,61 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 - **BLE trackers on flags and props,** as well as on players.
 - **Vulnerable only with enough nearby:** a button can be taken only when enough resources, flags or trackers
   are near it, or it becomes owned once a threshold is reached.
+
+
+## OTA
+over the air updates new firmware
+
+
+##  iTag ble trackers
+who is near what, rssi tracking, logging, map. given to players, attached to flags/resources/bosses. buttons (or seeed esp32c6 devboards, without the button) carried by players/bosses
+
+## different connection rates
+rework connection/scanning - more focus on connecting to the legacy endpoint, not just assume phone vs b utton by legacy vs coded, allow connecting on legacy to expand network; but still do occasional coded scans to find longer range (especially if you know another button exists/is running)
+rework auto-adapting rates to minimize airtime and keep sufficient range. especially 2M for initial sync catchup of network events for timeline.
+
+## networking
+networking scan/forming urgency should be based on how well connected it is - a lonely button should scan more, for longer. options for drop network/slow. e.g. if no line and no admins, lower interval. 
+manage total connections vs max count. reduce duplication to highly connected nodes. 
+allow double-connection to the same node, e.g. a passive s=8 link, plus an active 2M link - so you never fall off the network entirely (adverts might be enough as-is to just re-establish, but an unused s8 with long interval costs little, except max connections, and works instantly to reactivate at next interval; although a long coded scan might work just as well at advert interval rather than connection inteval, but costs establishment time).
+use 2M link on top of normal link to catchup spread - likely when first turned on, they are all nearby, AND also they are most out of date. the rest can just stay coded and just a temporary 7.5ms interval 2M phy for catchup.
+### drop network
+admin button for quiet network. spread the intent, then drop all mesh (non browser) connections. keep advertising occasionally but dont make outgoing (stop scans for network, but keep scanning for trackers, if enabled). one button can then connect in and wake, then that spreads a connecting and waking to advert-only buttons
+
+
+## holding
+bug: naming "hold" vs "owned" (broken again since timeline changes ) - hold is pressing, owned is team color
+
+fix: shouldnt reset from being held unless its released before next stage. ditto it shouldnt pause until its let go (i.e. reset will reset in stopped state, but shutdown will still be ticking, still on the original team when it turns back on)
+bug: line forming should always work if presses started together, regardless of the prweceeding hold durations in different modes. when in different modes, they dont count the same duration to reach reset - i.e. compare based on when the hold started, not based on when it reached pause/reset modes
+
+
+## misc 
+
+at also makes wierd sound on tap after stop
+optionbal freeze time for 30 sec after tap, even uncaptured, contested waits until free
+
+improve: harder accidental on while off; especially in shipping.; the buttons too easy to press
+
+feature: battery log/graph
+how long does it last, curve frojm previous runs, energy  estimstion from voltage
+
+
+bug:pause broke a line, parrtially attached, partlyv independent. 
+bug?:paradox spread might have reordered?
+improve: capture during looking at line on page dont update - add live color next to dropdown, live retake/advance number, etc - live setting beside editable setting. revert to apply it.
+improve: dragging buttons reordering in line happens too easily when just trying to scroll the page
+bug: line editing broken, failed state cant abolish the line. debug, but also add recovery for abolish and clear/rebuild. usually ok if just wait a moment without touching, but can get stuck, some buttons disagree, and line cant delete
+improve: batt peek shouldnt mess with ring colors, batt should stay in normal functionality for 2812's and only show displays (line peek shows line color)
+improve: when held, highlight more strongly on 7 seg
+feature: setting to allow/disallow paradox in lines. default disallow. paradoxes seem slightly broken as-is (2 captured at once, before the other became invulnerable - first started wins and other rejects mid hold vs started capture will allow capture and disjoint line)
+improve: maybe ditch hold to pause, or default longer, closer to reset, both longer holds. player pause not needed now timline rewind exists
+improve: adjacent capture in line should prevent auto-off, and should wake.
+improve/check: invulnerable counters for advance/retake should also prevent auto-off during last 61 sec, like normal counters
+improve: sound priorities - capture sound vs dings, especially on line, should be consistent. prefer win fanfare, then capture sound, then completion ding (vuln/invuln), then countdown ding. also on count-up mode near 10:00 and after won inconsistencies. when holding when capture ineligible, the beeps stagger/sounds disable mid way, when the led reaches 6 oclock theres a beep missing/muted
+test: external led string matches team/ring
+able to have more than 255 minutes on time. should be up to 24 hours at least. exponential encoding
+improve:better defaults, and more selective about what press and hold reset actually resets
+duration limited/cancel on release sounds should still play something even if cancelled before audio running
+when dropping excess mesh links, prefer links to line neibours, they matter soonest
+more actions in all - reset basic game modes, line, etc; all on work better - spread wake through legacy; move sound to the all buttons expando

@@ -19,8 +19,8 @@ void config_defaults(config_t *c)
     c->default_capture = 0;  // random
     // 80 % volume (-8 dB) and half LED brightness. A brown-out reset caps both at 50 % until changed
     // (see app_main): full volume can brown out on USB-only power (the 400 mA charger feeds VSYS).
-    c->volume = 80;
-    c->led_level = 128;
+    c->volume = 100;
+    c->led_level = 255;
     c->hold_ms = 3000;
     c->duration_ms[0] = c->duration_ms[1] = 10 * 60 * 1000;
     // Team 1 purple, team 2 yellow. The numbers don't look like that on a screen (they look pink and
