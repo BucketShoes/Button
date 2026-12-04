@@ -262,6 +262,7 @@ it's a whole place to start reading from.
 | 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most) |
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 46 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
+| 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.

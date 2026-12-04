@@ -97,9 +97,9 @@ are gone. "As built" at the end has the values and the choices made while buildi
   - any member whose latest hold event is a press or a stage is counted in (still held);
   - one whose result is a reset is confirmed; any other result (let go earlier, held on to power-off) drops it out;
   - the line is the group in node-id order.
-- **No deadline:** a late event ("I let go at 4 s: a capture, not a reset") changes the group whenever it arrives,
-  and every member works out the same new line. It's cheap to count every held button in and take it out if it
-  wasn't.
+- **Until it's confirmed:** a late event ("I let go at 4 s: a capture, not a reset") changes the group whenever it
+  arrives, and every member works out the same new line. It's cheap to count every held button in and take it out
+  if it wasn't.
 - **Separate lines:** groups whose presses weren't close together are separate lines, as now; a new line's number
   still avoids the numbers in use.
 - **The line's id stays put once formed** (its number and colour come from it, and people have seen them):
@@ -109,7 +109,15 @@ are gone. "As built" at the end has the values and the choices made while buildi
     on one line. ("More members wins" was the first idea, but a member heard of late proposes the whole group,
     itself included, so its proposal would always have the most and change the id.)
   - a member found later (its press was in the group but heard late) joins the line that's already there, without
-    changing its id.
+    changing its id;
+  - **confirmed:** at the end of its "LinE" display (15 s after it let go), the button whose proposal won logs the
+    line as it has it, latecomers included, as final. Every member takes that list as it is whenever it arrives, so
+    they all end up on exactly the same line, whatever order they heard things in (latecomers' order included).
+    After that, a late press doesn't join by itself: adding it is the admin's Lines. If the confirm never comes
+    (the proposer went out of range), each member stops forming 30 s after its own reset and keeps its own view; a
+    confirm that arrives later still sets the line, unless an admin has set it since. (Stopping each one at its own
+    next press, as first built, didn't line up in time at all: one member could take a latecomer another had
+    stopped listening for.)
 - **Order** at forming: by node id, as before. A member found later goes on the end, so no one already placed on
   the field by the number they showed has to move (slotting it in by node id would renumber the others). It gets
   the same line colour, so it looks like a founder; the "LinE" sweep down the line on each button may cycle only
@@ -169,7 +177,8 @@ are gone. "As built" at the end has the values and the choices made while buildi
   ended some other way (it went off) gets its result logged then.
 - **Forming:** each button keeps, per other button, the hold its forming is about: its latest press from before this
   button let go, so presses in the game afterwards (captures) don't take a member out. Presses more than 90 s from
-  this button's aren't looked at. Forming stays open (no deadline) until this button's next press or an admin's line.
+  this button's aren't looked at. Forming closes at the winning proposer's confirm (15 s after it let go), or 30 s
+  after this button's own reset without one, at its next reset, or at an admin's line.
   Owners by side of the line are set while nothing has happened since the reset; later changes keep owners.
 - **The others' state in the firmware** (for the line rules and forming): from their events as they arrive, and
   read back from the log (from each origin's latest snapshot) when the radio starts.

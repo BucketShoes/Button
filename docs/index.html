@@ -669,7 +669,7 @@ const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5,
 const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
 const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
-             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17 };
+             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17, CONFIRM: 18 };
 const SNAP_CAUSE = ["start", "every 30 min", "reset", "settings", "line", "hold to pause", "rewind", "page"];
 const SNAP_ADMIN = 7;
 const STAGE_NAME = ["", "capture point", "pause", "reset", "power off"];
@@ -1002,6 +1002,7 @@ const timeline = {
       case EV.SETTINGS: return n >= CONFIG_LEN ? `settings: ${["teams only", "one timer", "two timers"][u8(1)] || "mode " + u8(1)}, hold ${(u16(8) / 1000).toFixed(1)} s` : "settings";
       case EV.LINE: { const l = parseLine(e.d, origin); return l.id ? `in line ${lineNo(l.id)}: #${l.index} of ${l.n}` : "not in a line"; }
       case EV.PROPOSE: return `forming a line: proposes line ${lineNo(u16(0))} of ${u8(2)}`;
+      case EV.CONFIRM: return `line ${lineNo(u16(0))} confirmed: ${u8(2)} buttons, final`;
       case EV.STATUS: {
         const s = TL.parseStatus(e.d);
         return `status: battery ${s.batt}%${s.usb ? ", USB" : ""}${s.battLow ? ", low" : ""}${s.dimmed ? ", dimmed" : ""}, ` +

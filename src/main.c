@@ -498,6 +498,9 @@ typedef struct {
     int64_t prop_t;       // its latest forming proposal (0: none), and what it proposed
     uint16_t prop_id;
     uint8_t prop_n;
+    bool prop_final;      // its proposal was confirmed by it (EV_CONFIRM): the list is the line, as it is
+    bool conf_new;        // a confirm came in that hasn't been looked at yet
+    int64_t conf_t;
     uint16_t prop[LINE_MEMBERS];
     int64_t last_t;       // its newest event
 } peer_t;
@@ -611,6 +614,7 @@ static void apply_config(const config_t *in, uint32_t now);
 static bool powered_on(void);  // (s_pwr == PWR_ON; declared further down)
 static void tl_line(void);
 static void tl_propose(uint16_t id, const uint16_t *ids, int n);
+static void tl_confirm(void);
 static bool line_same(const line_t *a, const line_t *b)
 {
     return a->id == b->id && a->n == b->n && a->type == b->type && a->ends == b->ends && a->retake_s == b->retake_s &&
@@ -700,12 +704,22 @@ static void line_sounds(uint32_t now)
 // The line's id stays put once formed: at its reset each member proposes one (the group it saw, in node-id
 // order, the id from those); the earliest proposal from the group wins (then the lower id), and members it
 // didn't have (heard of later) go on the end. So a late member joins the line that's there, as the same line.
+// Then it's made final: the winning proposer confirms the line as it has it, latecomers included, at the end of
+// its "LinE" display (FORM_CONFIRM_MS), and every member takes that list as it is, whenever it comes. Without a
+// confirm (the proposer went out of range), each closes its forming FORM_CLOSE_MS after its own reset. After
+// that, joining is the page's Lines.
+#define FORM_CONFIRM_MS LINE_JOIN_SHOW_MS
+#define FORM_CLOSE_MS   30000
 static struct {
-    bool on;          // since this button's hold ended in a reset (until its next press, or an admin's line)
-    bool proposed;
+    bool on;          // since this button's hold ended in a reset (until the line's confirm, FORM_CLOSE_MS, its next
+                      // reset or an admin's line)
+    bool proposed, confirmed;
     bool dirty;       // a hold or forming event came in: work it out again
     int64_t until;    // network ms this button let go: presses after it aren't in its group
+    uint32_t at;      // local ms it let go
+    uint16_t winner;  // whose proposal is winning (0: none yet)
 } s_form;
+static int64_t s_line_admin_t;  // network ms an admin last set this button's line: confirms from before it are old
 static bool ep_counts(const peer_t *p)  // still held, or let go at the reset
 {
     if (p->admin || !p->ep_t) return false;
@@ -761,6 +775,7 @@ static bool id_in(uint16_t id, const uint16_t *ids, int n)
 // After a hold-reset, and again whenever a hold or forming event comes in: the line with the others that reset
 // with it (numbered in the order above; while nothing has happened since the reset, the first half team 1, the
 // rest team 2, a middle one either), or out of any line if it's alone.
+static void form_join(uint16_t id, const uint16_t *m, int mn, uint32_t now);
 static void form_update(uint32_t now)
 {
     s_form.dirty = false;
@@ -791,16 +806,31 @@ static void form_update(uint32_t now)
         if (!w || p->prop_t < w->prop_t || (p->prop_t == w->prop_t && p->prop_id < w->prop_id)) w = p;
     }
     if (!w) return;
-    line_t l = {.id = w->prop_id, .type = LINE_TUG, .ends = 1 | 2 << 4, .retake_s = LINE_RETAKE_S, .advance_s = LINE_ADVANCE_S};
+    s_form.winner = w->id;
+    if (w->prop_final) {  // confirmed: the line is that list, as it is
+        form_join(w->prop_id, w->prop, w->prop_n, now);
+        s_form.on = false;
+        return;
+    }
+    uint16_t m[LINE_MEMBERS];
+    int mn = 0;
+    for (int k = 0; k < w->prop_n; k++)
+        if (id_in(w->prop[k], g, n)) m[mn++] = w->prop[k];
+    for (int k = 0; k < n; k++)  // (g is in node-id order)
+        if (!id_in(g[k], w->prop, w->prop_n) && mn < LINE_MEMBERS) m[mn++] = g[k];
+    form_join(w->prop_id, m, mn, now);
+}
+
+// Into the line id with members m (or out of it, if this button isn't one, or it's 1 long).
+static void form_join(uint16_t id, const uint16_t *m, int mn, uint32_t now)
+{
+    line_t l = {.id = id, .type = LINE_TUG, .ends = 1 | 2 << 4, .retake_s = LINE_RETAKE_S, .advance_s = LINE_ADVANCE_S};
     if (in_line() && s_line.id == l.id) {  // (keeps settings an admin may have changed)
         l.type = s_line.type, l.ends = s_line.ends, l.retake_s = s_line.retake_s, l.advance_s = s_line.advance_s;
     }
-    for (int k = 0; k < w->prop_n; k++)
-        if (id_in(w->prop[k], g, n)) l.members[l.n++] = w->prop[k];
-    for (int k = 0; k < n; k++)  // (g is in node-id order)
-        if (!id_in(g[k], w->prop, w->prop_n) && l.n < LINE_MEMBERS) l.members[l.n++] = g[k];
-    if (l.n < 2) {
-        line_leave(now);
+    for (int k = 0; k < mn && k < LINE_MEMBERS; k++) l.members[l.n++] = m[k];
+    if (l.n < 2 || !id_in(mesh_id(), m, mn)) {
+        if (!in_line() || s_line.id == id || s_form.on) line_leave(now);
         return;
     }
     int owner = -1;
@@ -812,6 +842,35 @@ static void form_update(uint32_t now)
         if (in_line() && s_line.id == l.id && s_line.index == index && s_line.n == l.n && s_owner >= 0) owner = -1;  // (kept)
     }
     line_join(&l, owner, now);
+}
+
+// Forming's timers: the winning proposer confirms the line at FORM_CONFIRM_MS; without a confirm, forming closes at
+// FORM_CLOSE_MS. And a confirm that comes after this button stopped forming (it closed first, or was out of range)
+// is still the line, unless an admin has set this button's line since.
+static void form_tick(uint32_t now)
+{
+    if (s_form.on && s_form.proposed) {
+        uint32_t age = now - s_form.at;
+        if (!s_form.confirmed && age >= FORM_CONFIRM_MS) {
+            s_form.confirmed = true;
+            if (s_form.winner == mesh_id() && in_line()) {
+                tl_confirm();
+                s_form.on = false;
+            }
+        }
+        if (s_form.on && age >= FORM_CLOSE_MS) {
+            s_form.on = false;
+            ESP_LOGI(TAG, "forming closed without a confirm");
+        }
+    }
+    for (int i = 0; i < PEERS_MAX; i++) {
+        peer_t *p = &s_peers[i];
+        if (!p->conf_new) continue;
+        p->conf_new = false;
+        if (s_form.on || p->id == mesh_id()) continue;  // (forming: form_update takes it)
+        if (!in_line() || s_line.id != p->prop_id || p->conf_t <= s_line_admin_t) continue;
+        form_join(p->prop_id, p->prop, p->prop_n, now);
+    }
 }
 
 static int capture_target(void)
@@ -896,7 +955,6 @@ static void on_face_press(uint32_t now)
     s_snap.gp = s_game_paused;
     s_snap.gp_was = s_game_was_running;
     s_snap.owned_since = s_owned_since;
-    s_form.on = false;  // (a new hold: a new group, if it comes to that)
     s_hold_stage = HS_BUILD;
     s_hold_last_sec = 0;
     s_build_started = false;
@@ -950,11 +1008,20 @@ static void on_face_release(uint32_t held)
     } else {
         s_taps = 0;
     }
+    if (s_hold_stage == HS_RESET) {  // a new forming: every button's hold as it is now is the one it's about
+        s_form.on = false;
+        for (int i = 0; i < PEERS_MAX; i++) {
+            peer_t *p = &s_peers[i];
+            p->ep_t = p->press_t, p->ep_hold = p->hold, p->ep_result = p->result;
+        }
+    }
     tl_result(held);
     if (s_hold_stage == HS_RESET) {  // a reset: a line with the others that reset with it, or out of one
         s_form.on = true;
         s_form.until = mesh_net_ms64();
-        s_form.proposed = false;
+        s_form.at = now_ms();
+        s_form.proposed = s_form.confirmed = false;
+        s_form.winner = 0;
         s_form.dirty = true;
     }
     ESP_LOGI(TAG, "face release after %lu ms (taps %d)", (unsigned long)held, s_taps);
@@ -2296,6 +2363,7 @@ enum {
                       // u16 VSYS mV, u16 VBUS mV, u16 awake per mille, u8 phones, u8 n, n x (u16 node, i8 RSSI, u8 PHY)
     EV_ACTION = 16,   // (a page's) u16 target (MESH_ALL: every button), u8 ACT_*, then the command or the settings
     EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
+    EV_CONFIRM = 18,  // u16 id, u8 n, n x u16: its proposal won, and this is the line, final (latecomers included)
 };
 enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define ADMIN_DIRECT 0xFFFF  // a command from a page connected straight to the characteristic
@@ -2368,6 +2436,16 @@ static void tl_propose(uint16_t id, const uint16_t *ids, int n)
     b[2] = (uint8_t)n;
     for (int k = 0; k < n; k++) wr16le(b + 3 + 2 * k, ids[k]);
     tl_put(EV_PROPOSE, b, (uint8_t)(3 + 2 * n));
+}
+// The winning proposer, at the end of its "LinE" display: the line as it has it now is final.
+static void tl_confirm(void)
+{
+    uint8_t b[3 + 2 * LINE_MEMBERS];
+    wr16le(b, s_line.id);
+    b[2] = s_line.n;
+    for (int k = 0; k < s_line.n; k++) wr16le(b + 3 + 2 * k, s_line.members[k]);
+    tl_put(EV_CONFIRM, b, (uint8_t)(3 + 2 * s_line.n));
+    ESP_LOGI(TAG, "line %u confirmed: %d members", line_number(s_line.id), s_line.n);
 }
 
 // Status, logged when it changes: USB, dimmed, half the LEDs, the low battery warning, the phones and the links
@@ -2621,10 +2699,19 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     case EV_PROPOSE:
         if (n < 3) break;
         p->prop_t = t;
+        p->prop_final = false;
         p->prop_id = rd_u16(pl);
         p->prop_n = pl[2] > LINE_MEMBERS ? LINE_MEMBERS : pl[2];
         if (3 + 2 * p->prop_n > n) p->prop_n = (uint8_t)((n - 3) / 2);
         for (int k = 0; k < p->prop_n; k++) p->prop[k] = rd_u16(pl + 3 + 2 * k);
+        break;
+    case EV_CONFIRM:
+        if (n < 3 || rd_u16(pl) != p->prop_id) break;  // (only its own proposal)
+        p->prop_n = pl[2] > LINE_MEMBERS ? LINE_MEMBERS : pl[2];
+        if (3 + 2 * p->prop_n > n) p->prop_n = (uint8_t)((n - 3) / 2);
+        for (int k = 0; k < p->prop_n; k++) p->prop[k] = rd_u16(pl + 3 + 2 * k);
+        p->prop_final = p->conf_new = true;
+        p->conf_t = t;
         break;
     case EV_ACTION:
         p->admin = true;
@@ -2632,7 +2719,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     default:
         break;
     }
-    if (type == EV_PRESS || type == EV_STAGE || type == EV_RESULT || type == EV_BOOT || type == EV_PROPOSE)
+    if (type == EV_PRESS || type == EV_STAGE || type == EV_RESULT || type == EV_BOOT || type == EV_PROPOSE || type == EV_CONFIRM)
         s_form.dirty = true;
 }
 
@@ -2865,7 +2952,8 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             }
             l.n = (uint8_t)m;
             if (owner > 2 || owner < -1) owner = -1;
-            s_form.on = false;  // (an admin's line replaces any forming)
+            s_form.on = false;  // (an admin's line replaces any forming, and any confirm still on its way)
+            s_line_admin_t = mesh_net_ms64();
             if (!l.id || !line_join(&l, owner, now)) {
                 if (in_line() && (!l.id || s_line.id == l.id)) line_leave(now);
             }
@@ -3942,6 +4030,7 @@ void app_main(void)
         tl_watch(0);
         if (in_line() && s_pwr == PWR_ON && s_winner < 0) line_sounds(now);
         if (s_form.on && s_form.dirty && s_tl_on) form_update(now);
+        if (s_tl_on) form_tick(now);
         game_tick(now, dt);
         if (s_tl_on) {
             static uint32_t next_st;
