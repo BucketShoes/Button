@@ -23,7 +23,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Start-up fault investigation | [design/startup-fault-investigation-notes.md](design/startup-fault-investigation-notes.md) |
 | Sound synthesis and output | [design/audio.md](design/audio.md) |
 | Lines and the event timeline | [design/lines-timeline.md](design/lines-timeline.md) |
-| Moving all state to events (next stage) | [design/event-sync.md](design/event-sync.md) |
+| All state as events (built) | [design/event-sync.md](design/event-sync.md) |
 | Wi-Fi and remote-access options | [design/wifi.md](design/wifi.md) |
 | This index | [INDEX.md](INDEX.md) |
 
@@ -75,7 +75,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **New notes:** by the kind of idea, in the matching section.
 
 ### design/ble-network.md
-- **Kind:** design for the BLE button network.
+- **Kind:** design for the BLE button network (its streams, commands and relaying were replaced by events: see design/event-sync.md).
 - **Holds:** goals; radio plan; implementation rules; identity; network time; streams and commands; sync and relaying; the admin page; airtime and scaling figures; build stages; player tracking; ideas; open questions.
 - **New notes:** radio in *Radio plan*; streams and commands in *State and commands*; relaying in *Sync and suppression*; page behaviour in *Admin page and app*; figures in the airtime or scaling section; unknowns in *Open questions*; untested ideas in the *Ideas* section.
 
@@ -101,9 +101,9 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **New notes:** time rules in *Time*; line rules in *Lines*; forming in its section; page controls in *Page*; logged events in *Timeline*.
 
 ### design/event-sync.md
-- **Kind:** design for the next network stage: all state moved by events (no latest-wins streams).
-- **Holds:** why; what's agreed; what each stream becomes; passing events on; holds; lines; admin actions; the page; order of work; implementation notes (to be removed once built).
-- **New notes:** decisions in *Agreed* or their topic's section; build details in *Implementation notes*.
+- **Kind:** design for how the network moves state: all of it as events (no latest-wins streams), built 2026-12-05.
+- **Holds:** why; what's agreed; what each stream became; passing events on; holds; lines; admin actions; the page; order of work; as built (values and choices made while building, what's not done).
+- **New notes:** decisions in *Agreed* or their topic's section; build details in *As built*.
 
 ### design/wifi.md
 - **Kind:** option study for reaching the network without a BLE browser.

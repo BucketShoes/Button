@@ -1,9 +1,9 @@
 # Everything as events: the next stage
 
-Design, 2026-12-05. Not built yet. It follows the timeline (`design/lines-timeline.md`, "Timeline"), which already
-logs every button's events and passes them on in order. This stage makes that the only way state moves: the
-latest-wins streams and most of the summaries go. The section at the end, "Implementation notes", is for building
-it and is to be removed once it's built.
+Design, 2026-12-05; built the same day (steps 1 to 4 of the order of work; step 5 is for later). It follows the
+timeline (`design/lines-timeline.md`, "Timeline"), which already logged every button's events and passed them on
+in order. This stage makes that the only way state moves: the latest-wins streams, the commands and the summaries
+are gone. "As built" at the end has the values and the choices made while building it.
 
 ## Why
 
@@ -92,7 +92,8 @@ it and is to be removed once it's built.
   the list. Shown the same way ("3rd"); a button joining late or leaving is an edit of the list.
 - **Forming by holding:** every button works out the same answer from the same hold events, so no button is in
   charge and none has to be reachable:
-  - presses that started close together (within 1.25 s, by their timeline times) are a group;
+  - presses that started close together (each within 1.25 s of the one before, by their timeline times) are a
+    group (a chain, so every member works out the same groups);
   - any member whose latest hold event is a press or a stage is counted in (still held);
   - one whose result is a reset is confirmed; any other result (let go earlier, held on to power-off) drops it out;
   - the line is the group in node-id order.
@@ -103,14 +104,16 @@ it and is to be removed once it's built.
   still avoids the numbers in use.
 - **The line's id stays put once formed** (its number and colour come from it, and people have seen them):
   - at its reset, each member logs a line event: the id (from the group it saw, as now) and the members in order;
-  - if two members saw different groups (an event arrived late), their line events disagree; every button applies
-    the same rule to pick one (proposed: more members wins, then the lower id), and the others take it, so they
-    end up on one line;
+  - if two members saw different groups (an event arrived late), their proposals disagree; every button applies
+    the same rule to pick one, the earliest proposal (then the lower id), and the others take it, so they end up
+    on one line. ("More members wins" was the first idea, but a member heard of late proposes the whole group,
+    itself included, so its proposal would always have the most and change the id.)
   - a member found later (its press was in the group but heard late) joins the line that's already there, without
     changing its id.
-- **Order** at forming: by node id, as now. **Proposed:** a member found later goes on the end, so no one already
-  placed on the field by the number they showed has to move. (Slotting it in by node id would renumber the
-  others.)
+- **Order** at forming: by node id, as before. A member found later goes on the end, so no one already placed on
+  the field by the number they showed has to move (slotting it in by node id would renumber the others). It gets
+  the same line colour, so it looks like a founder; the "LinE" sweep down the line on each button may cycle only
+  the founders on some, which is fine.
 - **The same machinery later for "hold two buttons together to capture":** the capture sounds less final until
   the other button's press is seen, and the result is confirmed from the events.
 
@@ -121,14 +124,17 @@ it and is to be removed once it's built.
   deadline except identifying one button (see *Agreed*).
 - **The button's own event** records the result (as now: "owner set by admin X"), so the timeline shows what the
   admin did and what each button then did.
-- **A rewind is one action** with every button's state in it, not one command per button.
+- **A rewind is an action per button,** sent together (the pause, the lines as they were, the mode, then each
+  button's state). One action with every button's state in it doesn't fit an event (100 bytes at most, a Coded
+  frame), and it doesn't need to: as events, none of them can be dropped.
 
 ## Page
 
 - Reads all state from the events: the overview, the cards and the lines come from the same replay as the
   timeline. No hot items.
 - Shows a hold's stages as it goes, marked unconfirmed until its result.
-- Sends admin actions as events. Shows an action as pending until the button it's for has logged doing it.
+- Sends admin actions as events. Shows an action as "sending…" in the event list until it's back from the network
+  (in the network, so it reaches every button); the button's own events then show what it did.
 
 ## Order of work
 
@@ -139,38 +145,37 @@ it and is to be removed once it's built.
 4. Line membership as a list; forming from press times.
 5. Later: holding back events a neighbour gets directly.
 
-## Implementation notes (remove once built)
+## As built
 
-- **Why commands drop now** (`src/mesh.c`): they expire 10 s after the page sends them (`CMD_TTL`, page); a button
-  holds at most 4 waiting for a missing earlier one (`PEND_N`), keeps 8 per admin to pass on (`LOG_N`), and acts on
-  8 per pass (`EXEC_N`); a missing one is skipped after 10 s (`GAP_SKIP_MS`); and a new link assumes the other side
-  already has every command (`link_get` sets `cmd_sent` to `cmd_h`). A rewind is 1 + N commands (1 + 2N with mode
-  changes); saving a line is one per member. Trying again too soon can leave one button with a wrong state until it
-  reconnects.
-- **Why forming fails now** (`holders_watch`, `holders`, `line_form` in `src/main.c`): it reads other buttons'
-  holds from their hot items (latest-wins), and needs each one's reset stage to be seen within 10 s of this one's,
-  1.5 s after this one's reset (`FORM_WAIT_MS`). The reset comes at the hold time + 9 s, plus the capture call
-  (`s_hold_shift`) only if the press captured, so buttons with different hold times, or a denied press in a line,
-  reach it seconds apart.
-- **Where hot is read now:** in the firmware, the line rules (`line_node`: a neighbour's owner and
-  `owned_since`) and forming (`holders_watch`); in the page, `Btn.onItem` (stream 0) for the overview and cards,
-  and `lines` for owners. The demo makes hot items too (`docs/demo.js`).
-- **Sizes:** `TLOG_PL_MAX` is 24 B and `ITEM_MAX` 64 B; a settings event (46 B of config, the line, up to 24 members)
-  needs about 110 B. Coded frames are 120 B at most (`FRAME_MAX_CODED`), less 6 B of frame header and 8 B of item
-  header: so either a member list split over two events, or a cap on the members in one event. The record length
-  byte allows up to 255 B.
-- **Event types now** (`src/main.c`, "timeline"; table in `design/ble-protocol.md`): 0 snapshot, 1 capture, 2
-  owner set, 3 clock set, 4 run, 5 game pause, 6 win, 7 press, 8 release (already the held ms and stage), 9 power,
-  10 boot, 11 time jumped. New: stage reached, status, settings, line, admin action.
-- **What the link tracking already does:** each link's cursor (`ev_link_t` in `src/mesh.c`) already keeps, per
-  origin, the newest the other side has (from what was sent or received), and only sends in sequence. Removing the
-  relay rule for events is removing the `has_fresh_link` skip in `ev_fill` and the cursor going back on a summary.
-- **Protocol:** page and firmware change together; bump `PROTO_VERSION` and the frame version.
-- **Line id now:** `line_id_of` in `src/main.c` is a CRC of the members' ids, and the number and colour are the id
-  mod 6; forming steps the id past numbers in use (`line_form`).
-- **Power off now:** `mesh_set_off` drops button links `OFF_DROP_MS` (3 s) after going off, so the result event has
-  time to go out if it's logged before `power_set(PWR_OFF)`.
-- **Still to decide while building:** the exact group rule for forming (within 1.25 s of the earliest press, or of
-  any member); the merge rule for disagreeing line events, and whether late members go on the end; the battery
-  step; the identify-one deadline; whether a direct write to the old command characteristic stays (pages from
-  before this stage).
+- **Protocol:** frame version 2, protocol version 4; page and firmware change together. Frames: hello, items (events
+  only), heartbeat, event summary, log request (`design/ble-protocol.md`, "Network"). An event is at most 100
+  bytes of data (`TLOG_PL_MAX`), which a Coded frame fits.
+- **Links:** each side lists what it has when a link comes up; the heartbeat carries a hash of the list, and the
+  lists are exchanged again only after 30 s of disagreement. The old relay rule is gone: every event goes over every
+  link.
+- **A page's events** enter at the active link with an anchor (the newest of its own it has seen come back), so a
+  button takes them only joined on to what it has; the page sends them again every 2 s until they come back. Its
+  origin id is kept across reloads; its first event each session is a snapshot (cause 7), so any button can place it.
+- **Deadlines:** none, except identifying one button: 3 s. An action from before a button's current start (less a
+  minute, moved on with its network time jumps) is history and isn't carried out: a button that joins mid-game
+  doesn't replay the evening's actions, while one that was out of range (still running) or restarted gets what it
+  missed.
+- **Status:** logged when the flags (USB, dimmed, half the LEDs, low battery), the phone count or the links change;
+  the battery when it has moved 2 % (at most once a minute). Uptime, the restart counts and the deep-sleep wake
+  details went: the start event has the restart reason and count, and the wake log (characteristic 7) the wakes.
+- **Snapshots** are followed by the settings, the line and the status, so a reader starting at one has everything.
+- **Holds:** the game state of a hold is logged at its result (the snapshot it would have written waits too); the
+  capture event says how long ago it was taken, so the line lockouts still count from the capture point. A hold that
+  ended some other way (it went off) gets its result logged then.
+- **Forming:** each button keeps, per other button, the hold its forming is about: its latest press from before this
+  button let go, so presses in the game afterwards (captures) don't take a member out. Presses more than 90 s from
+  this button's aren't looked at. Forming stays open (no deadline) until this button's next press or an admin's line.
+  Owners by side of the line are set while nothing has happened since the reset; later changes keep owners.
+- **The others' state in the firmware** (for the line rules and forming): from their events as they arrive, and
+  read back from the log (from each origin's latest snapshot) when the radio starts.
+- **Page:** every card, the lines and the timeline come from replaying the events. A button is live when it's
+  reachable: linked to this page, or in a reachable button's latest list of links. Others are shown only if they
+  logged something in the last 2 hours (the log can hold last week's buttons). Rewind can now cross line changes:
+  the lines go back to as they were.
+- **Not done:** holding back events a neighbour gets directly (step 5, maybe from 10 or so buttons); the page
+  doesn't show per button whether an action has been carried out, only that it's in the network.

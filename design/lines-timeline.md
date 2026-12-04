@@ -94,8 +94,8 @@ items replaced.
   reset, settings change, line change and hold-to-pause, so the page never rebuilds across a mode change.
 - **Catch-up has no time limit:** a sender looks through its own log and sends what's missing, for each origin
   starting at one of its snapshots. A button's catch-up goes back 64 KB of log at most (size, not time).
-- **Hot items are to be replaced** by snapshots and events, not relayed alongside them: the next stage, with
-  status, settings and admin commands as events too (`design/event-sync.md`).
+- **Hot items were replaced** by snapshots and events (built 2026-12-05), with status, settings, lines and admin
+  actions as events too (`design/event-sync.md`).
 - **Events, game state first:** capture, owner set (by an admin), clock set, start, pause, game pause, game
   resume, win, win undone. Then hold started, hold released (with the held time: "released at 2.3 s"), power,
   start (boot), time jumped. A settings change is a snapshot, with no detail of the settings.

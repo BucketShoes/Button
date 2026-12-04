@@ -94,7 +94,7 @@ static const char *TAG = "button";
 #define DISP_DIM         4     // un-highlighted display: half of the highlighted one
 #define DISP_IDLE        6
 
-#define PROTO_VERSION    3
+#define PROTO_VERSION    4
 
 static const rgb_t WHITE = {255, 255, 255};
 // Uncaptured: a pale mint green, unlike any team colour and unlike the white used for counts.

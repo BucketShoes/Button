@@ -1,4 +1,4 @@
-# BLE protocol (version 3)
+# BLE protocol (version 4)
 
 The button is a BLE peripheral with two connectable advertising sets:
 
@@ -163,12 +163,12 @@ The first byte is the opcode.
 | 12 | | restore default settings |
 | 13 | | power off |
 | 14 | | power on |
-| 15 | | reboot (settings kept) |
+| 15 | | reboot (settings kept), after about 1.5 s (so the network passes it on) |
 | 16 | | game pause: stop the clocks, remembering whether they were running |
 | 17 | | game resume: undo a game pause (runs again only if it was running before) |
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
 | 19 | | (removed: was the awake LED switch, now config byte 11) |
-| 20 | u16 id, u8 index, u8 n, u8 type, u8 ends, u16 retake s, u16 advance s, i8 owner | put the button in a line (id 0: out of its line, back to its own mode). type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
+| 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 
 Sound ids:
@@ -195,14 +195,15 @@ The game sounds (0, 1, 2, 7 and the build-ups) follow the sound set (config byte
 There is no pairing or PIN yet, so anyone with the page can connect, and a command sent to one button reaches
 them all.
 
-While off, the button only advertises legacy, slowly (every 2–2.5 s, +6 dBm), so the page can still connect directly. It stops the Coded adverts and scans, and about 3 s after turning off (time for the others to hear it is off) it drops its links to other buttons and refuses new ones; phone connections stay, asked for a 400–500 ms interval instead of 30–50 ms (checked every 5 s and asked again, up to 3 times per change between on and off, if a link is outside the interval it should have). So an off button drops out of the network: other buttons show its last state ("off") until it goes stale, and it can only be woken or powered on over a direct connection or with its lid. Identify, battery and play sound wake it briefly (peek), which also lets it rejoin the network while peeking. Other commands just change its state, and power on turns it on.
+While off, the button only advertises legacy, slowly (every 2–2.5 s, +6 dBm), so the page can still connect directly. It stops the Coded adverts and scans, and about 3 s after turning off (time for the others to hear it is off) it drops its links to other buttons and refuses new ones; phone connections stay, asked for a 400–500 ms interval instead of 30–50 ms (checked every 5 s and asked again, up to 3 times per change between on and off, if a link is outside the interval it should have). So an off button drops out of the network: the others have its last events ("off"), and it can only be woken or powered on over a direct connection or with its lid. Identify, battery and play sound wake it briefly (peek), which also lets it rejoin the network while peeking. Other commands just change its state, and power on turns it on.
 
 ## Network
 
-Every button holds the latest state, status and settings of every button it has heard of, and passes them on.
-Each button is the authority on its own; admins never write another button's state, they send commands. A phone
-connected to any one button sees, and can control, the whole network. The design notes are in
-`design/ble-network.md` in the repository.
+Everything a button says about itself is an event, logged in its timeline (a flash ring) and passed on: every
+event crosses every link once, each origin's in its own order. What admins do is an event too, from the page's
+own origin; each button carries out the ones for it, in order, whenever they reach it. A phone connected to any
+one button sees, and can control, the whole network. The design is in `design/event-sync.md` (and
+`design/ble-network.md` for the links) in the repository.
 
 ### Frames
 
@@ -210,108 +211,101 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | frame version (1) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 4 summary, 5 event summary, 6 log request |
+| 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
 - **Hello:** u16 node or origin id, u8 kind (1 button, 2 admin), u8 flags (bit0: this admin link is *active*).
   A phone sends one after subscribing, and again to switch between active and passive. The button answers with
   its own hello, which tells the phone its node id. Button links exchange hellos too.
-- **Items:** any number of `u16 origin, u8 stream, u32 version, u8 len, payload`.
-- **Heartbeat:** u32 digest (to phones: 0). Sent once a second on every link, active or passive.
-- **Summary:** u8 flags (bit0 first part, bit1 last part), then entries of `u16 id, u8 kind, u32 version[3]
-  (hot, status, config; 0 = none), u16 last command seq`. It says what the sender has, so the receiver sends what
-  is missing; anything not listed by the last part is taken to be missing.
-- **Event summary:** u8 flags (as the summary), then entries of `u16 origin, u32 the low 32 bits of the newest
-  event time held from it`. It says what the sender has of the event stream (below); anything not listed by the last
-  part is taken to be missing. Buttons send it with their summary; a page sends it whenever it makes a link active,
-  and gets events only after that.
+- **Items:** any number of `u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len,
+  payload`. Events only (below).
+- **Heartbeat:** u32 a hash of the sender's event summary (to phones: 0). Sent once a second on every link, active
+  or passive. If two buttons' hashes still differ after 30 s (not just events on their way), they send each other
+  their event summaries again: a safety net, not part of the normal flow.
+- **Event summary:** u8 flags (bit0 first part, bit1 last part), then entries of `u16 origin, u32 the low 32 bits of
+  the newest event time held from it`. It says what the sender has; anything not listed by the last part is taken to
+  be missing. Buttons send it once when a link comes up (and again after a heartbeat mismatch); a page sends it
+  whenever it makes a link active, and gets events only after that. From then on each side sends the other whatever
+  it has that's newer, oldest first.
 - **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
   before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
 
-### Streams
+### Events
 
-| Stream | Payload | Sent |
-|---|---|---|
-| 0 hot | game state (below) | on change, and every 10 s |
-| 1 status | status (below) | every 30 s, and when the button's links or phone count change |
-| 2 config | `config_t` (46 bytes, as characteristic 3), then its line (12 bytes, below) | on change |
-| 3 command | command (below) | from admins only |
-| 4 event | type and data (below) | in order per origin, from the timeline log |
-
-For streams 0–2 the highest version wins; versions start with the button's boot count in the top byte, so a
-rebooted button's items are newer. Commands are numbered per admin and taken strictly in order, each once: a later
-one waits up to 10 s for a missing earlier one.
-
-**Hot** (25 bytes): u32 network ms when generated, u8 flags (as the state characteristic), i8 owner, i8 winner,
-i8 target, u8 hold stage, u16 held ms, i32 ×2 clocks, u8 power, u8 flags2, u32 network ms the owner last changed (moved on by the time it wasn't running since, so now minus this is how long the owner has held it running)
-(a line's retake and advance times count from it). The clocks and held time are as of the timestamp; receivers
-extrapolate while running or held.
-
-**Line** (after the config): u16 id (0 = not in a line; random, shared by the line's buttons; its number 1–6 and
-colour are id mod 6; forming steps the id on past a number another line in the network uses), u8 index (1..n), u8 n, u8 type (0 tug-of-war, 1 forge-a-path), u8 ends (low nibble: the team
-beyond #1, high nibble: beyond #n; 0 none, 1, 2), u16 retake s, u16 advance s, u8 the mode it had before joining,
-u8 its team after a reset while in the line (0 uncaptured, 1, 2). A team can take a button in a line when it owns a neighbour (or the end beyond it), the button isn't already
-theirs (and, forge-a-path, isn't owned at all), the retake time has passed since the button's own capture, and the
-advance time since that neighbour's. A neighbour never heard from doesn't block.
-
-**Status** (28 bytes, then the links): u32 network ms, u16 VSYS mV (not read while off), u16 VBUS mV (0 without USB), i16 battery % (while off, from
-the last rest reading), u16 battery mV,
-u8 phone connections, u8 last restart reason, u32 s since the last restart, u32 restarts since power-on (as in the state), u16 raw VSYS ADC average
-(0..4095), u16 VSYS ADC pin mV (VSYS is twice this), u16 time awake since the last status in per mille (light
-sleep the rest), then u8 n and n × (u16 node id,
-i8 RSSI, u8 PHY) for each other button it has a working link to (6 at most). Then 8 more bytes (from this firmware
-on; older pages ignore them): u16 deep-sleep wakes since the last restart, u8 what woke the last one (0 other, 1 the
-battery-check timer, 2 a lid press, 3 USB, 4 the ext1 wake with no pin flagged), u8 0, u32 s since that wake.
-
-**Event** (stream 4): the version is the low 32 bits of the event's network ms (unique per origin), the payload u8
-type, then its data. A snapshot's data starts with the high 40 bits of its time; every other event is placed as the
-first time at or after the one before it from the same origin, so a receiver takes an origin's events only in order
-and from a snapshot. Every button keeps every button's events (`design/lines-timeline.md`, "Timeline").
+The payload is u8 type, then its data. The time is the item's version (the low 32 bits of network ms, unique per
+origin); a snapshot's data starts with the high 40 bits of its time, and every other event is placed as the first
+time at or after the one before it from the same origin. So a receiver takes an origin's events only in order, and
+from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to (a
+button's catch-up goes back 64 KB of the log at most). Every button keeps every button's events
+(`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line and the status, so
+it's a whole place to start reading from.
 
 | Type | Event | Data |
 |---|---|---|
-| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset, 3 settings, 4 line, 5 hold to pause, 6 rewind), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms; 0 unknown), u16 admin |
-| 1 | captured (a hold) | i8 team; also running, and out of any game pause |
+| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset, 3 settings, 4 line, 5 hold to pause, 6 rewind, 7 a page's own: nothing else follows), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms, moved on by the time it wasn't running, so now minus this is how long the owner has held it running; 0 unknown), u16 admin |
+| 1 | captured (a hold) | i8 team, u16 ms since it was taken (logged at the hold's result); also running, and out of any game pause |
 | 2 | owner set by an admin | i8 owner, u16 admin |
 | 3 | clock set by an admin | u8 team, i32 the value after it, u16 admin |
 | 4 | started or stopped | u8 running, u16 admin |
 | 5 | game pause or resume | u8 paused, u8 was running, u16 admin (a resume runs it if it was running and isn't won) |
 | 6 | win | i8 winner (−1: undone); a win stops it |
 | 7 | lid pressed | i8 the team it's for, u8 flags (bit0 a line says no, bit1 game paused, bit2 won) |
-| 8 | lid let go | u16 ms held, u8 stage reached (0 build-up, 1 captured, 2 paused, 3 reset, 4 power off) |
+| 8 | hold result (let go) | u16 ms held (the button's own clock), u8 stage reached (0 build-up, 1 capture point, 2 pause, 3 reset, 4 power off), u8 result: 0 nothing, 1 capture, 2 pause, 3 reset, 4 power off (older firmware: no result byte) |
 | 9 | power | u8 (0 on, 1 peek, 2 off, 3 auto-off) |
-| 10 | start (boot) | u8 restart reason, u32 restarts since power-on |
+| 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
 | 11 | network time jumped | u32 ms (to take out of a running clock's time) |
+| 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
+| 13 | settings | `config_t` (46 bytes, as characteristic 3) |
+| 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
+| 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most) |
+| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 46 bytes), then the data |
+| 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 
-Admin: the origin id of the page that sent the command, 0xFFFF for a page connected straight to the button's
+Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.
 
-**Command:** u16 the button it entered the network at, u32 expiry (network ms), u16 target node (0xFFFF = all),
-u8 kind (0 = an opcode and its arguments as for characteristic 4, 1 = a 46-byte config write), then the data. A
-command past its expiry is still passed on but not acted on.
+When each is logged:
+
+- **Game state:** by comparing it with what was last logged, after anything that may change it; a hold's at its
+  result (it's played and shown as it goes, but only final when it's let go). Held on to power off, nothing of the
+  hold happened: the game is as it was at the press, still running, and the result is logged before it goes off.
+- **Status:** when the flags, the phones or the links change, and the battery when its percent has moved 2 or more
+  (at most once a minute).
+- **Settings and line:** on every change, and after every snapshot.
+
+**Admin actions** are carried out by the button(s) they're for, in the page's order, whenever they arrive: there's
+no deadline, except identifying one button (not more than 3 s late, as a late flash can be taken for another).
+Identify all is at the network time it names, or at once if that's past. An action from before the button's
+current start (less a minute) is history: the button wasn't there for it, and it isn't carried out. The button's
+own events record what it did ("owner set by admin X").
+
+**Lines** are a list of members in order; a button's place is where it is in the list. A team can take a button in a
+line when it owns a neighbour (or the end beyond it), the button isn't already theirs (and, forge-a-path, isn't owned
+at all), the retake time has passed since the button's own capture, and the advance time since that neighbour's
+(each from the owner-changed time in its events). A neighbour never heard from doesn't block. The id is random or
+from the members, shared by the line's buttons; its number 1–6 and colour are id mod 6. Command 20 sets a whole
+line at once. Forming by holding: see `design/event-sync.md`, "Lines".
 
 ### Network time
 
 Each button keeps `network ms = its own ms + an offset`, and moves the offset forward whenever a button's frame
 shows a later time, so all buttons settle on the furthest-ahead clock. Inside a button it's 64-bit; frames and
 items carry the low 32 bits. A button carries it across deep sleep and every reset but a power-on (with the LP
-timer, so it adds the time away), so it keeps counting while a button sleeps. After a power-on it starts from just after the newest event in its
-timeline log (0 if it has none), until it hears a button that's further ahead. Phones take it from the button they're connected to
-and use it to set command expiry (now + 10 s) and to tell how old an item is.
-
-### Relaying
-
-A button passes an item on to a neighbour unless that neighbour has a working direct link to the item's origin
-(by the neighbour's own status), or, for commands, to the button the command entered at. With every button in
-range of every other, nothing is relayed. If two heartbeat digests stay different for 2.5 s, the two buttons
-exchange summaries and send each other what's missing.
+timer, so it adds the time away), so it keeps counting while a button sleeps. After a power-on it starts from just
+after the newest event in its timeline log (0 if it has none), until it hears a button that's further ahead. It only
+places events in time; what a button times (a hold, a lockout) is on its own clock. Phones take it from the button
+they're connected to.
 
 ### Phones
 
-A phone can be connected to several buttons. One link is active and gets every item; the rest are passive and
+A phone can be connected to several buttons. One link is active and gets every event; the rest are passive and
 only get heartbeats. When the active link goes quiet the page makes another one active (a hello with bit0 set)
-and sends a summary, so it gets only what it missed. Commands go through the active link with the page's own
-random origin id and a sequence number; if a write fails it's sent again through another link, and the buttons
-act on it once.
+and sends its event summary, so it gets only what it missed.
+
+A page's own events (its actions) go through the active link, with the page's origin id (kept across reloads). Each
+frame starts with the anchor, the newest of its events it has seen come back from the network, and the button takes
+them only joined on to what it has (or starting at a snapshot): a frame that doesn't join on is left, and the page
+sends it again every 2 s until its events come back, through whichever link is active. So none is lost or carried
+out twice. A page's first event each session, and the first after half an hour, is a snapshot (cause 7).

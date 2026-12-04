@@ -1,6 +1,10 @@
 # All-BLE button network: plan
 
 Internal design notes, kept out of `docs/` because that folder is the public GitHub Pages site.
+
+Since 2026-12-05 the network moves everything as events: the latest-wins streams, the commands, the summaries
+and the relay rule described below were replaced (`design/event-sync.md`). The radio, links and network time
+here still hold.
 This covers admin one-to-many control and game state. Player tracking comes at the end, as a later stage.
 
 ## Goals
