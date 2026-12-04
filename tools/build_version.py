@@ -1,9 +1,10 @@
 # PlatformIO pre-script: keeps the app's build info (esp_app_desc_t: version, date, time) current.
 #
-# IDF takes the version (git describe --always --tags --dirty) when CMake configures, and the
+# The version (CMakeLists.txt: "g" + git describe --always --dirty --abbrev=10 --exclude=*, the commit
+# hash and "-dirty", never a tag) is taken when CMake configures, and the
 # PlatformIO builder only reconfigures when sdkconfig or a CMakeLists.txt changes. So without this
 # the version and build time stayed at the first configure (8bd3d3b-dirty, Nov 23) on every build,
-# and the boot log and the image looked like old firmware. When git describe has changed since the
+# and the boot log and the image looked like old firmware. When that has changed since the
 # last configure, the CMake cache is removed: the builder reconfigures, and only esp_app_desc.c is
 # recompiled (its version define changed), with a fresh date and time. The same tree still builds
 # to the same ELF.
@@ -15,7 +16,7 @@ import subprocess
 project = env.subst("$PROJECT_DIR")  # noqa: F821
 build = env.subst("$BUILD_DIR")  # noqa: F821
 try:
-    ver = subprocess.run(["git", "describe", "--always", "--tags", "--dirty"], cwd=project,
+    ver = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=10", "--exclude=*"], cwd=project,
                          capture_output=True, text=True, check=True).stdout.strip()
 except Exception as e:  # no git: leave the build alone
     print("build_version: git describe failed (%s), build info not refreshed" % e)

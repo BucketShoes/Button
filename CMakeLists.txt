@@ -1,3 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
+# The app version (esp_app_desc_t.version, in the image header and the boot log): "g" + the commit hash
+# (at least 10 characters) + "-dirty" with uncommitted changes, never a tag. Without this IDF uses
+# git describe --tags, so any local tag (pushed or not) named the build. tools/build_version.py runs
+# the same command to know when to reconfigure. The firmware characteristic (ble.c) adds "-e" + the
+# start of the ELF hash, which only exists once the image is made.
+execute_process(COMMAND git describe --always --dirty --abbrev=10 --exclude=*
+                WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+                OUTPUT_VARIABLE GIT_VER OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE GIT_RC)
+if(GIT_RC EQUAL 0 AND GIT_VER)
+    set(PROJECT_VER "g${GIT_VER}")
+else()
+    set(PROJECT_VER "nogit")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(capture_button)
