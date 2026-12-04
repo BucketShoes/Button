@@ -23,8 +23,10 @@ it and is to be removed once it's built.
   game state, holds, status changes, settings, line membership, and what admins tell it to do.
 - **Snapshots** stay as now: the occasional full state (at a start, a reset, a settings or line change, a rewind,
   every 30 min of activity), so a reader can start from one.
-- **Accepted late:** an event changes things whenever it arrives, in its origin's order. Things that make no sense
-  late (play a sound, identify) have a deadline; state never does.
+- **Accepted late:** an event changes things whenever it arrives, in its origin's order (order across origins can't
+  be relied on). No deadlines, playing a sound included, except identifying one button: a button that flashes
+  several seconds after it was asked for can be taken for the wrong one, so that has a deadline of a few seconds.
+  Identify all is a check of how well the clocks agree: late, it flashes out of step, which shows that.
 - **Durations are measured on the button's own clock.** Network time only places events in the timeline; it can
   jump (an off button joins with a later time, or the slow crystals catch up), so nothing a button times uses it.
   A hold that started 3 s ago by its own clock is 3 s old whatever the network time did. (Line lockouts already
@@ -60,21 +62,29 @@ it and is to be removed once it's built.
   exchange the list again. That's a safety net, not part of the normal flow.
 - **Catch-up after a long time away:** a sender starts each origin at a snapshot when the gap is too big (the 64 KB
   cap now), and presents it as one consistent timeline from there.
-- **Later, to save airtime:** don't pass Bob's events to Charlie when Charlie has a working direct link to Bob
-  (from the neighbour-list events). Then a button that loses its direct link to Bob tells its other links "I have
-  Bob up to T", so whoever held back resumes from there. Not in the first version.
+- **Later, maybe, to save airtime** (probably not needed below 10 or so buttons; the events are small): don't pass
+  Bob's events to Charlie when Charlie has a working direct link to Bob (from the neighbour-list events). Then a
+  button that loses its direct link to Bob tells its other links "I have Bob up to T", so whoever held back resumes
+  from there. Not in the first version.
 
 ## Holds
 
 - **Events:** press (the team it's for, and flags such as denied by a line or game paused), each stage reached while
-  still held (the capture point, pause, reset, power-off), and the release with the time held by the button's own
-  clock and the stage it was in. A later stage replaces an earlier one; the release confirms.
-- **Nothing is final until the release.** The button still plays everything as it goes (the capture call at the
+  still held (the capture point, pause, reset, power-off), and the **result**: what the hold did (nothing, a
+  capture, a pause, a reset, power off; later others, such as factory defaults), with the time held by the
+  button's own clock and the stage it reached. A later stage replaces an earlier one; the result confirms.
+- **The result, not just a duration:** what a hold does won't always be a matter of time (in a "hold two at once"
+  mode a reset might be taps), so the button says what it decided. The time held is still kept for the admins: a
+  19 s hold on a 20 s capture is a near miss worth seeing.
+- **Nothing is final until the result.** The button still plays everything as it goes (the capture call at the
   capture point), and the page shows it the same way, marked as not yet confirmed. Let go at the capture stage: a
   capture. Let go in the pause stage: a pause, undone back to the time and team before the hold (as now). Let go in
-  the reset stage: a reset. Held on to power-off: it powers off, but the game was never paused or reset, so it is
-  still ticking (on the LP timer) when it comes back on, on the team it had.
+  the reset stage: a reset. Held on to power-off: the result ("power off") is logged and given a moment to go out
+  before it switches off (as the network already gets a moment to hear it's off); the game was never paused or
+  reset, so it is still ticking (on the LP timer) when it comes back on, on the team it had.
 - **A button that dies while held:** its next start shows the hold never finished, so the hold counts as abandoned.
+- (Not network: a tap let go before its sound starts should still make a short sound, so taps can be counted. A
+  separate fix.)
 
 ## Lines
 
@@ -84,20 +94,31 @@ it and is to be removed once it's built.
   charge and none has to be reachable:
   - presses that started close together (within 1.25 s, by their timeline times) are a group;
   - any member whose latest hold event is a press or a stage is counted in (still held);
-  - one that's let go in the reset stage is confirmed; one let go earlier or later drops out;
+  - one whose result is a reset is confirmed; any other result (let go earlier, held on to power-off) drops it out;
   - the line is the group in node-id order.
 - **No deadline:** a late event ("I let go at 4 s: a capture, not a reset") changes the group whenever it arrives,
   and every member works out the same new line. It's cheap to count every held button in and take it out if it
   wasn't.
+- **Separate lines:** groups whose presses weren't close together are separate lines, as now; a new line's number
+  still avoids the numbers in use.
+- **The line's id stays put once formed** (its number and colour come from it, and people have seen them):
+  - at its reset, each member logs a line event: the id (from the group it saw, as now) and the members in order;
+  - if two members saw different groups (an event arrived late), their line events disagree; every button applies
+    the same rule to pick one (proposed: more members wins, then the lower id), and the others take it, so they
+    end up on one line;
+  - a member found later (its press was in the group but heard late) joins the line that's already there, without
+    changing its id.
+- **Order** at forming: by node id, as now. **Proposed:** a member found later goes on the end, so no one already
+  placed on the field by the number they showed has to move. (Slotting it in by node id would renumber the
+  others.)
 - **The same machinery later for "hold two buttons together to capture":** the capture sounds less final until
   the other button's press is seen, and the result is confirmed from the events.
 
 ## Admin actions
 
 - **An admin action is an event from the page's origin:** what it does and which buttons it's for. It's logged and
-  passed on like any other event, and a button acts on the ones for it, in order, whenever they arrive. Actions
-  whose timing matters (play a sound, identify) have a deadline and are skipped after it; state-setting ones (owner,
-  clock, start, pause, reset, settings, line) don't.
+  passed on like any other event, and a button acts on the ones for it, in order, whenever they arrive. None has a
+  deadline except identifying one button (see *Agreed*).
 - **The button's own event** records the result (as now: "owner set by admin X"), so the timeline shows what the
   admin did and what each button then did.
 - **A rewind is one action** with every button's state in it, not one command per button.
@@ -106,7 +127,7 @@ it and is to be removed once it's built.
 
 - Reads all state from the events: the overview, the cards and the lines come from the same replay as the
   timeline. No hot items.
-- Shows a hold's stages as it goes, marked unconfirmed until the release.
+- Shows a hold's stages as it goes, marked unconfirmed until its result.
 - Sends admin actions as events. Shows an action as pending until the button it's for has logged doing it.
 
 ## Order of work
@@ -114,7 +135,7 @@ it and is to be removed once it's built.
 1. Admin actions as events. This is the likely fix for lines that won't clear and one-button rewinds.
 2. Status and settings as events; the page reads everything from events; remove the hot stream, and the hot,
    status and config parts of the digest and the summary.
-3. Holds confirmed on release, with the stage events.
+3. Holds confirmed by their result event, with the stage events.
 4. Line membership as a list; forming from press times.
 5. Later: holding back events a neighbour gets directly.
 
@@ -145,6 +166,11 @@ it and is to be removed once it's built.
   origin, the newest the other side has (from what was sent or received), and only sends in sequence. Removing the
   relay rule for events is removing the `has_fresh_link` skip in `ev_fill` and the cursor going back on a summary.
 - **Protocol:** page and firmware change together; bump `PROTO_VERSION` and the frame version.
+- **Line id now:** `line_id_of` in `src/main.c` is a CRC of the members' ids, and the number and colour are the id
+  mod 6; forming steps the id past numbers in use (`line_form`).
+- **Power off now:** `mesh_set_off` drops button links `OFF_DROP_MS` (3 s) after going off, so the result event has
+  time to go out if it's logged before `power_set(PWR_OFF)`.
 - **Still to decide while building:** the exact group rule for forming (within 1.25 s of the earliest press, or of
-  any member); the battery step; whether a direct write to the old command characteristic stays (pages from before
-  this stage).
+  any member); the merge rule for disagreeing line events, and whether late members go on the end; the battery
+  step; the identify-one deadline; whether a direct write to the old command characteristic stays (pages from
+  before this stage).
