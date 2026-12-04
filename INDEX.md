@@ -23,6 +23,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Start-up fault investigation | [design/startup-fault-investigation-notes.md](design/startup-fault-investigation-notes.md) |
 | Sound synthesis and output | [design/audio.md](design/audio.md) |
 | Lines and the event timeline | [design/lines-timeline.md](design/lines-timeline.md) |
+| Moving all state to events (next stage) | [design/event-sync.md](design/event-sync.md) |
 | Wi-Fi and remote-access options | [design/wifi.md](design/wifi.md) |
 | This index | [INDEX.md](INDEX.md) |
 
@@ -98,6 +99,11 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **Kind:** design for lines (tug-of-war, forge-a-path) and the event timeline.
 - **Holds:** build stages; the time base; line rules; forming lines without the page; the page; the timeline log.
 - **New notes:** time rules in *Time*; line rules in *Lines*; forming in its section; page controls in *Page*; logged events in *Timeline*.
+
+### design/event-sync.md
+- **Kind:** design for the next network stage: all state moved by events (no latest-wins streams).
+- **Holds:** why; what's agreed; what each stream becomes; passing events on; holds; lines; admin actions; the page; order of work; implementation notes (to be removed once built).
+- **New notes:** decisions in *Agreed* or their topic's section; build details in *Implementation notes*.
 
 ### design/wifi.md
 - **Kind:** option study for reaching the network without a BLE browser.
