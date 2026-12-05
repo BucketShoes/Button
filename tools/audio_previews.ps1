@@ -1,12 +1,14 @@
 # Render the listening playlists into audio\preview\ (each folder gets an .m3u and a summary.txt):
-#   formats-music, formats-<voice>: storage formats (PCM / mu-law / ADPCM at several rates), via the firmware upsampler
+#   formats-music, formats-voice-<name>: storage formats (PCM / mu-law / ADPCM at several rates), via the firmware upsampler
 #   bass-music: high-pass sweep, psychoacoustic bass, inverse speaker EQ (Linkwitz transform)
-#   synth-rate: every synth sound at 48 / 32 / 24 kHz output, interleaved for A/B
-# Every file is a 48 kHz WAV of what the button would play. To hear one on the button:
+#   synth-rate: every synth sound at 48 / 32 / 24 kHz output, in one folder, interleaved for A/B
+# Every file is a 48 kHz mono WAV of what the button would play. To hear one on the button:
 #   py tools\make_test_audio.py "<file>.wav" audio\test_audio.bin   (then Upload with custom_audio = upload)
 #
-#   powershell -File tools\audio_previews.ps1 [-Music audio\test_audio.wav] [-Voices "audio\voice samples"]
-param([string]$Music = "audio\test_audio.wav", [string]$Voices = "audio\voice samples", [string]$Out = "audio\preview")
+#   powershell -File tools\audio_previews.ps1 [-Music audio\test_audio.wav] [-Voices dir1,dir2]
+param([string]$Music = "audio\test_audio.wav",
+      [string[]]$Voices = @("audio\voice samples", "audio\voice kokoro\combined"),
+      [string]$Out = "audio\preview")
 $ErrorActionPreference = 'Stop'
 
 if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
@@ -20,6 +22,11 @@ foreach ($r in 48000, 32000, 24000) {
     if ($LASTEXITCODE) { throw "build failed" }
 }
 
+# Playlists without a BOM (Windows PowerShell's utf8 adds one, which some players reject).
+function Write-Playlist([string]$dir, [string[]]$names) {
+    [IO.File]::WriteAllLines((Join-Path (Resolve-Path $dir).Path "playlist.m3u"), $names)
+}
+
 function Render([string]$src, [string]$dir, $list) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     Remove-Item "$dir\*.wav", "$dir\*.m3u", "$dir\summary.txt" -ErrorAction SilentlyContinue
@@ -31,8 +38,8 @@ function Render([string]$src, [string]$dir, $list) {
         if ($LASTEXITCODE) { throw "audio_preview failed on $name" }
         $names += $name
     }
-    $names | Set-Content -Encoding utf8 "$dir\playlist.m3u"
-    $lines | Set-Content -Encoding utf8 "$dir\summary.txt"
+    Write-Playlist $dir $names
+    [IO.File]::WriteAllLines((Join-Path (Resolve-Path $dir).Path "summary.txt"), [string[]]$lines)
     $lines | Write-Output
 }
 
@@ -45,9 +52,11 @@ $formats = @(
     @('mulaw 24k', '--rate 24000 --codec mulaw'),
     @('adpcm4 48k', '--rate 48000 --codec adpcm4'),
     @('adpcm6 32k', '--rate 32000 --codec adpcm6'),
+    @('adpcm3 48k', '--rate 48000 --codec adpcm3'),
     @('adpcm6 24k', '--rate 24000 --codec adpcm6'),
     @('adpcm4 32k', '--rate 32000 --codec adpcm4'),
     @('adpcm5 24k', '--rate 24000 --codec adpcm5'),
+    @('adpcm2 48k', '--rate 48000 --codec adpcm2'),
     @('adpcm3 32k', '--rate 32000 --codec adpcm3'),
     @('adpcm4 24k', '--rate 24000 --codec adpcm4'),
     @('adpcm3 24k', '--rate 24000 --codec adpcm3'),
@@ -59,14 +68,16 @@ $formats = @(
 Render $Music "$Out\formats-music" $formats
 
 $vi = 0
-foreach ($v in Get-ChildItem "$Voices\*.wav") {
-    $short = if ($v.BaseName -match '-([^-]+)$') { $Matches[1].ToLower() } else { "voice$vi" }
-    $vi++
-    "== formats-voice-$short"
-    Render $v.FullName "$Out\formats-voice-$short" ($formats + @(
-        @('hp 200', '--hp 200'),
-        @('hp 400', '--hp 400'),
-        @('adpcm4 24k hp 300', '--rate 24000 --codec adpcm4 --hp 300')))
+foreach ($vd in $Voices) {
+    foreach ($v in Get-ChildItem "$vd\*.wav") {
+        $short = if ($v.BaseName -match '-([^-]+)$') { $Matches[1].ToLower() } else { "voice$vi" }
+        $vi++
+        "== formats-voice-$short"
+        Render $v.FullName "$Out\formats-voice-$short" ($formats + @(
+            @('hp 200', '--hp 200'),
+            @('hp 400', '--hp 400'),
+            @('adpcm4 24k hp 300', '--rate 24000 --codec adpcm4 --hp 300')))
+    }
 }
 
 "== bass-music"
@@ -94,15 +105,21 @@ Render $Music "$Out\bass-music" @(
 )
 
 "== synth-rate"
+# One folder, "<sound> 48k.wav" / "32k" / "24k", so each sound's three rates sort together.
 $sr = "$Out\synth-rate"
-Remove-Item -Recurse "$sr" -ErrorAction SilentlyContinue
+Remove-Item -Recurse $sr -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $sr | Out-Null
 foreach ($r in 48000, 32000, 24000) {
-    New-Item -ItemType Directory -Force "$sr\$($r / 1000)k" | Out-Null
-    & ".\build\render_sounds_$r.exe" "$sr\$($r / 1000)k" | Out-Null
+    $k = "$($r / 1000)k"
+    $tmp = Join-Path $sr "tmp$k"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    & (Join-Path "build" "render_sounds_$r.exe") $tmp | Out-Null
+    foreach ($f in Get-ChildItem (Join-Path $tmp "*.wav")) { Move-Item $f.FullName (Join-Path $sr "$($f.BaseName) $k.wav") }
+    Remove-Item -Recurse $tmp
 }
 $pl = @()
-foreach ($f in Get-ChildItem "$sr\48k\*.wav" | Sort-Object Name) {
-    foreach ($r in '48k', '32k', '24k') { $pl += "$r\$($f.Name)" }
+foreach ($b in Get-ChildItem (Join-Path $sr "* 48k.wav") | Sort-Object Name | ForEach-Object { $_.Name -replace ' 48k\.wav$', '' }) {
+    foreach ($k in '48k', '32k', '24k') { $pl += "$b $k.wav" }
 }
-$pl | Set-Content -Encoding utf8 "$sr\playlist.m3u"
+Write-Playlist $sr $pl
 "synth-rate: $($pl.Count) files (48k, 32k, 24k of each sound in turn)"
