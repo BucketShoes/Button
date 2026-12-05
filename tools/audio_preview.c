@@ -1,0 +1,392 @@
+// Preview audio storage formats and speaker processing on a PC: what the button would play, as a 48 kHz WAV.
+//
+//   in.wav (16-bit PCM or 32-bit float, any rate, mixed to mono)
+//     -> 48 kHz -> [processing: --hp, --lt, --pbass] -> peak-normalise to 0.97 (as make_test_audio.py)
+//     -> storage rate (--rate) -> codec encode + decode (--codec) -> back to 48 kHz (--up-taps, the firmware's
+//        upsampler) -> out.wav
+//
+// The output WAV is what the firmware would send to the PDM: listen on a PC, or flash it with
+// make_test_audio.py (it's already at the level that script normalises to, so it won't change).
+//
+//   gcc -O2 -std=c11 -Wall tools/audio_preview.c -lm -o build/audio_preview.exe
+//   build/audio_preview.exe IN.wav OUT.wav [--rate 24000] [--codec pcm16|mulaw|adpcm2..adpcm6]
+//       [--hp HZ] [--lt F0:Q0:FP:QP] [--pbass HZ:GAIN[:replace]] [--up-taps 32] [--seconds 40]
+//
+// --codec adpcmN: IMA ADPCM generalised to N bits per sample (N = 4 is standard IMA): the IMA step table and
+//   adaptation, 2^(N-1) magnitude levels across +-2 steps. No blocks or headers: one state from the clip start.
+// --hp: 4th-order Butterworth high-pass.
+// --lt F0:Q0:FP:QP: Linkwitz transform, the inverse of a 2nd-order speaker roll-off at F0 (Q0), replacing it
+//   with one at FP (QP). Boosts the bass by up to (F0/FP)^2.
+// --pbass HZ:GAIN: psychoacoustic bass. The content below HZ is turned into its 2nd..5th harmonics (Chebyshev
+//   polynomials of the envelope-normalised bass), band-limited to HZ..6*HZ and added at GAIN (1 = the same
+//   amplitude as the bass). ":replace" also high-passes the original at HZ.
+// --up-taps: taps per output sample of the storage -> 48 kHz upsampler (a Kaiser-windowed sinc, i.e. a
+//   polyphase FIR). 32 is what the firmware would plausibly run.
+//
+// Prints the data rate, how long a clip fits in the 4 MB audio partition, the codec's SNR and the loudness
+// change from the processing (RMS after normalising, against the unprocessed input normalised the same way).
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#define OUT_SR 48000
+#define PART_BYTES (4 * 1024 * 1024 - 16)
+#define PEAK 0.97f
+
+typedef struct {
+    float *x;
+    int n;
+} buf_t;
+
+static void die(const char *m)
+{
+    fprintf(stderr, "audio_preview: %s\n", m);
+    exit(1);
+}
+
+// ---- WAV I/O ----
+
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
+
+static buf_t wav_read(const char *path, int *rate)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) die("can't open input");
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = malloc(len);
+    if (fread(d, 1, len, f) != (size_t)len) die("read failed");
+    fclose(f);
+    if (len < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) die("not a WAV");
+    int fmt = 0, ch = 0, bits = 0;
+    const uint8_t *data = NULL;
+    uint32_t dlen = 0;
+    for (long p = 12; p + 8 <= len;) {
+        uint32_t sz = rd32(d + p + 4);
+        if (!memcmp(d + p, "fmt ", 4)) {
+            fmt = rd16(d + p + 8), ch = rd16(d + p + 10), *rate = rd32(d + p + 12), bits = rd16(d + p + 22);
+            if (fmt == 0xFFFE) fmt = rd16(d + p + 32);  // extensible: the subformat GUID's first word
+        } else if (!memcmp(d + p, "data", 4)) {
+            data = d + p + 8;
+            dlen = sz;
+            if (p + 8 + (long)dlen > len) dlen = len - p - 8;
+        }
+        p += 8 + sz + (sz & 1);
+    }
+    if (!data || !ch) die("no fmt/data chunk");
+    if (!((fmt == 1 && bits == 16) || (fmt == 3 && bits == 32))) die("need 16-bit PCM or 32-bit float");
+    int bps = bits / 8;
+    buf_t b = {malloc(sizeof(float) * (dlen / (bps * ch) + 1)), (int)(dlen / (bps * ch))};
+    for (int i = 0; i < b.n; i++) {
+        float s = 0;
+        for (int c = 0; c < ch; c++) {
+            const uint8_t *q = data + (i * ch + c) * bps;
+            if (fmt == 1) {
+                s += (int16_t)rd16(q) / 32768.0f;
+            } else {
+                uint32_t u = rd32(q);
+                float v;
+                memcpy(&v, &u, 4);
+                s += v;
+            }
+        }
+        b.x[i] = s / ch;
+    }
+    free(d);
+    return b;
+}
+
+static void put32(FILE *f, uint32_t v) { fwrite(&v, 4, 1, f); }
+static void put16(FILE *f, uint16_t v) { fwrite(&v, 2, 1, f); }
+
+static void wav_write(const char *path, buf_t b, int rate)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) die("can't write output");
+    fwrite("RIFF", 1, 4, f), put32(f, 36 + b.n * 2), fwrite("WAVEfmt ", 1, 8, f);
+    put32(f, 16), put16(f, 1), put16(f, 1), put32(f, rate), put32(f, rate * 2), put16(f, 2), put16(f, 16);
+    fwrite("data", 1, 4, f), put32(f, b.n * 2);
+    for (int i = 0; i < b.n; i++) {
+        float v = b.x[i] * 32767.0f;
+        int16_t s = (int16_t)lrintf(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
+        fwrite(&s, 2, 1, f);
+    }
+    fclose(f);
+}
+
+// ---- Resampling: Kaiser-windowed sinc at fractional positions ----
+
+static double bessel_i0(double x)
+{
+    double s = 1, t = 1;
+    for (int k = 1; k < 40; k++) {
+        t *= (x / (2 * k)) * (x / (2 * k));
+        s += t;
+    }
+    return s;
+}
+
+// half = half-width in input samples; cutoff as a fraction of the lower rate's Nyquist.
+static buf_t resample(buf_t in, int rin, int rout, int half, double cutoff, double beta)
+{
+    if (rin == rout) {
+        buf_t o = {malloc(sizeof(float) * in.n), in.n};
+        memcpy(o.x, in.x, sizeof(float) * in.n);
+        return o;
+    }
+    double c = (rout < rin ? (double)rout / rin : 1.0) * cutoff;  // of the input Nyquist
+    int g = rin, b = rout;
+    while (b) {
+        int t = g % b;
+        g = b, b = t;
+    }
+    int phases = rout / g, taps = 2 * half;
+    // One kernel per phase (the polyphase bank), each normalised to unity DC gain.
+    double *bank = malloc(sizeof(double) * phases * taps), i0b = bessel_i0(beta);
+    for (int p = 0; p < phases; p++) {
+        double frac = (double)p * g / rout, norm = 0;
+        for (int i = 0; i < taps; i++) {
+            double dd = frac + half - 1 - i, r = dd / half;  // tap i is input j0 - half + 1 + i
+            double s = dd == 0 ? c : sin(M_PI * c * dd) / (M_PI * dd);
+            double h = (r <= -1 || r >= 1) ? 0 : s * bessel_i0(beta * sqrt(1 - r * r)) / i0b;
+            bank[p * taps + i] = h;
+            norm += h;
+        }
+        for (int i = 0; i < taps; i++) bank[p * taps + i] /= norm;
+    }
+    int n = (int)((int64_t)in.n * rout / rin);
+    buf_t o = {malloc(sizeof(float) * (n + 1)), n};
+    for (int k = 0; k < n; k++) {
+        int64_t pos = (int64_t)k * rin;
+        int j0 = (int)(pos / rout), p = (int)(pos % rout) / g;
+        const double *h = bank + p * taps;
+        double acc = 0;
+        for (int i = 0; i < taps; i++) {
+            int j = j0 - half + 1 + i;
+            if (j >= 0 && j < in.n) acc += in.x[j] * h[i];
+        }
+        o.x[k] = (float)acc;
+    }
+    free(bank);
+    return o;
+}
+
+// ---- Filters ----
+
+typedef struct {
+    double b0, b1, b2, a1, a2, x1, x2, y1, y2;
+} bq_t;
+
+static void bq_run(bq_t *f, float *x, int n)
+{
+    for (int i = 0; i < n; i++) {
+        double v = x[i], y = f->b0 * v + f->b1 * f->x1 + f->b2 * f->x2 - f->a1 * f->y1 - f->a2 * f->y2;
+        f->x2 = f->x1, f->x1 = v, f->y2 = f->y1, f->y1 = y;
+        x[i] = (float)y;
+    }
+}
+
+static bq_t bq_pass(int hp, double hz, double q, int sr)  // RBJ cookbook
+{
+    double w = 2 * M_PI * hz / sr, al = sin(w) / (2 * q), cw = cos(w), a0 = 1 + al;
+    bq_t f = {0};
+    f.b0 = (hp ? (1 + cw) / 2 : (1 - cw) / 2) / a0;
+    f.b1 = (hp ? -(1 + cw) : (1 - cw)) / a0;
+    f.b2 = f.b0;
+    f.a1 = -2 * cw / a0, f.a2 = (1 - al) / a0;
+    return f;
+}
+
+static void butter4(int hp, float *x, int n, double hz, int sr)
+{
+    bq_t a = bq_pass(hp, hz, 0.5412, sr), b = bq_pass(hp, hz, 1.3066, sr);
+    bq_run(&a, x, n), bq_run(&b, x, n);
+}
+
+// Linkwitz transform (bilinear, prewarped at each pole pair's own frequency is overkill at these frequencies).
+static bq_t linkwitz(double f0, double q0, double fp, double qp, int sr)
+{
+    double c = 2.0 * sr, w0 = 2 * M_PI * f0, wp = 2 * M_PI * fp;
+    double nb0 = c * c + w0 / q0 * c + w0 * w0, nb1 = 2 * (w0 * w0 - c * c), nb2 = c * c - w0 / q0 * c + w0 * w0;
+    double da0 = c * c + wp / qp * c + wp * wp, da1 = 2 * (wp * wp - c * c), da2 = c * c - wp / qp * c + wp * wp;
+    bq_t f = {nb0 / da0, nb1 / da0, nb2 / da0, da1 / da0, da2 / da0, 0, 0, 0, 0};
+    return f;
+}
+
+static void pbass(buf_t b, double hz, double gain, int replace, int sr)
+{
+    int n = b.n;
+    float *lo = malloc(sizeof(float) * n), *h = malloc(sizeof(float) * n);
+    memcpy(lo, b.x, sizeof(float) * n);
+    butter4(0, lo, n, hz, sr);
+    double att = exp(-1 / (0.001 * sr)), rel = exp(-1 / (0.100 * sr)), env = 0;
+    for (int i = 0; i < n; i++) {
+        double a = fabs(lo[i]);
+        env = a > env ? att * env + (1 - att) * a : rel * env + (1 - rel) * a;
+        double e = env > 1e-5 ? env : 1e-5, u = lo[i] / e;
+        if (u > 1) u = 1;
+        if (u < -1) u = -1;
+        double u2 = u * u, u3 = u2 * u;
+        double t2 = 2 * u2 - 1, t3 = 4 * u3 - 3 * u, t4 = 8 * u2 * u2 - 8 * u2 + 1, t5 = 16 * u3 * u2 - 20 * u3 + 5 * u;
+        // Harmonic weights falling off like a bright bass note; they sum to ~1 so GAIN 1 ~ the bass's amplitude.
+        h[i] = (float)(env * (0.40 * t2 + 0.30 * t3 + 0.18 * t4 + 0.12 * t5));
+    }
+    butter4(1, h, n, hz, sr);
+    butter4(0, h, n, hz * 6, sr);
+    if (replace) butter4(1, b.x, n, hz, sr);
+    for (int i = 0; i < n; i++) b.x[i] += (float)(gain * h[i]);
+    free(lo), free(h);
+}
+
+// ---- Codecs ----
+
+static const int16_t ima_step[89] = {
+    7,     8,     9,     10,    11,    12,    13,    14,    16,    17,    19,    21,    23,    25,    28,
+    31,    34,    37,    41,    45,    50,    55,    60,    66,    73,    80,    88,    97,    107,   118,
+    130,   143,   157,   173,   190,   209,   230,   253,   279,   307,   337,   371,   408,   449,   494,
+    544,   598,   658,   724,   796,   876,   963,   1060,  1166,  1282,  1411,  1552,  1707,  1878,  2066,
+    2272,  2499,  2749,  3024,  3327,  3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845,  8630,
+    9493,  10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+static const int8_t ima_adj[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+
+// Encode and decode in one pass (the encoder tracks the decoder's state exactly). Returns the decoded samples.
+static void adpcm(int16_t *s, int n, int bits)
+{
+    int m = 1 << (bits - 1), pred = 0, idx = 0;
+    for (int i = 0; i < n; i++) {
+        int step = ima_step[idx], d = s[i] - pred, neg = d < 0, mag = neg ? -d : d;
+        int q = (int)(((int64_t)mag * m) / (2 * step));
+        if (q > m - 1) q = m - 1;
+        // --- the decoder: q, neg -> pred, idx ---
+        int diff = (2 * q + 1) * step / m;
+        pred += neg ? -diff : diff;
+        if (pred > 32767) pred = 32767;
+        if (pred < -32768) pred = -32768;
+        int adj = bits == 2 ? (q ? 2 : -1) : bits == 3 ? (int8_t[]){-1, -1, 2, 4}[q] : ima_adj[q * 8 / m];
+        idx += adj;
+        if (idx < 0) idx = 0;
+        if (idx > 88) idx = 88;
+        s[i] = (int16_t)pred;
+    }
+}
+
+static int16_t mulaw_rt(int16_t v)  // G.711 mu-law encode then decode
+{
+    int sign = v < 0, x = sign ? -(int)v : v;
+    if (x > 32635) x = 32635;
+    x += 0x84;
+    int exp = 7;
+    for (int mask = 0x4000; !(x & mask) && exp > 0; mask >>= 1) exp--;
+    int mant = (x >> (exp + 3)) & 0x0F;
+    int y = ((mant << 3) + 0x84) << exp;
+    y -= 0x84;
+    return (int16_t)(sign ? -y : y);
+}
+
+// ---- main ----
+
+static double rms(buf_t b)
+{
+    double s = 0;
+    for (int i = 0; i < b.n; i++) s += (double)b.x[i] * b.x[i];
+    return sqrt(s / (b.n ? b.n : 1));
+}
+
+static void normalise(buf_t b)
+{
+    float pk = 0;
+    for (int i = 0; i < b.n; i++) pk = fabsf(b.x[i]) > pk ? fabsf(b.x[i]) : pk;
+    if (pk > 0)
+        for (int i = 0; i < b.n; i++) b.x[i] *= PEAK / pk;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) die("usage: audio_preview IN.wav OUT.wav [options] (see the source header)");
+    int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0;
+    double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, lt[4] = {0};
+    for (int i = 3; i < argc; i++) {
+        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
+        if (!strcmp(a, "--rate")) rate = atoi(v), i++;
+        else if (!strcmp(a, "--codec")) {
+            if (!strcmp(v, "pcm16")) bits = 16;
+            else if (!strcmp(v, "mulaw")) mulaw = 1, bits = 8;
+            else if (!strncmp(v, "adpcm", 5)) bits = atoi(v + 5);
+            else die("unknown codec");
+            if (bits < 2 || (bits > 6 && bits != 8 && bits != 16)) die("adpcm bits 2..6");
+            i++;
+        } else if (!strcmp(a, "--hp")) hp = atof(v), i++;
+        else if (!strcmp(a, "--lt")) {
+            if (sscanf(v, "%lf:%lf:%lf:%lf", &lt[0], &lt[1], &lt[2], &lt[3]) != 4) die("--lt F0:Q0:FP:QP");
+            i++;
+        } else if (!strcmp(a, "--pbass")) {
+            char mode[16] = "";
+            if (sscanf(v, "%lf:%lf:%15s", &pb_hz, &pb_gain, mode) < 2) die("--pbass HZ:GAIN[:replace]");
+            replace = !strcmp(mode, "replace");
+            i++;
+        } else if (!strcmp(a, "--up-taps")) up_taps = atoi(v), i++;
+        else if (!strcmp(a, "--seconds")) seconds = atof(v), i++;
+        else die("unknown option");
+    }
+
+    int in_sr = 0;
+    buf_t in = wav_read(argv[1], &in_sr);
+    if (seconds > 0 && in.n > seconds * in_sr) in.n = (int)(seconds * in_sr);
+    // To 48 kHz, high quality (PC side).
+    buf_t x = resample(in, in_sr, OUT_SR, 64, 0.95, 9.0);
+    buf_t ref = {malloc(sizeof(float) * x.n), x.n};
+    memcpy(ref.x, x.x, sizeof(float) * x.n);
+    normalise(ref);
+
+    if (lt[0] > 0) {
+        bq_t f = linkwitz(lt[0], lt[1], lt[2], lt[3], OUT_SR);
+        bq_run(&f, x.x, x.n);
+    }
+    if (pb_hz > 0) pbass(x, pb_hz, pb_gain, replace, OUT_SR);
+    if (hp > 0) butter4(1, x.x, x.n, hp, OUT_SR);
+    normalise(x);
+
+    // Down to the storage rate (PC side, high quality), quantise to int16, codec.
+    buf_t st = resample(x, OUT_SR, rate, 64, 0.90, 9.0);
+    int16_t *s = malloc(2 * st.n);
+    for (int i = 0; i < st.n; i++) {
+        float v = st.x[i] * 32767.0f;
+        s[i] = (int16_t)lrintf(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
+    }
+    double sig = 0, err = 0;
+    int16_t *orig = malloc(2 * st.n);
+    memcpy(orig, s, 2 * st.n);
+    if (mulaw)
+        for (int i = 0; i < st.n; i++) s[i] = mulaw_rt(s[i]);
+    else if (bits < 16)
+        adpcm(s, st.n, bits);
+    for (int i = 0; i < st.n; i++) {
+        sig += (double)orig[i] * orig[i];
+        err += (double)(s[i] - orig[i]) * (s[i] - orig[i]);
+        st.x[i] = s[i] / 32767.0f;
+    }
+
+    // Back to 48 kHz with the firmware's upsampler: up_taps input taps per output sample.
+    buf_t out = resample(st, rate, OUT_SR, up_taps / 2, 0.90, 7.0);
+    wav_write(argv[2], out, OUT_SR);
+
+    // Level through a crude speaker model (2nd-order high-pass at the FS-1540's 850 Hz resonance, Q 1): what's
+    // actually heard, unlike the plain RMS, which boosted sub-bass inflates.
+    double lv = 20 * log10(rms(x) / rms(ref));
+    bq_t sa = bq_pass(1, 850, 1.0, OUT_SR), sb = bq_pass(1, 850, 1.0, OUT_SR);
+    bq_run(&sa, x.x, x.n), bq_run(&sb, ref.x, ref.n);
+    double lspk = 20 * log10(rms(x) / rms(ref));
+
+    const char *name = strrchr(argv[2], '\\') ? strrchr(argv[2], '\\') + 1 : argv[2];
+    double bps = rate * bits / 8.0;
+    printf("%-34s %5.1f kB/s  4 MB: %4.0f s  SNR %s%4.1f dB  level %+5.1f dB, via speaker %+5.1f dB\n", name,
+           bps / 1000, PART_BYTES / bps, err > 0 ? "" : ">", err > 0 ? 10 * log10(sig / err) : 99.0, lv, lspk);
+    return 0;
+}

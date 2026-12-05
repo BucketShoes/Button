@@ -6,7 +6,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef SYNTH_SR                       // overridable for host renders (tools/render_sounds.c)
 #define SYNTH_SR    48000              // the sample rate (the firmware's PDM rate)
+#endif
 #define SYNTH_BLOCK (SYNTH_SR / 100)   // 10 ms: what synth_render makes per call
 
 // The plain waves (with a fixed 2 ms attack and 8 ms release), then the instruments: FM voices with

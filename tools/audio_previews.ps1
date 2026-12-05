@@ -1,0 +1,108 @@
+# Render the listening playlists into audio\preview\ (each folder gets an .m3u and a summary.txt):
+#   formats-music, formats-<voice>: storage formats (PCM / mu-law / ADPCM at several rates), via the firmware upsampler
+#   bass-music: high-pass sweep, psychoacoustic bass, inverse speaker EQ (Linkwitz transform)
+#   synth-rate: every synth sound at 48 / 32 / 24 kHz output, interleaved for A/B
+# Every file is a 48 kHz WAV of what the button would play. To hear one on the button:
+#   py tools\make_test_audio.py "<file>.wav" audio\test_audio.bin   (then Upload with custom_audio = upload)
+#
+#   powershell -File tools\audio_previews.ps1 [-Music audio\test_audio.wav] [-Voices "audio\voice samples"]
+param([string]$Music = "audio\test_audio.wav", [string]$Voices = "audio\voice samples", [string]$Out = "audio\preview")
+$ErrorActionPreference = 'Stop'
+
+if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+    $env:PATH = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin;$env:PATH"
+}
+New-Item -ItemType Directory -Force build | Out-Null
+gcc -O2 -std=c11 -Wall tools/audio_preview.c -lm -o build/audio_preview.exe
+if ($LASTEXITCODE) { throw "build failed" }
+foreach ($r in 48000, 32000, 24000) {
+    gcc -O2 -std=c11 -Wall -ffp-contract=off "-DSYNTH_SR=$r" -Isrc src/synth.c src/sounds.c tools/render_sounds.c -lm -o "build/render_sounds_$r.exe"
+    if ($LASTEXITCODE) { throw "build failed" }
+}
+
+function Render([string]$src, [string]$dir, $list) {
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Remove-Item "$dir\*.wav", "$dir\*.m3u", "$dir\summary.txt" -ErrorAction SilentlyContinue
+    $names = @(); $lines = @(); $i = 0
+    foreach ($e in $list) {
+        $name = "{0:D2} {1}.wav" -f $i++, $e[0]
+        $a = @($e[1] -split ' ' | Where-Object { $_ })
+        $lines += & .\build\audio_preview.exe $src "$dir\$name" @a
+        if ($LASTEXITCODE) { throw "audio_preview failed on $name" }
+        $names += $name
+    }
+    $names | Set-Content -Encoding utf8 "$dir\playlist.m3u"
+    $lines | Set-Content -Encoding utf8 "$dir\summary.txt"
+    $lines | Write-Output
+}
+
+$formats = @(
+    @('original', ''),
+    @('pcm16 32k', '--rate 32000'),
+    @('pcm16 24k', '--rate 24000'),
+    @('pcm16 16k', '--rate 16000'),
+    @('mulaw 32k', '--rate 32000 --codec mulaw'),
+    @('mulaw 24k', '--rate 24000 --codec mulaw'),
+    @('adpcm4 48k', '--rate 48000 --codec adpcm4'),
+    @('adpcm6 32k', '--rate 32000 --codec adpcm6'),
+    @('adpcm6 24k', '--rate 24000 --codec adpcm6'),
+    @('adpcm4 32k', '--rate 32000 --codec adpcm4'),
+    @('adpcm5 24k', '--rate 24000 --codec adpcm5'),
+    @('adpcm3 32k', '--rate 32000 --codec adpcm3'),
+    @('adpcm4 24k', '--rate 24000 --codec adpcm4'),
+    @('adpcm3 24k', '--rate 24000 --codec adpcm3'),
+    @('adpcm4 16k', '--rate 16000 --codec adpcm4'),
+    @('adpcm2 32k', '--rate 32000 --codec adpcm2')
+)
+
+"== formats-music"
+Render $Music "$Out\formats-music" $formats
+
+$vi = 0
+foreach ($v in Get-ChildItem "$Voices\*.wav") {
+    $short = if ($v.BaseName -match '-([^-]+)$') { $Matches[1].ToLower() } else { "voice$vi" }
+    $vi++
+    "== formats-voice-$short"
+    Render $v.FullName "$Out\formats-voice-$short" ($formats + @(
+        @('hp 200', '--hp 200'),
+        @('hp 400', '--hp 400'),
+        @('adpcm4 24k hp 300', '--rate 24000 --codec adpcm4 --hp 300')))
+}
+
+"== bass-music"
+Render $Music "$Out\bass-music" @(
+    @('original', ''),
+    @('hp 60', '--hp 60'),
+    @('hp 100', '--hp 100'),
+    @('hp 150', '--hp 150'),
+    @('hp 200', '--hp 200'),
+    @('hp 300', '--hp 300'),
+    @('hp 400', '--hp 400'),
+    @('hp 600', '--hp 600'),
+    @('pbass 120 x1 add', '--pbass 120:1'),
+    @('pbass 200 x0.5 add', '--pbass 200:0.5'),
+    @('pbass 200 x1 add', '--pbass 200:1'),
+    @('pbass 200 x1 replace', '--pbass 200:1:replace'),
+    @('pbass 300 x1 add', '--pbass 300:1'),
+    @('pbass 300 x1 replace', '--pbass 300:1:replace'),
+    @('pbass 300 x2 replace', '--pbass 300:2:replace'),
+    @('inverse EQ 850 to 600', '--lt 850:1:600:0.707'),
+    @('inverse EQ 850 to 450', '--lt 850:1:450:0.707'),
+    @('inverse EQ 850 to 300', '--lt 850:1:300:0.707'),
+    @('inverse EQ 850 to 300 hp 150', '--lt 850:1:300:0.707 --hp 150'),
+    @('inverse EQ 850 to 450 pbass 300', '--lt 850:1:450:0.707 --pbass 300:1')
+)
+
+"== synth-rate"
+$sr = "$Out\synth-rate"
+Remove-Item -Recurse "$sr" -ErrorAction SilentlyContinue
+foreach ($r in 48000, 32000, 24000) {
+    New-Item -ItemType Directory -Force "$sr\$($r / 1000)k" | Out-Null
+    & ".\build\render_sounds_$r.exe" "$sr\$($r / 1000)k" | Out-Null
+}
+$pl = @()
+foreach ($f in Get-ChildItem "$sr\48k\*.wav" | Sort-Object Name) {
+    foreach ($r in '48k', '32k', '24k') { $pl += "$r\$($f.Name)" }
+}
+$pl | Set-Content -Encoding utf8 "$sr\playlist.m3u"
+"synth-rate: $($pl.Count) files (48k, 32k, 24k of each sound in turn)"
