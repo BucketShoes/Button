@@ -20,6 +20,9 @@
 // --pbass HZ:GAIN: psychoacoustic bass. The content below HZ is turned into its 2nd..5th harmonics (Chebyshev
 //   polynomials of the envelope-normalised bass), band-limited to HZ..6*HZ and added at GAIN (1 = the same
 //   amplitude as the bass). ":replace" also high-passes the original at HZ.
+// --speaker: finally filter through the FS-1540's datasheet response (spk_curve), so a flat PC speaker or
+//   headphones play roughly what the button's speaker would. 1-4 kHz is 0 dB; 7 kHz is about +10 dB, so use
+//   --gain -10 with it to avoid clipping. --gain DB: a fixed output gain (no re-normalising after it).
 // --up-taps: taps per output sample of the storage -> 48 kHz upsampler (a Kaiser-windowed sinc, i.e. a
 //   polyphase FIR). 32 is what the firmware would plausibly run.
 //
@@ -245,6 +248,56 @@ static void pbass(buf_t b, double hz, double gain, int replace, int sr)
     free(lo), free(h);
 }
 
+// The FS-1540's datasheet response (dB SPL, 0.5 W at 0.1 m), read off its graph by eye. Below 250 Hz it's
+// extended at 12 dB/octave; above 10 kHz (off the graph; the datasheet only says "Fo~20K, +-10 dB") it's held
+// at the 10 kHz value. 90 dB (the 1-4 kHz average) is 0 dB here.
+static const float spk_curve[][2] = {
+    {20, 16},    {62.5, 36},  {125, 48},   {250, 60},   {300, 64},   {350, 66},   {400, 69},   {450, 73},
+    {500, 77},   {550, 80},   {600, 82},   {650, 86},   {700, 89},   {750, 92.5}, {800, 90.5}, {900, 91},
+    {1000, 92},  {1100, 93},  {1200, 91},  {1400, 90.5}, {1600, 88}, {1800, 90},  {2000, 90},  {2200, 87},
+    {2500, 88.5}, {3000, 90}, {3500, 90},  {4000, 89},  {4500, 91},  {5000, 92},  {5200, 89},  {5500, 94},
+    {6000, 98},  {6500, 100}, {7000, 100}, {7500, 101}, {8000, 97},  {8500, 96},  {9000, 97.5}, {10000, 99},
+    {24000, 99}};
+
+static double spk_db(double f)
+{
+    int n = sizeof spk_curve / sizeof spk_curve[0];
+    if (f <= spk_curve[0][0]) return spk_curve[0][1] - 90;
+    for (int i = 1; i < n; i++)
+        if (f <= spk_curve[i][0]) {  // linear in dB against log frequency
+            double t = log(f / spk_curve[i - 1][0]) / log(spk_curve[i][0] / spk_curve[i - 1][0]);
+            return spk_curve[i - 1][1] + t * (spk_curve[i][1] - spk_curve[i - 1][1]) - 90;
+        }
+    return spk_curve[n - 1][1] - 90;
+}
+
+// Filter through the datasheet curve: a linear-phase FIR (frequency sampling, Blackman window). The real
+// speaker is minimum-phase, but it's the magnitude that's audible here.
+static void speaker_sim(buf_t b, int sr)
+{
+    enum { N = 2047 };  // 23 Hz resolution at 48 kHz
+    double *h = calloc(N, sizeof(double));
+    int half = N / 2;
+    for (int n = 0; n < N; n++) {
+        double acc = 0;
+        for (int k = 0; k <= half; k++) {
+            double f = (double)k * sr / N, g = pow(10, spk_db(f > 1 ? f : 1) / 20);
+            acc += (k ? 2 : 1) * g * cos(2 * M_PI * k * (n - half) / N);
+        }
+        double w = 0.42 - 0.5 * cos(2 * M_PI * n / (N - 1)) + 0.08 * cos(4 * M_PI * n / (N - 1));
+        h[n] = acc / N * w;
+    }
+    float *y = calloc(b.n, sizeof(float));
+    for (int i = 0; i < b.n; i++) {
+        double acc = 0;
+        int lo = i - half < 0 ? 0 : i - half, hi = i + half >= b.n ? b.n - 1 : i + half;
+        for (int j = lo; j <= hi; j++) acc += b.x[j] * h[j - i + half];
+        y[i] = (float)acc;
+    }
+    memcpy(b.x, y, sizeof(float) * b.n);
+    free(y), free(h);
+}
+
 // ---- Codecs ----
 
 static const int16_t ima_step[89] = {
@@ -310,8 +363,8 @@ static void normalise(buf_t b)
 int main(int argc, char **argv)
 {
     if (argc < 3) die("usage: audio_preview IN.wav OUT.wav [options] (see the source header)");
-    int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0;
-    double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, lt[4] = {0};
+    int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0, speaker = 0;
+    double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, lt[4] = {0}, gain_db = 0;
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
         if (!strcmp(a, "--rate")) rate = atoi(v), i++;
@@ -333,6 +386,8 @@ int main(int argc, char **argv)
             i++;
         } else if (!strcmp(a, "--up-taps")) up_taps = atoi(v), i++;
         else if (!strcmp(a, "--seconds")) seconds = atof(v), i++;
+        else if (!strcmp(a, "--speaker")) speaker = 1;
+        else if (!strcmp(a, "--gain")) gain_db = atof(v), i++;
         else die("unknown option");
     }
 
@@ -375,13 +430,22 @@ int main(int argc, char **argv)
 
     // Back to 48 kHz with the firmware's upsampler: up_taps input taps per output sample.
     buf_t out = resample(st, rate, OUT_SR, up_taps / 2, 0.90, 7.0);
+    if (speaker) speaker_sim(out, OUT_SR);
+    if (gain_db != 0) {
+        float g = (float)pow(10, gain_db / 20);
+        for (int i = 0; i < out.n; i++) out.x[i] *= g;
+    }
     wav_write(argv[2], out, OUT_SR);
 
-    // Level through a crude speaker model (2nd-order high-pass at the FS-1540's 850 Hz resonance, Q 1): what's
-    // actually heard, unlike the plain RMS, which boosted sub-bass inflates.
+    // Level as heard: through the datasheet curve with --speaker, otherwise through a crude model (2nd-order
+    // high-pass at the 850 Hz resonance, Q 1). Unlike the plain RMS, which boosted sub-bass inflates.
     double lv = 20 * log10(rms(x) / rms(ref));
-    bq_t sa = bq_pass(1, 850, 1.0, OUT_SR), sb = bq_pass(1, 850, 1.0, OUT_SR);
-    bq_run(&sa, x.x, x.n), bq_run(&sb, ref.x, ref.n);
+    if (speaker) {
+        speaker_sim(x, OUT_SR), speaker_sim(ref, OUT_SR);
+    } else {
+        bq_t sa = bq_pass(1, 850, 1.0, OUT_SR), sb = bq_pass(1, 850, 1.0, OUT_SR);
+        bq_run(&sa, x.x, x.n), bq_run(&sb, ref.x, ref.n);
+    }
     double lspk = 20 * log10(rms(x) / rms(ref));
 
     const char *name = strrchr(argv[2], '\\') ? strrchr(argv[2], '\\') + 1 : argv[2];

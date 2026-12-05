@@ -15,7 +15,7 @@ if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
     $env:PATH = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin;$env:PATH"
 }
 New-Item -ItemType Directory -Force build | Out-Null
-gcc -O2 -std=c11 -Wall tools/audio_preview.c -lm -o build/audio_preview.exe
+gcc -O3 -march=native -std=c11 -Wall tools/audio_preview.c -lm -o build/audio_preview.exe
 if ($LASTEXITCODE) { throw "build failed" }
 foreach ($r in 48000, 32000, 24000) {
     gcc -O2 -std=c11 -Wall -ffp-contract=off "-DSYNTH_SR=$r" -Isrc src/synth.c src/sounds.c tools/render_sounds.c -lm -o "build/render_sounds_$r.exe"
@@ -80,8 +80,7 @@ foreach ($vd in $Voices) {
     }
 }
 
-"== bass-music"
-Render $Music "$Out\bass-music" @(
+$bass = @(
     @('original', ''),
     @('hp 60', '--hp 60'),
     @('hp 100', '--hp 100'),
@@ -91,6 +90,8 @@ Render $Music "$Out\bass-music" @(
     @('hp 400', '--hp 400'),
     @('hp 600', '--hp 600'),
     @('pbass 120 x1 add', '--pbass 120:1'),
+    @('pbass 120 x1 replace', '--pbass 120:1:replace'),
+    @('pbass 150 x1 replace', '--pbass 150:1:replace'),
     @('pbass 200 x0.5 add', '--pbass 200:0.5'),
     @('pbass 200 x1 add', '--pbass 200:1'),
     @('pbass 200 x1 replace', '--pbass 200:1:replace'),
@@ -103,6 +104,16 @@ Render $Music "$Out\bass-music" @(
     @('inverse EQ 850 to 300 hp 150', '--lt 850:1:300:0.707 --hp 150'),
     @('inverse EQ 850 to 450 pbass 300', '--lt 850:1:450:0.707 --pbass 300:1')
 )
+
+"== bass-music"
+Render $Music "$Out\bass-music" $bass
+
+# The same through the datasheet speaker response (for a flat PC speaker / headphones), all at -10 dB so the
+# speaker's +10 dB at 7 kHz doesn't clip; the first file is the original without the simulation, at the same -10 dB.
+"== bass-music-speaker"
+$sim = @(, @('original, no speaker sim', '--gain -10'))
+foreach ($e in $bass) { $sim += , @("$($e[0]) via speaker", "$($e[1]) --speaker --gain -10") }
+Render $Music "$Out\bass-music-speaker" $sim
 
 "== synth-rate"
 # One folder, "<sound> 48k.wav" / "32k" / "24k", so each sound's three rates sort together.
