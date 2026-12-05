@@ -20,9 +20,11 @@
 // --pbass HZ:GAIN: psychoacoustic bass. The content below HZ is turned into its 2nd..5th harmonics (Chebyshev
 //   polynomials of the envelope-normalised bass), band-limited to HZ..6*HZ and added at GAIN (1 = the same
 //   amplitude as the bass). ":replace" also high-passes the original at HZ.
-// --speaker: finally filter through the FS-1540's datasheet response (spk_curve), so a flat PC speaker or
-//   headphones play roughly what the button's speaker would. 1-4 kHz is 0 dB; 7 kHz is about +10 dB, so use
-//   --gain -10 with it to avoid clipping. --gain DB: a fixed output gain (no re-normalising after it).
+// --speaker: finally filter through a simple speaker model (4th-order high-pass at 650 Hz, flat above: the
+//   datasheet's trend, without its jig-specific peaks), so headphones play roughly what the button's speaker
+//   would. --speaker-datasheet: through the datasheet curve itself (spk_curve; +10 dB at 7 kHz, so use
+//   --gain -10 with it). --gain DB: a fixed output gain (no re-normalising after it).
+// --downmix plain|energy|phase|left|right|side: read a stereo file and make the mono this way (see downmix()).
 // --up-taps: taps per output sample of the storage -> 48 kHz upsampler (a Kaiser-windowed sinc, i.e. a
 //   polyphase FIR). 32 is what the firmware would plausibly run.
 //
@@ -57,7 +59,8 @@ static void die(const char *m)
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
 
-static buf_t wav_read(const char *path, int *rate)
+// Mixed to mono, or with `right` the first two channels separately (a mono file gives the same in both).
+static buf_t wav_read(const char *path, int *rate, buf_t *right)
 {
     FILE *f = fopen(path, "rb");
     if (!f) die("can't open input");
@@ -87,20 +90,27 @@ static buf_t wav_read(const char *path, int *rate)
     if (!((fmt == 1 && bits == 16) || (fmt == 3 && bits == 32))) die("need 16-bit PCM or 32-bit float");
     int bps = bits / 8;
     buf_t b = {malloc(sizeof(float) * (dlen / (bps * ch) + 1)), (int)(dlen / (bps * ch))};
+    if (right) *right = (buf_t){malloc(sizeof(float) * (b.n + 1)), b.n};
     for (int i = 0; i < b.n; i++) {
-        float s = 0;
+        float s = 0, v[2] = {0, 0};
         for (int c = 0; c < ch; c++) {
-            const uint8_t *q = data + (i * ch + c) * bps;
+            const uint8_t *q = data + ((size_t)i * ch + c) * bps;
+            float x;
             if (fmt == 1) {
-                s += (int16_t)rd16(q) / 32768.0f;
+                x = (int16_t)rd16(q) / 32768.0f;
             } else {
                 uint32_t u = rd32(q);
-                float v;
-                memcpy(&v, &u, 4);
-                s += v;
+                memcpy(&x, &u, 4);
             }
+            s += x;
+            if (c < 2) v[c] = x;
         }
-        b.x[i] = s / ch;
+        if (right) {
+            b.x[i] = v[0];
+            right->x[i] = ch > 1 ? v[1] : v[0];
+        } else {
+            b.x[i] = s / ch;
+        }
     }
     free(d);
     return b;
@@ -298,6 +308,102 @@ static void speaker_sim(buf_t b, int sr)
     free(y), free(h);
 }
 
+// Simple speaker model (general trends only, since the case's tubes and grille change the details): a 4th-order
+// Butterworth high-pass at 650 Hz, flat above. Against the datasheet: -2 dB at 700 Hz, -17 at 400, -33 at 250.
+static void speaker_simple(buf_t b, int sr) { butter4(1, b.x, b.n, 650, sr); }
+
+// ---- Stereo to mono ----
+
+typedef struct {
+    double re, im;
+} cpx_t;
+
+static void fft(cpx_t *a, int n, int inv)  // in place, radix 2
+{
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            cpx_t t = a[i];
+            a[i] = a[j], a[j] = t;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        double ang = 2 * M_PI / len * (inv ? 1 : -1);
+        cpx_t wl = {cos(ang), sin(ang)};
+        for (int i = 0; i < n; i += len) {
+            cpx_t w = {1, 0};
+            for (int k = 0; k < len / 2; k++) {
+                cpx_t u = a[i + k], v = a[i + k + len / 2];
+                cpx_t t = {v.re * w.re - v.im * w.im, v.re * w.im + v.im * w.re};
+                a[i + k] = (cpx_t){u.re + t.re, u.im + t.im};
+                a[i + k + len / 2] = (cpx_t){u.re - t.re, u.im - t.im};
+                w = (cpx_t){w.re * wl.re - w.im * wl.im, w.re * wl.im + w.im * wl.re};
+            }
+        }
+    }
+}
+
+// plain: (L+R)/2. left, right: one channel. side: (L-R)/2, i.e. what the plain downmix cancels.
+// energy: (L+R)/2 per STFT bin, rescaled to the bin's average channel power (|L|^2+|R|^2)/2 (smoothed over
+//   ~50 ms, gain capped at +12 dB), so content that cancels in the sum comes back at its level.
+// phase: per bin, magnitude (|L|+|R|)/2 with the sum's phase (the louder channel's where the sum cancels):
+//   both channels lined up in phase before adding, so nothing cancels.
+static buf_t downmix(buf_t l, buf_t r, const char *mode, int sr)
+{
+    int n = l.n;
+    buf_t o = {calloc(n + 1, sizeof(float)), n};
+    if (!strcmp(mode, "plain") || !strcmp(mode, "left") || !strcmp(mode, "right") || !strcmp(mode, "side")) {
+        for (int i = 0; i < n; i++)
+            o.x[i] = !strcmp(mode, "left")    ? l.x[i]
+                     : !strcmp(mode, "right") ? r.x[i]
+                     : !strcmp(mode, "side")  ? (l.x[i] - r.x[i]) / 2
+                                              : (l.x[i] + r.x[i]) / 2;
+        return o;
+    }
+    int energy = !strcmp(mode, "energy");
+    if (!energy && strcmp(mode, "phase")) die("--downmix plain|energy|phase|left|right|side");
+    enum { N = 2048, HOP = N / 4 };
+    double win[N];
+    for (int i = 0; i < N; i++) win[i] = sqrt(0.5 - 0.5 * cos(2 * M_PI * i / N));  // sqrt-Hann, both ends
+    cpx_t *L = malloc(sizeof(cpx_t) * N), *R = malloc(sizeof(cpx_t) * N), *M = malloc(sizeof(cpx_t) * N);
+    double *et = calloc(N, sizeof(double)), *em = calloc(N, sizeof(double));
+    double a = exp(-(double)HOP / sr / 0.05);  // per-frame smoothing, 50 ms
+    for (int s = -N; s < n; s += HOP) {
+        for (int i = 0; i < N; i++) {
+            int j = s + i;
+            double lv = j >= 0 && j < n ? l.x[j] : 0, rv = j >= 0 && j < n ? r.x[j] : 0;
+            L[i] = (cpx_t){lv * win[i], 0}, R[i] = (cpx_t){rv * win[i], 0};
+        }
+        fft(L, N, 0), fft(R, N, 0);
+        for (int k = 0; k < N; k++) {
+            double ml = hypot(L[k].re, L[k].im), mr = hypot(R[k].re, R[k].im);
+            cpx_t m = {(L[k].re + R[k].re) / 2, (L[k].im + R[k].im) / 2};
+            double mm = hypot(m.re, m.im);
+            if (energy) {
+                et[k] = a * et[k] + (1 - a) * (ml * ml + mr * mr) / 2;
+                em[k] = a * em[k] + (1 - a) * mm * mm;
+                double g = sqrt(et[k] / (em[k] + 1e-12));
+                if (g > 4) g = 4;
+                M[k] = (cpx_t){m.re * g, m.im * g};
+            } else {
+                double mag = (ml + mr) / 2;
+                cpx_t ph = mm > 0.1 * mag ? m : ml >= mr ? L[k] : R[k];
+                double pm = hypot(ph.re, ph.im);
+                M[k] = pm > 0 ? (cpx_t){ph.re / pm * mag, ph.im / pm * mag} : (cpx_t){0, 0};
+            }
+        }
+        fft(M, N, 1);
+        for (int i = 0; i < N; i++) {
+            int j = s + i;
+            if (j >= 0 && j < n) o.x[j] += (float)(M[i].re / N * win[i] / 2);  // sqrt-Hann^2 at 75 % sums to 2
+        }
+    }
+    free(L), free(R), free(M), free(et), free(em);
+    return o;
+}
+
 // ---- Codecs ----
 
 static const int16_t ima_step[89] = {
@@ -365,6 +471,7 @@ int main(int argc, char **argv)
     if (argc < 3) die("usage: audio_preview IN.wav OUT.wav [options] (see the source header)");
     int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0, speaker = 0;
     double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, lt[4] = {0}, gain_db = 0;
+    const char *dmx = NULL;
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
         if (!strcmp(a, "--rate")) rate = atoi(v), i++;
@@ -387,13 +494,22 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--up-taps")) up_taps = atoi(v), i++;
         else if (!strcmp(a, "--seconds")) seconds = atof(v), i++;
         else if (!strcmp(a, "--speaker")) speaker = 1;
+        else if (!strcmp(a, "--speaker-datasheet")) speaker = 2;
+        else if (!strcmp(a, "--downmix")) dmx = v, i++;
         else if (!strcmp(a, "--gain")) gain_db = atof(v), i++;
         else die("unknown option");
     }
 
     int in_sr = 0;
-    buf_t in = wav_read(argv[1], &in_sr);
-    if (seconds > 0 && in.n > seconds * in_sr) in.n = (int)(seconds * in_sr);
+    buf_t in, inr;
+    if (dmx) {
+        in = wav_read(argv[1], &in_sr, &inr);
+        if (seconds > 0 && in.n > seconds * in_sr) in.n = inr.n = (int)(seconds * in_sr);
+        in = downmix(in, inr, dmx, in_sr);
+    } else {
+        in = wav_read(argv[1], &in_sr, NULL);
+        if (seconds > 0 && in.n > seconds * in_sr) in.n = (int)(seconds * in_sr);
+    }
     // To 48 kHz, high quality (PC side).
     buf_t x = resample(in, in_sr, OUT_SR, 64, 0.95, 9.0);
     buf_t ref = {malloc(sizeof(float) * x.n), x.n};
@@ -430,7 +546,8 @@ int main(int argc, char **argv)
 
     // Back to 48 kHz with the firmware's upsampler: up_taps input taps per output sample.
     buf_t out = resample(st, rate, OUT_SR, up_taps / 2, 0.90, 7.0);
-    if (speaker) speaker_sim(out, OUT_SR);
+    if (speaker == 1) speaker_simple(out, OUT_SR);
+    if (speaker == 2) speaker_sim(out, OUT_SR);
     if (gain_db != 0) {
         float g = (float)pow(10, gain_db / 20);
         for (int i = 0; i < out.n; i++) out.x[i] *= g;
@@ -440,8 +557,10 @@ int main(int argc, char **argv)
     // Level as heard: through the datasheet curve with --speaker, otherwise through a crude model (2nd-order
     // high-pass at the 850 Hz resonance, Q 1). Unlike the plain RMS, which boosted sub-bass inflates.
     double lv = 20 * log10(rms(x) / rms(ref));
-    if (speaker) {
+    if (speaker == 2) {
         speaker_sim(x, OUT_SR), speaker_sim(ref, OUT_SR);
+    } else if (speaker == 1) {
+        speaker_simple(x, OUT_SR), speaker_simple(ref, OUT_SR);
     } else {
         bq_t sa = bq_pass(1, 850, 1.0, OUT_SR), sb = bq_pass(1, 850, 1.0, OUT_SR);
         bq_run(&sa, x.x, x.n), bq_run(&sb, ref.x, ref.n);

@@ -1,6 +1,8 @@
 # Render the listening playlists into audio\preview\ (each folder gets an .m3u and a summary.txt):
 #   formats-music, formats-voice-<name>: storage formats (PCM / mu-law / ADPCM at several rates), via the firmware upsampler
 #   bass-music: high-pass sweep, psychoacoustic bass, inverse speaker EQ (Linkwitz transform)
+#   bass-music-speaker: the same through a simple speaker model, for headphones
+#   downmix-music: stereo -> mono methods, from the stereo original
 #   synth-rate: every synth sound at 48 / 32 / 24 kHz output, in one folder, interleaved for A/B
 # Every file is a 48 kHz mono WAV of what the button would play. To hear one on the button:
 #   py tools\make_test_audio.py "<file>.wav" audio\test_audio.bin   (then Upload with custom_audio = upload)
@@ -8,6 +10,7 @@
 #   powershell -File tools\audio_previews.ps1 [-Music audio\test_audio.wav] [-Voices dir1,dir2]
 param([string]$Music = "audio\test_audio.wav",
       [string[]]$Voices = @("audio\voice samples", "audio\voice kokoro\combined"),
+      [string]$Stereo = "audio\music_stereo.wav", [string]$StereoMp3 = "music test.mp3",
       [string]$Out = "audio\preview")
 $ErrorActionPreference = 'Stop'
 
@@ -108,12 +111,31 @@ $bass = @(
 "== bass-music"
 Render $Music "$Out\bass-music" $bass
 
-# The same through the datasheet speaker response (for a flat PC speaker / headphones), all at -10 dB so the
-# speaker's +10 dB at 7 kHz doesn't clip; the first file is the original without the simulation, at the same -10 dB.
+# The same through the simple speaker model (4th-order high-pass at 650 Hz: the datasheet's trend), for
+# headphones. All at -1 dB (the filter's overshoot); the first file is the original without the model.
 "== bass-music-speaker"
-$sim = @(, @('original, no speaker sim', '--gain -10'))
-foreach ($e in $bass) { $sim += , @("$($e[0]) via speaker", "$($e[1]) --speaker --gain -10") }
+$sim = @(, @('original, no speaker sim', '--gain -1'))
+foreach ($e in $bass) { $sim += , @("$($e[0]) via speaker", "$($e[1]) --speaker --gain -1") }
 Render $Music "$Out\bass-music-speaker" $sim
+
+# Stereo to mono, from the stereo original (decoded once from the MP3 with Windows' decoder).
+if (-not (Test-Path $Stereo) -and (Test-Path $StereoMp3)) {
+    $dir = (Resolve-Path (Split-Path $Stereo)).Path
+    powershell -ExecutionPolicy Bypass -File tools\transcode.ps1 -Src (Resolve-Path $StereoMp3).Path -OutDir $dir -OutName (Split-Path $Stereo -Leaf) | Out-Null
+}
+if (Test-Path $Stereo) {
+    "== downmix-music"
+    Render $Stereo "$Out\downmix-music" @(
+        @('plain, L+R', '--downmix plain'),
+        @('energy-preserving', '--downmix energy'),
+        @('phase-aligned', '--downmix phase'),
+        @('left only', '--downmix left'),
+        @('right only', '--downmix right'),
+        @('side, L-R, what plain cancels', '--downmix side'),
+        @('plain via speaker', '--downmix plain --speaker --gain -1'),
+        @('energy-preserving via speaker', '--downmix energy --speaker --gain -1'),
+        @('phase-aligned via speaker', '--downmix phase --speaker --gain -1'))
+}
 
 "== synth-rate"
 # One folder, "<sound> 48k.wav" / "32k" / "24k", so each sound's three rates sort together.
