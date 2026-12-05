@@ -11,8 +11,8 @@
   // A colour per button, in a fixed order (by name, among every button with reports, so hiding one doesn't
   // repaint the rest); from the 9th, the same colours dashed.
   const SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767"];
-  // Idle states: each its own colour and a label in the lane.
-  const LEVELS = [null,
+  // Idle states, awake included (so it isn't taken for "no reports yet"): each its own colour and a label in the lane.
+  const LEVELS = [{ name: "awake", short: "on", col: "#e4dfcf", ink: "#0b0b0b" },
     { name: "half the LEDs", short: "½", col: "#3fc1c9", ink: "#0b0b0b" },
     { name: "dimmed", short: "dim", col: "#8f7cf0", ink: "#ffffff" },
     { name: "auto-off", short: "auto-off", col: "#f0b44c", ink: "#0b0b0b" },
@@ -36,7 +36,7 @@
     <div class="bt-chips"></div>
     <div class="bt-wrap"><svg class="bt-svg"></svg><div class="bt-tip" hidden></div></div>
     <div class="tl-legend note">
-      ${LEVELS.slice(1).map(l => `<span class="tl-li"><span class="bt-key" style="background:${l.col};color:${l.ink}">${l.short}</span> ${l.name}</span>`).join("")}
+      ${LEVELS.map(l => `<span class="tl-li"><span class="bt-key" style="background:${l.col};color:${l.ink}">${l.short}</span> ${l.name}</span>`).join("")}
       <span class="tl-li"><span class="bt-key bt-usb"></span> USB in</span>
       <span class="tl-li"><svg width="22" height="10" class="tl-lg"><line x1="1" y1="5" x2="21" y2="5" stroke="var(--warn)" stroke-dasharray="3 2"/></svg> low (3.5 V)</span>
     </div>
@@ -171,9 +171,9 @@
     const lines = view.rows.map((row, i) => {
       let b = null;
       for (const q of row.r.batt) { if (q.p > p) break; b = q; }
-      const l = row.lanes.filter(z => z.a <= p).pop(), lv = l && LEVELS[l.level];
+      const l = row.lanes.filter(z => z.a <= p).pop(), lv = l ? LEVELS[l.level] : LEVELS[0];
       return `<div class="bt-tr">${sw(row.col, row.dash)}<span>${escHtml(row.name)}</span>` + (b
-        ? `<span>${(b.battMv / 1000).toFixed(2)} V · ${pct(b.battMv)} %${b.battLow ? " · low" : ""} · ${lv ? lv.name : "awake"}${b.usb ? " · USB" : ""}</span>`
+        ? `<span>${(b.battMv / 1000).toFixed(2)} V · ${pct(b.battMv)} %${b.battLow ? " · low" : ""} · ${lv.name}${b.usb ? " · USB" : ""}</span>`
         : `<span class="note">no report yet</span>`) + `</div>`;
     });
     tip.innerHTML = `<b>${view.wall(p).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</b>${lines.join("")}`;
