@@ -67,6 +67,14 @@
   .tl-tot td { font-weight: 700; }
   .tl-row { display: grid; grid-template-columns: 6.5em 7em 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--line); }
   .tl-t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #tl-batt { position: relative; }
+  .bt-row { margin: 6px 0 0; }
+  .bt-name { font-size: 13px; }
+  .bt-svg { display: block; max-width: 100%; touch-action: pan-y; cursor: crosshair; }
+  .bt-cur { stroke: var(--text); stroke-width: 1; }
+  .bt-tip { position: absolute; z-index: 2; pointer-events: none; background: var(--card); border: 1px solid var(--line);
+            border-radius: 8px; padding: 6px 8px; font-size: 12px; max-width: 280px; }
+  .bt-ctl button.on { background: #2d2738; color: var(--text); border-color: var(--accent); }
   .tl-b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lines .ln { margin: 8px 0; }
   .lines ol { margin: 4px 0 4px 1.4em; padding: 0; }
@@ -210,6 +218,10 @@
         <button id="tl-clear" class="danger">Clear</button>
       </div>
       <div id="tl-view"></div>
+      <details id="tl-batt-d">
+        <summary>Battery</summary>
+        <div id="tl-batt"></div>
+      </details>
       <details id="tl-list-d">
         <summary>Event list</summary>
         <div id="tl-list" class="tl-list"></div>
@@ -1005,7 +1017,11 @@ const timeline = {
       case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
       case EV.BOOT: return `started (${RESET_REASON[u8(0)] || "reset " + u8(0)})`;
       case EV.JUMP: return `network time jumped ${(d.getUint32(0, true) / 1000).toFixed(1)} s`;
-      case EV.SETTINGS: return n >= CONFIG_LEN ? `settings: ${["teams only", "one timer", "two timers"][u8(1)] || "mode " + u8(1)}, hold ${(u16(8) / 1000).toFixed(1)} s` : "settings";
+      case EV.SETTINGS: {
+        if (n < CONFIG_LEN || (u8(0) !== CONFIG_VERSION && u8(0) !== 4)) return "settings";
+        const c = parseConfig(d);
+        return `settings: ${["teams only", "one timer", "two timers"][c.mode] || "mode " + c.mode}, hold ${(c.holdMs / 1000).toFixed(1)} s`;
+      }
       case EV.LINE: { const l = parseLine(e.d, origin); return l.id ? `in line ${lineNo(l.id)}: #${l.index} of ${l.n}` : "not in a line"; }
       case EV.PROPOSE: return `forming a line: proposes line ${lineNo(u16(0))} of ${u8(2)}`;
       case EV.CONFIRM: return `line ${lineNo(u16(0))} confirmed: ${u8(2)} buttons, final`;
@@ -1088,9 +1104,9 @@ const TL = (() => {
   }
 
   // One button's events, in order: its state after each (states), the spans of one state (segs), the marks to
-  // draw, its holds, its lines over time, and what it is now (settings, line, status, its latest start and hold).
+  // draw, its holds, its lines over time, its status reports (batt: the battery graph), and what it is now (settings, line, status, its latest start and hold).
   function replay(list, me) {
-    const at = positions(list), segs = [], marks = [], holds = [], states = [], lineHist = [];
+    const at = positions(list), segs = [], marks = [], holds = [], states = [], lineHist = [], batt = [];
     let s = null, from = 0, hold = null, cfg = null, line = null, status = null, boot = null;
     const key = s => `${s.owner}|${s.run}|${s.gp}|${s.winner}|${s.power === 2}`;
     for (let i = 0; i < list.length; i++) {
@@ -1141,7 +1157,7 @@ const TL = (() => {
           }
           break;
         case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line }); if (s) s.line = !!line.id; break;
-        case EV.STATUS: status = { p, ...parseStatus(d) }; break;
+        case EV.STATUS: status = { p, ...parseStatus(d) }; batt.push(status); break;
       }
       if (s) states.push({ p, s: { ...s, clk: s.clk.slice() } });
       if (s && key(s) !== before) {
@@ -1150,7 +1166,7 @@ const TL = (() => {
       }
       from = p;
     }
-    return { at, segs, marks, holds, states, lineHist, first: at.length ? at[0] : 0, last: from,
+    return { at, segs, marks, holds, states, lineHist, batt, first: at.length ? at[0] : 0, last: from,
              cfg, line: line && line.id ? line : null, status, boot, hold };
   }
 
@@ -1969,5 +1985,6 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 }
 </script>
 <script src="timeline.js"></script>
+<script src="battery.js"></script>
 </body>
 </html>
