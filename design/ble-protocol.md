@@ -112,7 +112,7 @@ Each read describes the reading central's own connection.
 | 24 | u32 | seconds since the last restart (LP timer, so it runs on through deep sleep) |
 | 28 | u32 | restarts since power-on, counting the first (more than 1 means it has rebooted); kept in RTC RAM, so only a power-on (the cell and USB both gone) clears it |
 | 32 | u8 | power: 0 on, 1 peek (woken, showing battery), 2 off, 3 auto-off (dark after an idle time, still in the game and the network; a tap or any command is back on) |
-| 33 | u8 | bit0 dimmed (idle, config byte 43), bit1 battery low (below 3.5 V), bit2 sparse LEDs (idle, config byte 42) |
+| 33 | u8 | bit0 dimmed (idle, config byte 40), bit1 battery low (below 3.5 V), bit2 sparse LEDs (idle, config byte 38) |
 | 34 | u16 | battery mV: the open-circuit voltage estimate (the highest recent reading, falling at most 30 mV a minute under load, faster when the loaded average is far below it; an unloaded reading is taken as it is); 0 = unknown or on USB |
 
 ## Config
@@ -121,24 +121,24 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | config version (4); writes with a different version are ignored (a saved version 3 is loaded with its volume converted to percent; a saved version 2 also with the idle times at their defaults) |
+| 0 | u8 | config version (5); writes with a different version are ignored. A saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
-| 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same (was unused, 0, so older settings read as sci-fi) |
-| 3 | u8 | count up (0/1) |
-| 4 | u8 | show numbers (0/1) |
-| 5 | u8 | owner after reset: 0 uncaptured, 1 team 1, 2 team 2 |
-| 6 | u8 | first capture of an uncaptured button with no taps: 0 random, 1, 2 |
-| 7 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 80, -8 dB; a brown-out reset caps it at 85 until changed). Version 3 was 0..255 for 0..100 % |
-| 8 | u16 | hold ms (500..60000); after a capture, once its call has finished: pause at +4 s, reset at +9 s, power off at +14 s |
-| 10 | u8 | LED brightness 0..255 (default 128) |
-| 11 | u8 | debug options: bit0 awake LED (the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off) |
-| 12 | u32 ×2 | durations in ms, per team (one timer uses the first) |
-| 20 | u8 ×6 | team 1 RGB, team 2 RGB, as screen colours: the button decodes them (gamma 2.2) for the LEDs, so the LED matches the colour picker. Version 2 colours, sent to the LEDs as they were, are converted when loaded so they look the same |
-| 26 | char ×16 | name, NUL-terminated (empty = default) |
-| 42 | u8 | idle minutes to half the LEDs (11; 0 = never) |
-| 43 | u8 | idle minutes to 10 % brightness (31) |
-| 44 | u8 | idle minutes to auto-off (61; 11 at most with a low battery) |
-| 45 | u8 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
+| 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
+| 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
+| 4 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 80, -8 dB; a brown-out reset caps it at 85 until changed). Version 3 was 0..255 for 0..100 % |
+| 5 | u16 | hold ms (500..60000); after a capture, once its call has finished: pause at +4 s, reset at +9 s, power off at +14 s |
+| 7 | u8 | LED brightness 0..255 (default 128) |
+| 8 | u32 ×2 | durations in ms, per team (one timer uses the first) |
+| 16 | u8 ×6 | team 1 RGB, team 2 RGB, as screen colours: the button decodes them (gamma 2.2) for the LEDs, so the LED matches the colour picker. Version 2 colours, sent to the LEDs as they were, are converted when loaded so they look the same |
+| 22 | char ×16 | name, NUL-terminated (empty = default) |
+| 38 | u16 | idle minutes to half the LEDs (11; 0 = never) |
+| 40 | u16 | idle minutes to 10 % brightness (31) |
+| 42 | u16 | idle minutes to auto-off (61; 11 at most with a low battery) |
+| 44 | u16 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
+
+The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
+
+Version 4 (the page still reads it, from older logs and buttons not yet updated) had a byte each for count up (3), show numbers (4), owner after reset (5) and first capture (6), then volume (7), hold ms (8), LED brightness (10), debug options (11, bit0 awake LED), durations (12), colours (20), name (26), and a byte each for the idle times (42–45).
 
 - **Mode or direction changes:** the game resets.
 - **Other changes:** they take effect at once only if nothing has happened since the last reset.
@@ -167,7 +167,7 @@ The first byte is the opcode.
 | 16 | | game pause: stop the clocks, remembering whether they were running |
 | 17 | | game resume: undo a game pause (runs again only if it was running before) |
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
-| 19 | | (removed: was the awake LED switch, now config byte 11) |
+| 19 | | (removed: was the awake LED switch, now config byte 3, bit6) |
 | 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 

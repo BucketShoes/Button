@@ -291,10 +291,10 @@
         <label>Sounds</label><select class="f-sounds" title="The capture build-up, captures, countdown and win. Admin sounds (pause, reset, power) stay plain beeps in both."><option value="1">Medieval (drums, horns, bells)</option><option value="0">Sci-fi (synth)</option></select>
         <label class="l-vol">Volume <output class="f-volv"></output></label><input type="range" class="f-vol" min="0" max="125" step="1" list="vol-ticks">
         <label>LED brightness</label><input type="range" class="f-led" min="0" max="100" step="5">
-        <label title="Minutes with no press and no page command. 0 = never.">Idle: half the LEDs</label><span class="unit"><input type="number" class="f-idle0 num" min="0" max="255" step="1"> mins</span>
-        <label title="10 % brightness">Idle: dim</label><span class="unit"><input type="number" class="f-idle1 num" min="0" max="255" step="1"> mins</span>
-        <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="255" step="1"> mins</span>
-        <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="255" step="1"> mins</span>
+        <label title="Minutes with no press and no page command. 0 = never; 34560 (24 days) at most.">Idle: half the LEDs</label><span class="unit"><input type="number" class="f-idle0 num" min="0" max="34560" step="1"> mins</span>
+        <label title="10 % brightness">Idle: dim</label><span class="unit"><input type="number" class="f-idle1 num" min="0" max="34560" step="1"> mins</span>
+        <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
+        <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
@@ -336,7 +336,7 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 4, CONFIG_LEN = 46, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 5, CONFIG_LEN = 46, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
              GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21 };
@@ -348,7 +348,7 @@ const SOUNDS = ["Team 1 capture", "Team 2 capture", "Win fanfare", "Pause", "Res
                 "Capture build-up (3 s hold)", "Capture build-up (8 s hold)", "Capture build-up (20 s hold)", "Stop build-up", "Let go early (medieval)",
                 "Line: opened by a neighbour", "Line: count ran out", "Drum", "Snare roll", "Timpani", "Bell", "Natural horn", "Trumpet"];
 const MODE_TEAMS = 0, MODE_ONE = 1, MODE_TWO = 2;
-const DEBUG_AWAKE_LED = 1;  // config byte 11, bit0: awake LED
+const IDLE_MAX_MIN = 24 * 24 * 60;  // idle times: 24 days at most (the button counts idle ms in a signed 32 bits)
 
 function parseState(dv) {
   const f = dv.getUint8(1);
@@ -605,29 +605,35 @@ const lines = {
     this.render();
   },
 };
+// Version 5; version 4 (still in older logs, and from buttons not yet updated) is read too.
 function parseConfig(dv) {
+  const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
-  for (let i = 26; i < 42; i++) { const c = dv.getUint8(i); if (!c) break; name.push(c); }
+  for (let i = o[2]; i < o[2] + 16; i++) { const c = dv.getUint8(i); if (!c) break; name.push(c); }
   const col = o => "#" + [0, 1, 2].map(i => dv.getUint8(o + i).toString(16).padStart(2, "0")).join("");
+  const f = dv.getUint8(3);  // version 5: bit0 count up, 1 show numbers, 2-3 owner after reset, 4-5 first capture, 6 awake LED
   return {
-    version: dv.getUint8(0), mode: dv.getUint8(1), soundSet: dv.getUint8(2), countUp: dv.getUint8(3),
-    show: dv.getUint8(4), initial: dv.getUint8(5), defCapture: dv.getUint8(6), volume: dv.getUint8(7),
-    holdMs: dv.getUint16(8, true), ledLevel: dv.getUint8(10), debug: dv.getUint8(11),
-    dur: [dv.getUint32(12, true), dv.getUint32(16, true)], colour: [col(20), col(23)],
+    version: dv.getUint8(0), mode: dv.getUint8(1), soundSet: dv.getUint8(2),
+    countUp: v4 ? dv.getUint8(3) : f & 1, show: v4 ? dv.getUint8(4) : f >> 1 & 1,
+    initial: v4 ? dv.getUint8(5) : f >> 2 & 3, defCapture: v4 ? dv.getUint8(6) : f >> 4 & 3,
+    awake: !!(v4 ? dv.getUint8(11) & 1 : f & 64),
+    volume: dv.getUint8(v4 ? 7 : 4), holdMs: dv.getUint16(v4 ? 8 : 5, true), ledLevel: dv.getUint8(v4 ? 10 : 7),
+    dur: [dv.getUint32(o[0], true), dv.getUint32(o[0] + 4, true)], colour: [col(o[1]), col(o[1] + 3)],
     name: new TextDecoder().decode(new Uint8Array(name)),
-    idle: [42, 43, 44, 45].map(i => dv.getUint8(i)),  // minutes: half the LEDs, dim, auto-off, off (0 = never)
+    // minutes: half the LEDs, dim, auto-off, off (0 = never)
+    idle: [0, 1, 2, 3].map(i => v4 ? dv.getUint8(o[3] + i) : dv.getUint16(o[3] + 2 * i, true)),
   };
 }
 function encodeConfig(c) {
   const b = new ArrayBuffer(CONFIG_LEN), dv = new DataView(b);
-  dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet); dv.setUint8(3, c.countUp);
-  dv.setUint8(4, c.show); dv.setUint8(5, c.initial); dv.setUint8(6, c.defCapture); dv.setUint8(7, c.volume);
-  dv.setUint8(10, c.ledLevel); dv.setUint8(11, c.debug);
-  dv.setUint16(8, c.holdMs, true); dv.setUint32(12, c.dur[0], true); dv.setUint32(16, c.dur[1], true);
-  c.colour.forEach((hex, t) => { for (let i = 0; i < 3; i++) dv.setUint8(20 + t * 3 + i, parseInt(hex.substr(1 + i * 2, 2), 16)); });
+  dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet);
+  dv.setUint8(3, (c.countUp & 1) | (c.show & 1) << 1 | (c.initial & 3) << 2 | (c.defCapture & 3) << 4 | (c.awake ? 64 : 0));
+  dv.setUint8(4, c.volume); dv.setUint16(5, c.holdMs, true); dv.setUint8(7, c.ledLevel);
+  dv.setUint32(8, c.dur[0], true); dv.setUint32(12, c.dur[1], true);
+  c.colour.forEach((hex, t) => { for (let i = 0; i < 3; i++) dv.setUint8(16 + t * 3 + i, parseInt(hex.substr(1 + i * 2, 2), 16)); });
   const name = new TextEncoder().encode(c.name).slice(0, 15);
-  new Uint8Array(b, 26, 16).set(name);
-  (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint8(42 + i, m));
+  new Uint8Array(b, 22, 16).set(name);
+  (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -1129,7 +1135,7 @@ const TL = (() => {
           }
           break;
         case EV.SETTINGS:
-          if (d.length >= CONFIG_LEN && d[0] === CONFIG_VERSION) {
+          if (d.length >= CONFIG_LEN && (d[0] === CONFIG_VERSION || d[0] === 4)) {
             cfg = parseConfig(new DataView(d.buffer, d.byteOffset, d.byteLength));
             if (s) { s.mode = cfg.mode; s.up = !!cfg.countUp; }
           }
@@ -1549,7 +1555,7 @@ class Btn {
     this.volLabel();
     $(e, ".f-sounds").value = c.soundSet;
     $(e, ".f-led").value = Math.round(c.ledLevel / 2.55);
-    $(e, ".f-awake").checked = !!(c.debug & DEBUG_AWAKE_LED);
+    $(e, ".f-awake").checked = c.awake;
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -1577,8 +1583,8 @@ class Btn {
       holdMs: Math.round(Math.min(60, Math.max(0.5, +$(e, ".f-hold").value || 3)) * 1000),
       dur: [d0, d1], colour: [$(e, ".f-col0").value, $(e, ".f-col1").value], name: $(e, ".f-name").value.trim(),
       volume: Math.round(+$(e, ".f-vol").value), ledLevel: Math.round(+$(e, ".f-led").value * 2.55),
-      debug: (this.cfg ? this.cfg.debug & ~DEBUG_AWAKE_LED : 0) | ($(e, ".f-awake").checked ? DEBUG_AWAKE_LED : 0),
-      idle: [0, 1, 2, 3].map(i => Math.round(Math.min(255, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
+      awake: $(e, ".f-awake").checked,
+      idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }
   saveSettings() {

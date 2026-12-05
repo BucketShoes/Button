@@ -1234,7 +1234,7 @@ enum {
     OP_GAME_PAUSE = 16,  // pause, remembering whether it was running
     OP_GAME_RESUME = 17, // undo a game pause (runs again only if it was running)
     OP_FACTORY_OFF = 18, // what a low battery does: deep sleep, no BLE; a lid press or USB wakes it
-    // 19 was the awake LED switch; it is a setting now (config_t.debug)
+    // 19 was the awake LED switch; it is a setting now (config_t.awake_led)
     OP_SET_LINE = 20,    // (to every button) u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n x (u16 node, i8 owner:
                          // -1 as is, 0/1, 2 uncaptured): those listed are the line in that order; others in it leave
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
@@ -1311,7 +1311,7 @@ static void apply_config(const config_t *in, uint32_t now)
     if (strcmp(old.name, s_cfg.name) != 0) apply_name();
     volume_apply();
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
-    awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
+    awake_led_set(s_cfg.awake_led);
     ble_publish_config(&s_cfg, sizeof s_cfg);
     tl_snapshot(SNAP_SETTINGS);  // (and the settings after it)
     ESP_LOGI(TAG, "settings: mode %d, hold %u ms, %s, numbers %s, durations %lu/%lu s, volume %d, leds %d",
@@ -3756,7 +3756,7 @@ void app_main(void)
     }
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     s_intent = (intent_t)config_load_power();
-    awake_led_set(s_cfg.debug & CFG_DEBUG_AWAKE_LED);
+    awake_led_set(s_cfg.awake_led);
     if (s_reset_reason == ESP_RST_BROWNOUT) {
         // Don't brown out again on the startup sound: half amplitude (-6 dB) and 50 % LED duty
         // until changed (not saved, so the stored settings are untouched).

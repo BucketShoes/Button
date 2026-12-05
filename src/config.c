@@ -8,6 +8,43 @@
 
 static const char *TAG = "config";
 
+// Versions 2 to 4 as saved: a byte per flag, the debug byte, and the idle times in a byte each (version 2
+// stopped before them).
+typedef struct __attribute__((packed)) {
+    uint8_t version, mode, sound_set, count_up, show_numbers, initial_owner, default_capture, volume;
+    uint16_t hold_ms;
+    uint8_t led_level, debug;
+    uint32_t duration_ms[2];
+    uint8_t colour[2][3];
+    char name[16];
+    uint8_t idle_min[4];
+} config_v4_t;
+_Static_assert(sizeof(config_v4_t) == 46, "version 4 was 46 bytes");
+#define CONFIG_V2_LEN 42  // version 2 was version 4 without the idle times
+
+static void config_from_v4(config_t *c, const config_v4_t *o, bool idle)
+{
+    c->mode = o->mode;
+    c->sound_set = o->sound_set;
+    c->count_up = o->count_up != 0;
+    c->show_numbers = o->show_numbers != 0;
+    c->initial_owner = o->initial_owner > 2 ? 0 : o->initial_owner;
+    c->default_capture = o->default_capture > 2 ? 0 : o->default_capture;
+    c->awake_led = o->debug & 1;
+    c->volume = o->volume;
+    c->hold_ms = o->hold_ms;
+    c->led_level = o->led_level;
+    memcpy(c->duration_ms, o->duration_ms, sizeof c->duration_ms);
+    memcpy(c->colour, o->colour, sizeof c->colour);
+    memcpy(c->name, o->name, sizeof c->name);
+    if (idle) {  // (otherwise they keep their defaults)
+        c->sparse_min = o->idle_min[0];
+        c->dim_min = o->idle_min[1];
+        c->auto_off_min = o->idle_min[2];
+        c->switch_off_min = o->idle_min[3];
+    }
+}
+
 void config_defaults(config_t *c)
 {
     memset(c, 0, sizeof *c);
@@ -43,10 +80,15 @@ void config_sanitise(config_t *c)
     if (c->mode > MODE_TWO_TIMERS) c->mode = MODE_TWO_TIMERS;
     if (c->sound_set >= SOUNDS_COUNT) c->sound_set = SOUNDS_SCIFI;
     if (c->volume > CONFIG_VOLUME_MAX) c->volume = CONFIG_VOLUME_MAX;
-    c->count_up = c->count_up ? 1 : 0;
-    c->show_numbers = c->show_numbers ? 1 : 0;
     if (c->initial_owner > 2) c->initial_owner = 0;
     if (c->default_capture > 2) c->default_capture = 0;
+    c->spare = 0;
+#define IDLE_CLAMP(f)     if (c->f > CONFIG_IDLE_MAX_MIN) c->f = CONFIG_IDLE_MAX_MIN
+    IDLE_CLAMP(sparse_min);
+    IDLE_CLAMP(dim_min);
+    IDLE_CLAMP(auto_off_min);
+    IDLE_CLAMP(switch_off_min);
+#undef IDLE_CLAMP
     if (c->hold_ms < 500) c->hold_ms = 500;
     if (c->hold_ms > 60000) c->hold_ms = 60000;
     for (int t = 0; t < 2; t++) {
@@ -73,20 +115,24 @@ void config_load(config_t *c)
         ESP_LOGI(TAG, "no saved settings, using defaults");
         return;
     }
-    config_t tmp;
+    union {
+        config_t now;
+        config_v4_t v4;
+    } tmp;
     size_t len = sizeof tmp;
     esp_err_t got = nvs_get_blob(h, "cfg", &tmp, &len);
-    if (got == ESP_OK && len == sizeof tmp && tmp.version == CONFIG_VERSION) {
-        config_sanitise(&tmp);
-        *c = tmp;
+    uint8_t ver = got == ESP_OK && len ? tmp.now.version : 0;
+    if (ver == CONFIG_VERSION && len == sizeof(config_t)) {
+        *c = tmp.now;
+        config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
-    } else if (got == ESP_OK && len == sizeof tmp && tmp.version == 3) {
-        tmp.volume = (uint8_t)((tmp.volume * 100 + 127) / 255);  // 0..255 -> percent, the same loudness
-        config_sanitise(&tmp);
-        *c = tmp;
-        ESP_LOGI(TAG, "loaded saved settings (version 3, volume now in percent)");
-    } else if (got == ESP_OK && len == CONFIG_V2_LEN && tmp.version == 2) {
-        memcpy(c, &tmp, CONFIG_V2_LEN);  // the idle times keep their defaults
+    } else if ((ver == 3 || ver == 4) && len == sizeof(config_v4_t)) {
+        config_from_v4(c, &tmp.v4, true);
+        if (ver == 3) c->volume = (uint8_t)((c->volume * 100 + 127) / 255);  // 0..255 -> percent, the same loudness
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version %u)", ver);
+    } else if (ver == 2 && len == CONFIG_V2_LEN) {
+        config_from_v4(c, &tmp.v4, false);  // the idle times keep their defaults
         c->volume = (uint8_t)((c->volume * 100 + 127) / 255);
         // Version 2 colours were sent to the LEDs as they were; now they are decoded as screen
         // colours first. Encoded here, so the LEDs look the same as before.

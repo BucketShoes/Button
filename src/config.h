@@ -6,36 +6,40 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CONFIG_VERSION 4
-#define CFG_DEBUG_AWAKE_LED 1  // config_t.debug
+#define CONFIG_VERSION 5
+// Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
+#define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 
 enum { MODE_TEAMS = 0, MODE_ONE_TIMER = 1, MODE_TWO_TIMERS = 2 };
 #include "sounds.h"  // SOUNDS_*: the sound set (byte 2)
 
 typedef struct __attribute__((packed)) {
-    uint8_t version;          //  0 CONFIG_VERSION
-    uint8_t mode;             //  1 MODE_*
-    uint8_t sound_set;        //  2 SOUNDS_*: the capture build-up, captures, countdown and win (was unused, 0)
-    uint8_t count_up;         //  3 0 = count down to 0, 1 = count up (to duration, 0 = no limit)
-    uint8_t show_numbers;     //  4 1 = clocks on the displays, 0 = hidden (admins see them in the page)
-    uint8_t initial_owner;    //  5 after reset: 0 uncaptured, 1 team 1, 2 team 2
-    uint8_t default_capture;  //  6 first capture of an uncaptured button (no taps): 0 random, 1, 2
-    uint8_t volume;           //  7 master volume, percent: 0..100 = -40..0 dB, up to 125 = +10 dB (v3: 0..255 = 0..100 %)
-    uint16_t hold_ms;         //  8 hold to capture; pause at +3 s, reset at +7 s
-    uint8_t led_level;        // 10 0..255 LED brightness scale
-    uint8_t debug;            // 11 debug options: bit0 awake LED (red LED lit while out of light sleep)
-    uint32_t duration_ms[2];  // 12, 16 per team; one timer uses [0]
-    uint8_t colour[2][3];     // 20, 23 RGB
-    char name[16];            // 26 NUL-terminated, empty = default "Button-XXXX"
-    // Idle times in minutes (idle = no press, no page command); 0 = never.
-    uint8_t sparse_min;       // 42 every 2nd LED off (default 11)
-    uint8_t dim_min;          // 43 10 % brightness (31)
-    uint8_t auto_off_min;     // 44 auto-off: dark, still in the game and the network; a tap is back (61)
-    uint8_t switch_off_min;   // 45 auto-off becomes off, out of the network (121); not with a countdown running
-} config_t;                   // 46 bytes (fits a network command, 48 at most)
+    uint8_t version;              //  0 CONFIG_VERSION
+    uint8_t mode;                 //  1 MODE_*
+    uint8_t sound_set;            //  2 SOUNDS_*: the capture build-up, captures, countdown and win
+    // Byte 3, bit fields from bit 0 (GCC allocates them from the least significant bit on these little-endian chips).
+    uint8_t count_up : 1;         //  3 bit0: 0 = count down to 0, 1 = count up (to duration, 0 = no limit)
+    uint8_t show_numbers : 1;     //    bit1: 1 = clocks on the displays, 0 = hidden (admins see them in the page)
+    uint8_t initial_owner : 2;    //    bits 2-3: after reset: 0 uncaptured, 1 team 1, 2 team 2
+    uint8_t default_capture : 2;  //    bits 4-5: first capture of an uncaptured button (no taps): 0 random, 1, 2
+    uint8_t awake_led : 1;        //    bit6: debug: red LED lit while out of light sleep
+    uint8_t spare : 1;            //    bit7: 0
+    uint8_t volume;               //  4 master volume, percent: 0..100 = -40..0 dB, up to 125 = +10 dB
+    uint16_t hold_ms;             //  5 hold to capture
+    uint8_t led_level;            //  7 0..255 LED brightness scale
+    uint32_t duration_ms[2];      //  8, 12 per team; one timer uses [0]
+    uint8_t colour[2][3];         // 16, 19 RGB
+    char name[16];                // 22 NUL-terminated, empty = default "Button-XXXX"
+    // Idle times in minutes (idle = no press, no page command); 0 = never, CONFIG_IDLE_MAX_MIN at most.
+    uint16_t sparse_min;          // 38 every 2nd LED off (default 11)
+    uint16_t dim_min;             // 40 10 % brightness (31)
+    uint16_t auto_off_min;        // 42 auto-off: dark, still in the game and the network; a tap is back (61)
+    uint16_t switch_off_min;      // 44 auto-off becomes off, out of the network (121); not with a countdown running
+} config_t;                       // 46 bytes
 
 _Static_assert(sizeof(config_t) == 46, "config_t layout is part of the BLE protocol");
-#define CONFIG_V2_LEN 42  // version 2 was the same without the idle times
+_Static_assert(__builtin_offsetof(config_t, volume) == 4, "the flags must share byte 3");
+_Static_assert(__builtin_offsetof(config_t, sparse_min) == 38, "config_t layout is part of the BLE protocol");
 #define CONFIG_VOLUME_MAX 125
 
 void config_defaults(config_t *c);
