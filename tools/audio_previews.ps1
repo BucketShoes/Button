@@ -18,7 +18,7 @@ if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
     $env:PATH = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin;$env:PATH"
 }
 New-Item -ItemType Directory -Force build | Out-Null
-gcc -O3 -march=native -std=c11 -Wall tools/audio_preview.c -lm -o build/audio_preview.exe
+gcc -O3 -march=native -std=c11 -Wall -Isrc tools/audio_preview.c src/adpcm.c -lm -o build/audio_preview.exe
 if ($LASTEXITCODE) { throw "build failed" }
 foreach ($r in 48000, 32000, 24000) {
     gcc -O2 -std=c11 -Wall -ffp-contract=off "-DSYNTH_SR=$r" -Isrc src/synth.c src/sounds.c tools/render_sounds.c -lm -o "build/render_sounds_$r.exe"

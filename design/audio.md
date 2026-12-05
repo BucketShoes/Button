@@ -52,6 +52,15 @@ Each slot plays one note sequence at a time, and starting a new one on a slot re
 - **`main.c`, the admin sounds:** pause, reset, ding, doom, power, battery, identify, whistle. They're the same in every set on purpose: plain beeps say "not part of the game".
 - **Plain C:** `synth.c` and `sounds.c` don't include ESP-IDF. That's what lets `tools/render_sounds.c` link the very same code on a PC (see its header for the gcc line) and write WAVs of everything in `sounds.c`.
 
+## Clip bank (listening tests)
+
+- **The `audio` partition** (4 MB) holds a bank: an index, then clips at 4 KB boundaries (`tools/audio_bank.c` describes the layout). An old single `PCM1` clip still plays.
+- **Formats:** 16-bit PCM, or ADPCM at 2–6 bits a sample (`src/adpcm.c`: IMA ADPCM generalised). ADPCM is in 256-sample blocks, each starting with the decoder's state, so a clip can be played from any block.
+- **Rate:** each clip plays at its own rate, with the PDM switched to it (the PDM clock stays 6.144 MHz; only the interpolation ratio changes). Switching needs the channel stopped, so the amp is muted and woken again around it: about 120 ms of silence. The synth is muted while the PDM isn't at 48 kHz.
+- **Raw:** clips are scaled by the volume and hard-limited at full scale, but never go through the soft knee, so at 100 % or less they reach the PDM exactly as the tools made them.
+- **Playing:** sound id 32 + k plays clip k on a loop; starting another while one plays keeps the time position, for A/B. The page's "Listening tests" section has a button per clip.
+- **Making a bank:** `tools/audio_test_bank.ps1 -Bank codec` (rates and ADPCM bits) or `-Bank bass` (cut-offs, psychoacoustic bass, quiet with the bass boosted). It writes `audio/test_audio.bin` (flashed by Upload with `custom_audio = upload`) and `audio/test_audio.txt` (the names, for the page).
+
 ## Power
 
 - **The amp and PDM switch off** 1.1 s after the last sound. A running PDM holds a power-management lock that stops light sleep.
@@ -61,5 +70,5 @@ Each slot plays one note sequence at a time, and starting a new one on a slot re
 
 ## Not done yet
 
-- **Recorded samples, music and voice:** the PCM partition (4 MB) plays one raw 48 kHz clip. A sound bank (several clips, a lower rate, ADPCM) would allow recorded horns, background music or voice lines.
+- **Recorded samples, music and voice in the game:** the clip bank exists (below), but only for listening tests and the music clip so far. Game use needs mixing several clips with the synth (a voice pool), and a per-clip loudness.
 - **More teams:** sounds.c has two team calls. More teams need more calls, or one call per team chosen from a list.

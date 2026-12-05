@@ -189,6 +189,9 @@ Sound ids:
 | 21 | drum | 22 | snare roll |
 | 23 | timpani | 24 | bell |
 | 25 | natural horn | 26 | trumpet |
+| 32 + k | clip k (from 0) of the audio partition's clip bank, for listening tests: it loops until op 9, and starting one while another plays keeps the time position | | |
+
+The music clip (13) is the bank's first clip, played once from the start.
 
 The game sounds (0, 1, 2, 7 and the build-ups) follow the sound set (config byte 2); the others are the same in both.
 

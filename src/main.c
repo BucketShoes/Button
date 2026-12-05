@@ -226,7 +226,11 @@ static void play_sound_id(int id)
     case 24: AUDIO_PLAY(SLOT_EVENT, SND_TEST_BELL); break;
     case 25: AUDIO_PLAY(SLOT_EVENT, SND_TEST_HORN); break;
     case 26: AUDIO_PLAY(SLOT_EVENT, SND_TEST_TRUMPET); break;
-    default: break;
+    default:
+        // 32 + k: the bank's clip k (from 0) for listening tests: it loops until stopped, and switching from
+        // another clip keeps the time position (A/B).
+        if (id >= 32) audio_clip_play(id - 32, true, true);
+        break;
     }
 }
 

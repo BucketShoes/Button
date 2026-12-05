@@ -161,6 +161,10 @@ python tools\make_test_audio.py <dir>\music.wav audio\test_audio.bin
 `make_test_audio.py` takes the first 40 s and normalises the level (see `--help` for the start point, high-pass and
 compression). It also writes `audio/test_audio.wav`, the exact samples the button plays, for listening on a PC.
 The format is raw 16-bit mono PCM at 48 kHz with a 16-byte header.
+
+The partition can instead hold a bank of clips for listening tests (several rates and formats, played and A/B'd from
+the page's "Listening tests" section): `powershell -File toolsudio_test_bank.ps1 -Bank codec` (or `-Bank bass`)
+writes `audio/test_audio.bin` and the names in `audio/test_audio.txt`. See "Clip bank" in `design/audio.md`.
 </details>
 
 ## What's in this repo

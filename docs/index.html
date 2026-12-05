@@ -327,6 +327,14 @@
         </span>
       </div>
     </details>
+    <details class="clips-d">
+      <summary>Listening tests (clip bank)</summary>
+      <p class="note">For a clip bank in the button's audio partition (tools\audio_test_bank.ps1). A clip loops until
+        Stop; tapping another switches at the same moment, so you can A/B. Clips play raw: no soft knee, the PDM at
+        the clip's own rate (a switch between rates has a short gap). Load audio\test_audio.txt to name them.</p>
+      <div class="row"><input type="file" class="clip-list" accept=".txt"><button data-op="stopsound">Stop</button></div>
+      <div class="row clip-btns"></div>
+    </details>
   </section>
 </template>
 
@@ -686,6 +694,8 @@ const newer32 = (a, b) => ((a - b) | 0) > 0;
 const hex4 = n => n.toString(16).toUpperCase().padStart(4, "0");
 
 const buttons = new Map();  // node id -> Btn (every button heard of, directly or not)
+// Listening-test clip names (from audio/test_audio.txt, loaded in any button's clip section), kept between visits.
+let clipNames = (() => { try { return JSON.parse(localStorage.getItem("clipNames")) || []; } catch (e) { return []; } })();
 const net = {
   // This page's id as an origin of events (kept, so its events carry on in order after a reload).
   origin: (() => {
@@ -1365,8 +1375,23 @@ class Btn {
     document.getElementById("ov").append(this.row);
     const sel = $(this.el, ".sound");
     SOUNDS.forEach((n, i) => sel.add(new Option(n, i)));
+    this.clipButtons(clipNames);
+    $(this.el, ".clip-list").addEventListener("change", async ev => {
+      const f = ev.target.files[0];
+      if (!f) return;
+      // "1 name" a line (tools/audio_bank.c writes it); kept for the other buttons' cards and the next visit.
+      clipNames = (await f.text()).split(/\r?\n/).map(l => l.replace(/^\s*\d+\s*/, "").trim()).filter(Boolean);
+      try { localStorage.setItem("clipNames", JSON.stringify(clipNames)); } catch (e) {}
+      buttons.forEach(b => b.clipButtons(clipNames));
+    });
     this.bind();
     buttons.set(id, this);
+  }
+  // One button per bank clip: clip k (from 1) is sound id 31 + k. Without a list, 20 numbered ones.
+  clipButtons(names) {
+    const n = names.length || 20;
+    $(this.el, ".clip-btns").innerHTML = Array.from({ length: n }, (_, i) =>
+      `<button data-clip="${i}">${i + 1}${names[i] ? " " + escHtml(names[i]) : ""}</button>`).join("");
   }
   link() { return [...net.links].find(l => l.nodeId === this.id) || null; }
   label() { return (this.cfg && this.cfg.name) || `Button-${hex4(this.id)}`; }
@@ -1446,6 +1471,10 @@ class Btn {
       const b = ev.target.closest("button");
       if (!b) return;
       if (b.dataset.owner !== undefined) return this.send(OP.SET_OWNER, ["i8", +b.dataset.owner]);
+      if (b.dataset.clip !== undefined) {
+        e.querySelectorAll("[data-clip]").forEach(c => c.classList.toggle("on", c === b));
+        return this.send(OP.PLAY_SOUND, ["u8", 32 + +b.dataset.clip]);
+      }
       if (b.dataset.adj) return this.send(OP.ADD_TIME, ["u8", +b.dataset.team], ["i32", +b.dataset.adj]);
       if (b.dataset.set) {
         const ms = parseTime($(e, `.set-${b.dataset.team}`).value);
@@ -1458,7 +1487,9 @@ class Btn {
         case "reset": if (confirm(`Reset ${this.label()}?`)) this.send(OP.RESET); return;
         case "identify": return this.send(OP.IDENTIFY, ["u16", 3000]);
         case "play": return this.send(OP.PLAY_SOUND, ["u8", +$(e, ".sound").value]);
-        case "stopsound": return this.send(OP.STOP_SOUND);
+        case "stopsound":
+          e.querySelectorAll("[data-clip]").forEach(c => c.classList.remove("on"));
+          return this.send(OP.STOP_SOUND);
         case "save": return this.saveSettings();
         case "factory": if (confirm(`Restore default settings on ${this.label()}?`)) this.send(OP.FACTORY_RESET); return;
         case "on": return this.send(OP.POWER_ON);

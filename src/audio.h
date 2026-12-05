@@ -1,4 +1,4 @@
-// The audio device: the synth (synth.c) and the PCM clip -> I2S PDM (DAC line mode) on IO18 -> RC filter
+// The audio device: the synth (synth.c) and the clips -> I2S PDM (DAC line mode) on IO18 -> RC filter
 // -> NS4150C. A task renders 10 ms blocks while anything plays and powers the amp and PDM down between.
 // audio_play hands a sequence to the task (queued, so it is safe from any task).
 #pragma once
@@ -16,8 +16,14 @@ void audio_set_allowed(bool on);  // false while VSYS is off: amp + PDM off, sou
 bool audio_busy(void);            // anything playing or queued (the synth or the clip)
 void audio_keep_awake(bool on);   // keep amp + PDM running (no wake delay), e.g. the last minute of a countdown
 
-// Raw PCM clip in the "audio" flash partition (speaker / music test).
-// Header "PCM1", u32 rate (must match SR in audio.c, 48000), u32 samples, u32 reserved, then int16 LE.
+// Clips in the "audio" flash partition: a bank (tools/audio_bank.c) or one old "PCM1" clip. Each plays at its
+// own rate (the PDM switches to it; the synth is muted meanwhile) and raw: volume, then a hard limit at full
+// scale, no soft knee. Starting one while another plays can keep the time position, for A/B tests.
+int audio_clip_count(void);
+void audio_clip_play(int index, bool loop, bool keep_time);
+void audio_clip_stop(void);
+bool audio_clip_playing(void);
+// The music clip: the bank's first clip, once from the start.
 bool audio_pcm_available(void);
 void audio_pcm_start(void);
 void audio_pcm_stop(void);

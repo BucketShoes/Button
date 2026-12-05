@@ -8,12 +8,13 @@
 // The output WAV is what the firmware would send to the PDM: listen on a PC, or flash it with
 // make_test_audio.py (it's already at the level that script normalises to, so it won't change).
 //
-//   gcc -O2 -std=c11 -Wall tools/audio_preview.c -lm -o build/audio_preview.exe
+//   gcc -O3 -march=native -std=c11 -Wall -Isrc tools/audio_preview.c src/adpcm.c -lm -o build/audio_preview.exe
 //   build/audio_preview.exe IN.wav OUT.wav [--rate 24000] [--codec pcm16|mulaw|adpcm2..adpcm6]
 //       [--hp HZ] [--lt F0:Q0:FP:QP] [--pbass HZ:GAIN[:replace]] [--up-taps 32] [--seconds 40]
 //
-// --codec adpcmN: IMA ADPCM generalised to N bits per sample (N = 4 is standard IMA): the IMA step table and
-//   adaptation, 2^(N-1) magnitude levels across +-2 steps. No blocks or headers: one state from the clip start.
+// --codec adpcmN: the firmware's ADPCM (src/adpcm.c): IMA ADPCM generalised to N = 2..6 bits a sample, in
+//   256-sample blocks that each record the decoder state (so a clip can be played from any block).
+// --clip FILE: also write the encoded clip (at the storage rate, before any --speaker) for tools/audio_bank.c.
 // --hp: 4th-order Butterworth high-pass.
 // --lt F0:Q0:FP:QP: Linkwitz transform, the inverse of a 2nd-order speaker roll-off at F0 (Q0), replacing it
 //   with one at FP (QP). Boosts the bass by up to (F0/FP)^2.
@@ -24,6 +25,7 @@
 //   datasheet's trend, without its jig-specific peaks), so headphones play roughly what the button's speaker
 //   would. --speaker-datasheet: through the datasheet curve itself (spk_curve; +10 dB at 7 kHz, so use
 //   --gain -10 with it). --gain DB: a fixed output gain (no re-normalising after it).
+// --start S, --seconds S: the part of the input used (default from 0, 40 s).
 // --keep-level: don't re-normalise after the processing; apply the original's normalisation and --gain
 //   instead, like a volume setting (e.g. --gain -30 --lt ... for "quiet, with the bass boosted").
 // --downmix plain|energy|phase|left|right|side: read a stereo file and make the mono this way (see downmix()).
@@ -37,6 +39,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "adpcm.h"  // src/: the firmware's codec
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -408,34 +412,40 @@ static buf_t downmix(buf_t l, buf_t r, const char *mode, int sr)
 
 // ---- Codecs ----
 
-static const int16_t ima_step[89] = {
-    7,     8,     9,     10,    11,    12,    13,    14,    16,    17,    19,    21,    23,    25,    28,
-    31,    34,    37,    41,    45,    50,    55,    60,    66,    73,    80,    88,    97,    107,   118,
-    130,   143,   157,   173,   190,   209,   230,   253,   279,   307,   337,   371,   408,   449,   494,
-    544,   598,   658,   724,   796,   876,   963,   1060,  1166,  1282,  1411,  1552,  1707,  1878,  2066,
-    2272,  2499,  2749,  3024,  3327,  3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845,  8630,
-    9493,  10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
-static const int8_t ima_adj[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
-
-// Encode and decode in one pass (the encoder tracks the decoder's state exactly). Returns the decoded samples.
-static void adpcm(int16_t *s, int n, int bits)
+// ADPCM with the firmware's own codec (src/adpcm.c): encode in blocks, then decode those blocks, so s ends up
+// exactly what the button decodes. Returns the encoded blocks (for --clip) and their size.
+static uint8_t *adpcm(int16_t *s, int n, int bits, size_t *bytes)
 {
-    int m = 1 << (bits - 1), pred = 0, idx = 0;
-    for (int i = 0; i < n; i++) {
-        int step = ima_step[idx], d = s[i] - pred, neg = d < 0, mag = neg ? -d : d;
-        int q = (int)(((int64_t)mag * m) / (2 * step));
-        if (q > m - 1) q = m - 1;
-        // --- the decoder: q, neg -> pred, idx ---
-        int diff = (2 * q + 1) * step / m;
-        pred += neg ? -diff : diff;
-        if (pred > 32767) pred = 32767;
-        if (pred < -32768) pred = -32768;
-        int adj = bits == 2 ? (q ? 2 : -1) : bits == 3 ? (int8_t[]){-1, -1, 2, 4}[q] : ima_adj[q * 8 / m];
-        idx += adj;
-        if (idx < 0) idx = 0;
-        if (idx > 88) idx = 88;
-        s[i] = (int16_t)pred;
+    int nb = (n + ADPCM_BLOCK - 1) / ADPCM_BLOCK, bb = ADPCM_BLOCK_BYTES(bits);
+    uint8_t *enc = malloc((size_t)nb * bb);
+    adpcm_state_t st = {0, 0};
+    int16_t blk[ADPCM_BLOCK];
+    for (int b = 0; b < nb; b++) {
+        int k = n - b * ADPCM_BLOCK < ADPCM_BLOCK ? n - b * ADPCM_BLOCK : ADPCM_BLOCK;
+        memset(blk, 0, sizeof blk);
+        memcpy(blk, s + b * ADPCM_BLOCK, 2 * k);
+        adpcm_encode_block(&st, blk, bits, enc + (size_t)b * bb);
+        adpcm_decode_block(enc + (size_t)b * bb, bits, blk);
+        memcpy(s + b * ADPCM_BLOCK, blk, 2 * k);
     }
+    *bytes = (size_t)nb * bb;
+    return enc;
+}
+
+// A clip for the bank (tools/audio_bank.c packs them; src/audio.c plays them):
+//   "CLP1" | u32 rate | u32 samples | u8 bits (16 PCM, 2..6 ADPCM) | u8 0 | u16 0 | the data.
+// It plays at its own rate (the firmware switches the PDM to it), so there's no upsampling in it.
+static void clip_write(const char *path, int rate, int bits, const int16_t *pcm, int n, const uint8_t *enc,
+                       size_t bytes)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) die("can't write the clip");
+    uint32_t h[4] = {0, (uint32_t)rate, (uint32_t)n, (uint32_t)bits};
+    memcpy(h, "CLP1", 4);
+    fwrite(h, 4, 4, f);
+    if (bits == 16) fwrite(pcm, 2, n, f);
+    else fwrite(enc, 1, bytes, f);
+    fclose(f);
 }
 
 static int16_t mulaw_rt(int16_t v)  // G.711 mu-law encode then decode
@@ -472,8 +482,8 @@ int main(int argc, char **argv)
 {
     if (argc < 3) die("usage: audio_preview IN.wav OUT.wav [options] (see the source header)");
     int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0, speaker = 0, keep_level = 0;
-    double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, lt[4] = {0}, gain_db = 0;
-    const char *dmx = NULL;
+    double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, start = 0, lt[4] = {0}, gain_db = 0;
+    const char *dmx = NULL, *clip = NULL;
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
         if (!strcmp(a, "--rate")) rate = atoi(v), i++;
@@ -495,24 +505,28 @@ int main(int argc, char **argv)
             i++;
         } else if (!strcmp(a, "--up-taps")) up_taps = atoi(v), i++;
         else if (!strcmp(a, "--seconds")) seconds = atof(v), i++;
+        else if (!strcmp(a, "--start")) start = atof(v), i++;
         else if (!strcmp(a, "--speaker")) speaker = 1;
         else if (!strcmp(a, "--speaker-datasheet")) speaker = 2;
         else if (!strcmp(a, "--downmix")) dmx = v, i++;
         else if (!strcmp(a, "--gain")) gain_db = atof(v), i++;
         else if (!strcmp(a, "--keep-level")) keep_level = 1;
+        else if (!strcmp(a, "--clip")) clip = v, i++;
         else die("unknown option");
     }
 
     int in_sr = 0;
-    buf_t in, inr;
-    if (dmx) {
-        in = wav_read(argv[1], &in_sr, &inr);
-        if (seconds > 0 && in.n > seconds * in_sr) in.n = inr.n = (int)(seconds * in_sr);
-        in = downmix(in, inr, dmx, in_sr);
-    } else {
-        in = wav_read(argv[1], &in_sr, NULL);
-        if (seconds > 0 && in.n > seconds * in_sr) in.n = (int)(seconds * in_sr);
+    buf_t in, inr = {0};
+    in = wav_read(argv[1], &in_sr, dmx ? &inr : NULL);
+    int skip = (int)(start * in_sr);  // --start: drop the first seconds (both channels)
+    if (skip > 0) {
+        if (skip >= in.n) die("--start is past the end");
+        memmove(in.x, in.x + skip, sizeof(float) * (in.n - skip));
+        if (dmx) memmove(inr.x, inr.x + skip, sizeof(float) * (in.n - skip));
+        in.n = inr.n = in.n - skip;
     }
+    if (seconds > 0 && in.n > seconds * in_sr) in.n = inr.n = (int)(seconds * in_sr);
+    if (dmx) in = downmix(in, inr, dmx, in_sr);
     // To 48 kHz, high quality (PC side).
     buf_t x = resample(in, in_sr, OUT_SR, 64, 0.95, 9.0);
     buf_t ref = {malloc(sizeof(float) * x.n), x.n};
@@ -552,10 +566,16 @@ int main(int argc, char **argv)
     double sig = 0, err = 0;
     int16_t *orig = malloc(2 * st.n);
     memcpy(orig, s, 2 * st.n);
+    uint8_t *enc = NULL;
+    size_t enc_bytes = 0;
     if (mulaw)
         for (int i = 0; i < st.n; i++) s[i] = mulaw_rt(s[i]);
     else if (bits < 16)
-        adpcm(s, st.n, bits);
+        enc = adpcm(s, st.n, bits, &enc_bytes);
+    if (clip) {
+        if (mulaw) die("--clip: the firmware doesn't play mu-law");
+        clip_write(clip, rate, bits, s, st.n, enc, enc_bytes);
+    }
     for (int i = 0; i < st.n; i++) {
         sig += (double)orig[i] * orig[i];
         err += (double)(s[i] - orig[i]) * (s[i] - orig[i]);
