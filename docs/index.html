@@ -68,12 +68,20 @@
   .tl-row { display: grid; grid-template-columns: 6.5em 7em 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--line); }
   .tl-t { color: var(--muted); font-variant-numeric: tabular-nums; }
   #tl-batt { position: relative; }
-  .bt-row { margin: 6px 0 0; }
-  .bt-name { font-size: 13px; }
+  .bt-wrap { position: relative; margin: 6px 0; }
   .bt-svg { display: block; max-width: 100%; touch-action: pan-y; cursor: crosshair; }
+  .bt-ln { fill: var(--text); font-size: 11px; }
+  .bt-lt { font-size: 10px; font-weight: 600; pointer-events: none; }
+  .bt-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+  .bt-chips button { padding: 2px 8px; font-size: 13px; display: inline-flex; align-items: center; gap: 4px; }
+  .bt-chip.off { opacity: .4; text-decoration: line-through; }
+  .bt-key { display: inline-block; min-width: 22px; height: 14px; padding: 0 3px; border-radius: 2px; font-size: 10px;
+            font-weight: 600; line-height: 14px; text-align: center; box-sizing: border-box; }
+  .bt-usb { background: var(--ok); height: 5px; }
+  .bt-tr { display: grid; grid-template-columns: 18px auto 1fr; gap: 6px; align-items: center; white-space: nowrap; }
   .bt-cur { stroke: var(--text); stroke-width: 1; }
   .bt-tip { position: absolute; z-index: 2; pointer-events: none; background: var(--card); border: 1px solid var(--line);
-            border-radius: 8px; padding: 6px 8px; font-size: 12px; max-width: 280px; }
+            border-radius: 8px; padding: 6px 8px; font-size: 12px; }
   .bt-ctl button.on { background: #2d2738; color: var(--text); border-color: var(--accent); }
   .tl-b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lines .ln { margin: 8px 0; }
