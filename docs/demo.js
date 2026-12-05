@@ -23,7 +23,18 @@
                   0xB004: [0xB001, 0xB002, 0xB003, 0xB005], 0xB005: [0xB003, 0xB004] };
   const TICK = 100;
   const HOLD_EVERY = 9000;   // average ms between hold attempts on a button
-  const netMs = () => Math.round(performance.now() + 500000);
+  // (Four days in, so the battery history before the demo opened has times of its own.)
+  const netMs = () => Math.round(performance.now() + 4 * 864e5);
+  const HISTORY_DAYS = 3;
+  // The firmware's battery % from mV (src/main.c, batt_percent), turned round: mV for a %.
+  const BATT_T = [[3300, 0], [3400, 4], [3500, 9], [3600, 18], [3650, 25], [3700, 35], [3750, 45], [3800, 55], [3900, 68],
+                  [4000, 80], [4100, 90], [4200, 100]];
+  const mvOf = pct => {
+    let i = 0;
+    while (i < BATT_T.length - 2 && pct > BATT_T[i + 1][1]) i++;
+    const [m0, p0] = BATT_T[i], [m1, p1] = BATT_T[i + 1];
+    return Math.round(m0 + (pct - p0) * (m1 - m0) / (p1 - p0));
+  };
   const sims = [];
   // The network's log: origin -> [{t, type, bytes}], in time order (buttons' and pages').
   const log = new Map();
@@ -58,11 +69,14 @@
       if (type === EV.SNAP) evSnap = t;
       ev.push({ t, type, bytes: Uint8Array.from(bytes) });
     }
-    function status() {
-      const nb = LINKS[d.id], mv = 3500 + s.batt * 7;
-      putEv(EV.STATUS, [s.batt < 20 ? 8 : 0, s.batt & 255, ...u16(mv), ...u16(mv), ...u16(20), ...u16(25 + (d.id * 13) % 20),
-        d.direct ? 1 : 0, nb.length, ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3])]);
+    // flags: bit0 USB, 1 dimmed, 2 half the LEDs, 3 battery low (as the firmware's status).
+    function statusBytes(pct, flags) {
+      const nb = LINKS[d.id], mv = mvOf(pct), usb = flags & 1;
+      return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(usb ? 5050 : 20),
+        ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, nb.length,
+        ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3])];
     }
+    function status() { putEv(EV.STATUS, statusBytes(s.batt, 0)); }
     function lineEv() {
       putEv(EV.LINE, [...u16(line.id), line.type, line.ends, ...u16(line.retake), ...u16(line.advance), line.start,
         line.members.length, ...line.members.flatMap(u16)]);
@@ -185,12 +199,54 @@
       }
       if (!s.held) watch(0);
     };
+    // The days before the demo opened, for the battery graph: each day a game session (on and awake), then idle
+    // after it on this button's idle times (half the LEDs, dimmed, auto-off, off), off until the next one; Tower
+    // charged on USB for a while on the second day. Logged as the firmware would (a status when the % moves 2
+    // points or a flag changes, the power when it changes), ending at the battery it starts the demo with.
+    function history() {
+      const STEP = 5 * 60e3, t1 = netMs() - 10 * 60e3, t0 = t1 - HISTORY_DAYS * 864e5, k = sims.length;
+      const DRAIN = [4, 3, 2.5, 1, 0.15], CHARGE = 8;  // % an hour: awake, half the LEDs, dimmed, auto-off, off; on USB
+      const [half, dim, auto, off] = cfg.idle, steps = [];
+      for (let t = t0; t <= t1; t += STEP) {
+        const h = (t - t0) % 864e5 / 36e5, start = 2 + k * 0.5, end = start + 4;  // the session, later on each button
+        const idleMin = ((h - end + 24) % 24) * 60;
+        const level = h >= start && h < end ? 0 : idleMin >= off ? 4 : idleMin >= auto ? 3 : idleMin >= dim ? 2 : idleMin >= half ? 1 : 0;
+        const usb = d.id === 0xB004 && t - t0 >= 34 * 36e5 && t - t0 < 38 * 36e5;
+        steps.push({ t, level: usb && level === 4 ? 3 : level, usb });
+      }
+      // Worked back from the battery it has now; the draining scaled down if it would have started above 99 %.
+      let scale = 1, pcts;
+      for (let tries = 0; tries < 30; tries++, scale *= 0.85) {
+        let p = s.batt;
+        pcts = new Array(steps.length);
+        for (let i = steps.length - 1; i >= 0; i--) {
+          pcts[i] = p;
+          const x = steps[i];
+          p -= (x.usb ? CHARGE : -DRAIN[x.level] * scale) * STEP / 36e5;
+        }
+        if (Math.max(...pcts) <= 99) break;
+      }
+      const put = (t, type, bytes) => { evLast = Math.max(evLast + 1, t); ev.push({ t: evLast, type, bytes: Uint8Array.from(bytes) }); };
+      let power = -1, flags = -1, logged = -100;
+      steps.forEach((x, i) => {
+        const pw = x.level === 4 ? 2 : x.level === 3 ? 3 : 0;  // off, auto-off, on
+        const f = (x.usb ? 1 : 0) | (x.level === 2 ? 6 : x.level === 1 ? 4 : 0);
+        if (i === 0) {  // its start: a snapshot (and the settings after it)
+          put(x.t, EV.SNAP, [0, 0, s.owner & 255, 0xff, ...i32(s.time[0]), ...i32(s.time[1]), cfg.mode, pw, 0, 0, 0, 0, 0, 0]);
+          evSnap = evLast;
+          put(x.t, EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
+        }
+        if (pw !== power) { put(x.t, EV.POWER, [pw]); power = pw; }
+        if (f !== flags || Math.abs(pcts[i] - logged) >= 2) { put(x.t, EV.STATUS, statusBytes(pcts[i], f)); flags = f; logged = pcts[i]; }
+      });
+    }
     sim.newGame = () => {  // back to how the demo opened
       reset();
       Object.assign(s, { owner: d.owner, running: d.running, time: d.time.slice(), gamePaused: false });
       s.target = d.owner >= 0 ? 1 - d.owner : d.fav;
       snapshot(2);
     };
+    history();
     snapshot(0);
     putEv(EV.BOOT, [1, 1, 0, 0, 0]);
     sims.push(sim);
@@ -252,11 +308,12 @@
           }
           if (origin) takeAdmin(origin, items);
         } else if (type === F_EVSUM) {
-          // What the page has; from each origin's latest snapshot where it has nothing (as a real button).
+          // What the page has; where it has nothing, everything (a real button sends from the latest snapshot; the
+          // demo sends its few days of history too, so the battery graph has something to show).
           if (v.getUint8(6) & 1) evHave.clear();
           for (let o = 7; o + 6 <= v.byteLength; o += 6) evHave.set(v.getUint16(o, true), v.getUint32(o + 2, true));
           if (v.getUint8(6) & 2) {
-            for (const [o, list] of log) evPos.set(o, evHave.get(o) || snapBefore(list, Infinity));
+            for (const [o] of log) evPos.set(o, evHave.get(o) || 0);
             evReady = true;
           }
         } else if (type === F_LOGREQ) {
@@ -278,7 +335,7 @@
     function evItems(budget) {
       const out = [];
       for (const [o, list] of log) {
-        if (!evPos.has(o)) evPos.set(o, snapBefore(list, Infinity));
+        if (!evPos.has(o)) evPos.set(o, 0);
         let pos = evPos.get(o);
         for (const e of list) {
           if (e.t <= pos) continue;
