@@ -156,7 +156,8 @@
     svg.setAttribute("height", H);
     svg.innerHTML = out.join("");
     Object.assign(view, { rows, t0, span, pw, wall, lanesTop, rowH });
-    box.querySelector(".bt-span").textContent = `${span >= 864e5 ? (span / 864e5).toFixed(1) + " days" : (span / 36e5).toFixed(1) + " h"} shown`;
+    box.querySelector(".bt-span").textContent = `${span >= 864e5 ? (span / 864e5).toFixed(1) + " days"
+      : span >= 36e5 ? (span / 36e5).toFixed(1) + " h" : Math.round(span / 6e4) + " min"} shown`;
   }
 
   // Hover (or touch): every shown button's latest report at that moment.
