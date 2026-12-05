@@ -24,6 +24,8 @@
 //   datasheet's trend, without its jig-specific peaks), so headphones play roughly what the button's speaker
 //   would. --speaker-datasheet: through the datasheet curve itself (spk_curve; +10 dB at 7 kHz, so use
 //   --gain -10 with it). --gain DB: a fixed output gain (no re-normalising after it).
+// --keep-level: don't re-normalise after the processing; apply the original's normalisation and --gain
+//   instead, like a volume setting (e.g. --gain -30 --lt ... for "quiet, with the bass boosted").
 // --downmix plain|energy|phase|left|right|side: read a stereo file and make the mono this way (see downmix()).
 // --up-taps: taps per output sample of the storage -> 48 kHz upsampler (a Kaiser-windowed sinc, i.e. a
 //   polyphase FIR). 32 is what the firmware would plausibly run.
@@ -469,7 +471,7 @@ static void normalise(buf_t b)
 int main(int argc, char **argv)
 {
     if (argc < 3) die("usage: audio_preview IN.wav OUT.wav [options] (see the source header)");
-    int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0, speaker = 0;
+    int rate = 48000, bits = 16, mulaw = 0, up_taps = 32, replace = 0, speaker = 0, keep_level = 0;
     double hp = 0, pb_hz = 0, pb_gain = 0, seconds = 40, lt[4] = {0}, gain_db = 0;
     const char *dmx = NULL;
     for (int i = 3; i < argc; i++) {
@@ -497,6 +499,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--speaker-datasheet")) speaker = 2;
         else if (!strcmp(a, "--downmix")) dmx = v, i++;
         else if (!strcmp(a, "--gain")) gain_db = atof(v), i++;
+        else if (!strcmp(a, "--keep-level")) keep_level = 1;
         else die("unknown option");
     }
 
@@ -516,13 +519,28 @@ int main(int argc, char **argv)
     memcpy(ref.x, x.x, sizeof(float) * x.n);
     normalise(ref);
 
+    float pk_in = 0;
+    for (int i = 0; i < x.n; i++) pk_in = fabsf(x.x[i]) > pk_in ? fabsf(x.x[i]) : pk_in;
     if (lt[0] > 0) {
         bq_t f = linkwitz(lt[0], lt[1], lt[2], lt[3], OUT_SR);
         bq_run(&f, x.x, x.n);
     }
     if (pb_hz > 0) pbass(x, pb_hz, pb_gain, replace, OUT_SR);
     if (hp > 0) butter4(1, x.x, x.n, hp, OUT_SR);
-    normalise(x);
+    float peak_db = 0;
+    if (keep_level) {
+        // The original's normalisation and --gain applied before the codec, like a volume setting: the
+        // processing changes the level, and the peak may pass full scale (reported; clipped in the WAV).
+        float g = (pk_in > 0 ? PEAK / pk_in : 1) * (float)pow(10, gain_db / 20), pk = 0;
+        for (int i = 0; i < x.n; i++) {
+            x.x[i] *= g;
+            pk = fabsf(x.x[i]) > pk ? fabsf(x.x[i]) : pk;
+        }
+        peak_db = 20 * log10f(pk > 0 ? pk : 1e-9f);
+        gain_db = 0;
+    } else {
+        normalise(x);
+    }
 
     // Down to the storage rate (PC side, high quality), quantise to int16, codec.
     buf_t st = resample(x, OUT_SR, rate, 64, 0.90, 9.0);
@@ -571,5 +589,6 @@ int main(int argc, char **argv)
     double bps = rate * bits / 8.0;
     printf("%-34s %5.1f kB/s  4 MB: %4.0f s  SNR %s%4.1f dB  level %+5.1f dB, via speaker %+5.1f dB\n", name,
            bps / 1000, PART_BYTES / bps, err > 0 ? "" : ">", err > 0 ? 10 * log10(sig / err) : 99.0, lv, lspk);
+    if (keep_level) printf("%-34s peak before the codec %+.1f dBFS%s\n", "", peak_db, peak_db > 0 ? " (CLIPS)" : "");
     return 0;
 }

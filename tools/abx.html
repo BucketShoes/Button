@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blind audio compare</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 1.5rem auto; max-width: 900px; padding: 0 1rem; color: #222; background: #fafaf8; }
+  h1 { font-size: 20px; font-weight: 500; }
+  h2 { font-size: 16px; font-weight: 500; margin-top: 1.5rem; }
+  button { font: inherit; padding: 4px 12px; margin: 2px; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; }
+  button.on { background: #2a78d6; color: #fff; border-color: #2a78d6; }
+  button:disabled { opacity: .4; cursor: default; }
+  .files label { display: block; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
+  .files label.playing { background: #dbe9fa; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+  .muted { color: #777; font-size: 13px; }
+  table { border-collapse: collapse; margin-top: 8px; }
+  td, th { padding: 3px 10px; border-bottom: 1px solid #ddd; text-align: left; font-size: 14px; }
+  #trial { font-size: 18px; margin: 8px 0; }
+  kbd { border: 1px solid #aaa; border-radius: 3px; padding: 0 4px; font-size: 12px; background: #fff; }
+  input[type=range] { width: 260px; }
+</style>
+</head>
+<body>
+<h1>Blind audio compare</h1>
+<p class="muted">Load the WAVs of one preview folder (e.g. <code>audio\preview\abx-bass</code>). Every file plays in sync,
+so switching is instant and seamless. Nothing leaves this page.</p>
+<div class="row"><input type="file" id="pick" accept=".wav,audio/wav" multiple> <span id="status" class="muted"></span></div>
+
+<div class="row">
+  <button id="play" disabled>Play / stop <kbd>space</kbd></button>
+  <label><input type="checkbox" id="match" checked> Match loudness (RMS)</label>
+  <span class="muted" id="pos"></span>
+</div>
+<div class="row muted">
+  Loop from <input type="range" id="lo" min="0" max="1" step="0.1" value="0"> <span id="lov">0 s</span>
+  to <input type="range" id="hi" min="0" max="1" step="0.1" value="1"> <span id="hiv"></span>
+</div>
+
+<h2>Free compare (not blind)</h2>
+<p class="muted">Click a name, or press <kbd>1</kbd>–<kbd>9</kbd>. Tick the ones to include in the blind test; the radio
+button marks the reference every candidate is compared against.</p>
+<div class="files" id="files"></div>
+
+<h2>Blind test</h2>
+<div class="row">
+  <label><input type="radio" name="mode" value="abx" checked> ABX (can I hear a difference?)</label>
+  <label><input type="radio" name="mode" value="pref"> A/B preference (which is better?)</label>
+  <label>Trials per pair <input type="number" id="ntr" value="8" min="1" max="30" style="width: 4em"></label>
+  <button id="start" disabled>Start</button>
+</div>
+<div id="test" style="display: none">
+  <div id="trial"></div>
+  <div class="row" id="listen"></div>
+  <div class="row" id="answer"></div>
+  <p class="muted" id="keys"></p>
+</div>
+<div id="results"></div>
+
+<script>
+const ctx = new AudioContext();
+let clips = [];          // {name, buf, rms, gain, src}
+let playing = false, startAt = 0, offset = 0, active = -1;
+let trials = [], ti = 0, results = {}, mode = 'abx', cur = null;
+const $ = id => document.getElementById(id);
+
+$('pick').onchange = async e => {
+  stop();
+  clips.forEach(c => c.gain.disconnect());
+  clips = [];
+  const files = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  $('status').textContent = 'Decoding...';
+  for (const f of files) {
+    const buf = await ctx.decodeAudioData(await f.arrayBuffer());
+    const d = buf.getChannelData(0);
+    let s = 0;
+    for (let i = 0; i < d.length; i += 4) s += d[i] * d[i];
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    gain.connect(ctx.destination);
+    clips.push({name: f.name.replace(/\.wav$/i, ''), buf, rms: Math.sqrt(s / (d.length / 4)), gain});
+  }
+  const len = Math.min(...clips.map(c => c.buf.duration));
+  for (const id of ['lo', 'hi']) $(id).max = len.toFixed(1);
+  $('hi').value = len.toFixed(1);
+  showLoop();
+  $('status').textContent = clips.length + ' files, ' + len.toFixed(1) + ' s';
+  const ref = Math.max(0, clips.findIndex(c => /orig/i.test(c.name)));
+  $('files').innerHTML = clips.map((c, i) =>
+    `<label id="f${i}"><input type="radio" name="ref" value="${i}" ${i === ref ? 'checked' : ''}>
+     <input type="checkbox" class="cand" value="${i}" ${i !== ref ? 'checked' : ''}>
+     <b>${i < 9 ? i + 1 : ''}</b> ${c.name}</label>`).join('');
+  clips.forEach((c, i) => $('f' + i).addEventListener('click', ev => {
+    if (ev.target.tagName !== 'INPUT') { ev.preventDefault(); select(i); if (!playing) play(); }
+  }));
+  $('play').disabled = $('start').disabled = false;
+  select(ref);
+};
+
+function levelOf(i) {
+  if (!$('match').checked) return 1;
+  const ref = clips[+document.querySelector('input[name=ref]:checked').value];
+  return ref.rms / clips[i].rms;
+}
+function select(i) {  // 10 ms crossfade to clip i (all clips keep running in sync)
+  active = i;
+  const t = ctx.currentTime;
+  clips.forEach((c, j) => {
+    c.gain.gain.cancelScheduledValues(t);
+    c.gain.gain.setTargetAtTime(j === i ? levelOf(j) : 0, t, 0.003);
+  });
+  document.querySelectorAll('.files label').forEach((l, j) => l.classList.toggle('playing', j === i && !cur));
+}
+function loop() { return [+$('lo').value, Math.max(+$('lo').value + 1, +$('hi').value)]; }
+function play() {
+  if (playing || !clips.length) return;
+  const [lo, hi] = loop();
+  const t = ctx.currentTime + 0.05;
+  clips.forEach(c => {
+    c.src = ctx.createBufferSource();
+    c.src.buffer = c.buf;
+    c.src.loop = true;
+    c.src.loopStart = lo;
+    c.src.loopEnd = Math.min(hi, c.buf.duration);
+    c.src.connect(c.gain);
+    c.src.start(t, lo);
+  });
+  startAt = t - lo;
+  playing = true;
+  ctx.resume();
+}
+function stop() {
+  if (!playing) return;
+  clips.forEach(c => { try { c.src.stop(); } catch (e) {} });
+  playing = false;
+}
+$('play').onclick = () => playing ? stop() : play();
+$('match').onchange = () => select(active);
+function showLoop() { $('lov').textContent = (+$('lo').value).toFixed(1) + ' s'; $('hiv').textContent = (+$('hi').value).toFixed(1) + ' s'; }
+for (const id of ['lo', 'hi']) $(id).oninput = () => { showLoop(); if (playing) { stop(); play(); } };
+setInterval(() => {
+  if (!playing) return;
+  const [lo, hi] = loop(), span = hi - lo;
+  $('pos').textContent = (lo + ((ctx.currentTime - startAt - lo) % span + span) % span).toFixed(1) + ' s';
+}, 200);
+
+// ---- Blind test ----
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+$('start').onclick = () => {
+  mode = document.querySelector('input[name=mode]:checked').value;
+  const ref = +document.querySelector('input[name=ref]:checked').value;
+  const cands = [...document.querySelectorAll('.cand:checked')].map(x => +x.value).filter(i => i !== ref);
+  const n = Math.max(1, +$('ntr').value);
+  trials = [];
+  results = {};
+  for (const c of cands) {
+    results[c] = {ref, n: 0, ok: 0, pref: 0, same: 0};
+    for (let k = 0; k < n; k++) trials.push({ref, cand: c});
+  }
+  shuffle(trials);
+  ti = 0;
+  $('results').innerHTML = '';
+  $('test').style.display = trials.length ? '' : 'none';
+  $('files').style.pointerEvents = 'none';
+  $('files').style.opacity = 0.4;
+  next();
+};
+function next() {
+  if (ti >= trials.length) return finish();
+  const t = trials[ti];
+  const swap = Math.random() < 0.5;  // which of the pair is A
+  cur = {a: swap ? t.cand : t.ref, b: swap ? t.ref : t.cand, t};
+  cur.x = Math.random() < 0.5 ? cur.a : cur.b;
+  $('trial').textContent = `Trial ${ti + 1} of ${trials.length}`;
+  const L = mode === 'abx' ? ['A', 'B', 'X'] : ['A', 'B'];
+  $('listen').innerHTML = L.map(k => `<button data-k="${k}">${k}</button>`).join('');
+  $('answer').innerHTML = mode === 'abx'
+    ? '<button data-ans="a">X is A <kbd>1</kbd></button><button data-ans="b">X is B <kbd>2</kbd></button>'
+    : '<button data-ans="a">Prefer A <kbd>1</kbd></button><button data-ans="b">Prefer B <kbd>2</kbd></button><button data-ans="0">Can\'t tell <kbd>0</kbd></button>';
+  $('keys').innerHTML = `Listen: <kbd>a</kbd> <kbd>b</kbd>${mode === 'abx' ? ' <kbd>x</kbd>' : ''}, play/stop <kbd>space</kbd>`;
+  $('listen').querySelectorAll('button').forEach(b => b.onclick = () => hear(b.dataset.k));
+  $('answer').querySelectorAll('button').forEach(b => b.onclick = () => answer(b.dataset.ans));
+  hear('A');
+  if (!playing) play();
+}
+function hear(k) {
+  select({A: cur.a, B: cur.b, X: cur.x}[k]);
+  $('listen').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+}
+function answer(ans) {
+  const r = results[cur.t.cand];
+  r.n++;
+  if (mode === 'abx') r.ok += (ans === 'a' ? cur.a : cur.b) === cur.x ? 1 : 0;
+  else if (ans === '0') r.same++;
+  else r.pref += (ans === 'a' ? cur.a : cur.b) === cur.t.cand ? 1 : 0;
+  ti++;
+  next();
+}
+function binomP(k, n) {  // one-sided: chance of k or more right out of n by guessing
+  let p = 0;
+  for (let i = k; i <= n; i++) { let c = 1; for (let j = 0; j < i; j++) c = c * (n - j) / (j + 1); p += c / 2 ** n; }
+  return p;
+}
+function finish() {
+  stop();
+  cur = null;
+  $('test').style.display = 'none';
+  $('files').style.pointerEvents = '';
+  $('files').style.opacity = 1;
+  const rows = Object.entries(results).map(([c, r]) => mode === 'abx'
+    ? `<tr><td>${clips[c].name}</td><td>${r.ok} / ${r.n}</td><td>${binomP(r.ok, r.n).toFixed(3)}</td><td>${binomP(r.ok, r.n) < 0.05 ? 'heard a difference' : 'not shown'}</td></tr>`
+    : `<tr><td>${clips[c].name}</td><td>preferred ${r.pref}, reference ${r.n - r.pref - r.same}, can't tell ${r.same}</td></tr>`);
+  $('results').innerHTML = `<h2>Results (against ${clips[Object.values(results)[0]?.ref]?.name ?? ''})</h2>
+    <table><tr><th>Candidate</th>${mode === 'abx' ? '<th>Correct</th><th>p (guessing)</th><th></th>' : '<th>Votes</th>'}</tr>${rows.join('')}</table>
+    <p class="muted">${mode === 'abx' ? 'p is the chance of scoring that well by guessing; below 0.05 is a real difference.' : ''}
+    Loudness matching was ${$('match').checked ? 'on' : 'off'}.</p>`;
+  select(active < 0 ? 0 : active);
+}
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'number') return;
+  if (e.key === ' ') { e.preventDefault(); playing ? stop() : play(); return; }
+  if (cur) {
+    const k = e.key.toLowerCase();
+    if (k === 'a' || k === 'b' || (k === 'x' && mode === 'abx')) hear(k.toUpperCase());
+    else if (k === '1') answer('a');
+    else if (k === '2') answer('b');
+    else if (k === '0' && mode === 'pref') answer('0');
+  } else if (/^[1-9]$/.test(e.key) && +e.key <= clips.length) {
+    select(+e.key - 1);
+    if (!playing) play();
+  }
+});
+</script>
+</body>
+</html>

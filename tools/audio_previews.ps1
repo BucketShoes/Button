@@ -118,6 +118,28 @@ $sim = @(, @('original, no speaker sim', '--gain -1'))
 foreach ($e in $bass) { $sim += , @("$($e[0]) via speaker", "$($e[1]) --speaker --gain -1") }
 Render $Music "$Out\bass-music-speaker" $sim
 
+# For tools\abx.html (blind compare), all through the simple speaker model, for headphones.
+# abx-bass: high-pass vs psychoacoustic bass (replace) at 150 / 300 / 450 Hz against the original.
+"== abx-bass"
+$ab = @(, @('original', '--speaker --gain -1'))
+foreach ($f in 150, 300, 450) {
+    $ab += , @("hp $f", "--hp $f --speaker --gain -1")
+    $ab += , @("pbass $f x0.5", "--pbass ${f}:0.5:replace --speaker --gain -1")
+    $ab += , @("pbass $f x1", "--pbass ${f}:1:replace --speaker --gain -1")
+}
+Render $Music "$Out\abx-bass" $ab
+
+# abx-quiet: at -30 dB, flat vs the bass boosted (Linkwitz transform from 850 Hz down to 450 / 300 / 150 Hz, with
+# a high-pass at 0.7x that so the boost doesn't go into the sub-bass), plus full volume flat for reference.
+# Not re-normalised (--keep-level), as a volume setting would be.
+"== abx-quiet"
+Render $Music "$Out\abx-quiet" @(
+    @('quiet -30 dB, original', '--keep-level --gain -30 --speaker'),
+    @('quiet -30 dB, bass +11 dB to 450', '--keep-level --gain -30 --lt 850:1:450:0.707 --hp 315 --speaker'),
+    @('quiet -30 dB, bass +18 dB to 300', '--keep-level --gain -30 --lt 850:1:300:0.707 --hp 210 --speaker'),
+    @('quiet -30 dB, bass +30 dB to 150', '--keep-level --gain -30 --lt 850:1:150:0.707 --hp 105 --speaker'),
+    @('full volume, original', '--keep-level --speaker'))
+
 # Stereo to mono, from the stereo original (decoded once from the MP3 with Windows' decoder).
 if (-not (Test-Path $Stereo) -and (Test-Path $StereoMp3)) {
     $dir = (Resolve-Path (Split-Path $Stereo)).Path
