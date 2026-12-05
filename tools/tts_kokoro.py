@@ -49,6 +49,8 @@ def main():
         lang = voice[0]  # a = American English, b = British English, ...
         if lang not in pipes:
             pipes[lang] = KPipeline(lang_code=lang, repo_id="hexgrad/Kokoro-82M")
+        gap = np.zeros(12000, dtype=np.float32)  # 0.5 s between lines in the combined file
+        allv = []
         for text in lines:
             t0 = time.perf_counter()
             audio = np.concatenate([r.audio.numpy() for r in pipes[lang](text, voice=voice, speed=a.speed)])
@@ -56,6 +58,11 @@ def main():
             name = f"{voice} - {re.sub(r'[^A-Za-z0-9 ,.!-]', '', text)[:60].strip()}.wav"
             sf.write(os.path.join(a.outdir, name), audio, 24000, subtype="PCM_16")
             print(f"{name}: {len(audio) / 24000:.1f} s of audio in {dt:.2f} s")
+            allv += [audio, gap]
+        # Every line in one file (for tools/audio_previews.ps1 -Voices OUTDIR\combined).
+        os.makedirs(os.path.join(a.outdir, "combined"), exist_ok=True)
+        sf.write(os.path.join(a.outdir, "combined", f"lines-{voice}.wav"), np.concatenate(allv), 24000,
+                 subtype="PCM_16")
 
 
 if __name__ == "__main__":
