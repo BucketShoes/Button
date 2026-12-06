@@ -254,13 +254,15 @@ bool synth_busy(void)
     return false;
 }
 
-void synth_render(int32_t *acc)
+void synth_render(int32_t *acc) { synth_render_n(acc, BLOCK); }
+
+void synth_render_n(int32_t *acc, int count)
 {
     for (int s = 0; s < SLOT_COUNT; s++) {
         chan_t *c = &s_ch[s];
         if (!c->active) continue;
         update_inc(c);
-        for (int i = 0; i < BLOCK; i++) {
+        for (int i = 0; i < count; i++) {
             const note_t *nt = &c->notes[c->idx];
             if (nt->f0 && is_inst(nt->wave)) {
                 if (c->pos % CTRL == 0) inst_ctrl(c, nt);

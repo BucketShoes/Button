@@ -1223,7 +1223,7 @@ enum {
     OP_SET_TIME = 5,     // u8 team, i32 ms (value as shown)
     OP_ADD_TIME = 6,     // u8 team, i32 ms (+/- on the value as shown)
     OP_SET_OWNER = 7,    // i8 owner (-1 uncaptured, 0, 1)
-    OP_PLAY_SOUND = 8,   // u8 id
+    OP_PLAY_SOUND = 8,   // u8 id [u32 network ms to start at (play all: in sync)]
     OP_STOP_SOUND = 9,
     // 10 was "lock" (removed: a stuck lock was a failure mode)
     OP_SHOW_BATTERY = 11,
@@ -2325,14 +2325,27 @@ static void factory_reset(uint32_t now)
 static int32_t rd_i32(const uint8_t *p) { return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24); }
 
 static uint32_t rd_u32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
-static void identify_start(uint32_t now, uint32_t ms)
+static void identify_start(uint32_t now, uint32_t ms)  // the flashes (the beeps: identify_sound)
 {
     s_ident_len = 0;
     s_ident_from = now;
     s_ident_until = now + ms;
+}
+
+static void identify_sound(uint32_t ms)
+{
     int notes = (int)(ms / 250) * 2;
     if (notes > IDENT_NOTES) notes = IDENT_NOTES;
     audio_play(SLOT_EVENT, s_ident, notes);
+}
+
+// A command's start time (network ms, low 32 bits): how long until then, and when that is on this button's
+// esp_timer, for audio_start_at (0: none, already past, or more than 5 s away).
+static int64_t net_start_us(uint32_t net, int32_t *wait_ms)
+{
+    int32_t w = (int32_t)(net - (uint32_t)mesh_net_ms64());
+    *wait_ms = w;
+    return w > 0 && w <= 5000 ? esp_timer_get_time() + (int64_t)w * 1000 : 0;
 }
 
 // ---------------------------------------------------------------- timeline
@@ -2852,15 +2865,20 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         uint32_t ms = n >= 3 ? (uint32_t)(d[1] | d[2] << 8) : 0;
         if (!ms) ms = IDENT_MS;
         if (ms > 10000) ms = 10000;
-        // With a start time (identify all): at that network time, so every button flashes together, and
-        // how together shows how well the network clocks agree. Late (it arrived after it): at once.
-        int32_t wait = n >= 7 ? (int32_t)(rd_u32(d + 3) - mesh_net_ms()) : 0;
-        if (wait > 0 && wait <= 5000) {
+        // With a start time (identify all): at that network time, so every button flashes and beeps together
+        // (the beeps to the sample), and how together shows how well the network clocks agree. Late (it
+        // arrived after it): at once.
+        int32_t wait = 0;
+        int64_t at = n >= 7 ? net_start_us(rd_u32(d + 3), &wait) : 0;
+        if (at) {
             s_ident_at = now + (uint32_t)wait;
             s_ident_len = ms;
         } else {
             identify_start(now, ms);
         }
+        audio_start_at(at);
+        identify_sound(ms);
+        audio_start_at(0);
         break;
     }
     case OP_SET_TIME:
@@ -2891,7 +2909,14 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         }
         break;
     case OP_PLAY_SOUND:
-        if (n >= 2) play_sound_id(d[1]);
+        // With a start time (play all): at that network time, to the sample, as identify all. Late (it
+        // arrived after it): at once. There's no deadline: it always plays.
+        if (n >= 2) {
+            int32_t wait;
+            audio_start_at(n >= 6 ? net_start_us(rd_u32(d + 2), &wait) : 0);
+            play_sound_id(d[1]);
+            audio_start_at(0);
+        }
         break;
     case OP_STOP_SOUND:
         stop_event();

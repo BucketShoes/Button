@@ -15,6 +15,10 @@ void audio_set_volume(int v);  // percent: 0 mute, 1..100 = -40..0 dB, up to VOL
 void audio_set_allowed(bool on);  // false while VSYS is off: amp + PDM off, sounds dropped
 bool audio_busy(void);            // anything playing or queued (the synth or the clip)
 void audio_keep_awake(bool on);   // keep amp + PDM running (no wake delay), e.g. the last minute of a countdown
+// The sounds this task starts next (audio_play, audio_pcm_start) start at at_us (esp_timer time), to the
+// sample: on every button told the same time, they play together. Late (already past): at once. 0 ends that:
+//   audio_start_at(t); play_something(); audio_start_at(0);
+void audio_start_at(int64_t at_us);
 
 // The clip in the "audio" flash partition (speaker / music test), mixed in before the master stage.
 // Header "PCM1", u32 rate (must match SR in audio.c, 32000), u32 samples, u32 format, then the data:

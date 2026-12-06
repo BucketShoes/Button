@@ -53,6 +53,7 @@ bool synth_busy(void);  // any channel playing
 // Add the next SYNTH_BLOCK samples of every channel into acc (which the caller zeroes, and may already
 // hold other audio, e.g. the PCM clip).
 void synth_render(int32_t *acc);
+void synth_render_n(int32_t *acc, int count);  // the next count samples (0..SYNTH_BLOCK): a block in parts
 // The master stage: gain (Q16, 65536 = full), then a soft knee above -3 dBFS to 16 bits.
 int16_t synth_out(int32_t acc, int32_t gain_q16);
 // The plain square and triangle waves' level, Q8 (256 = as written). The medieval set's instruments are

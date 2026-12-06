@@ -9,6 +9,7 @@
 #include "driver/i2s_pdm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -22,11 +23,16 @@ static const char *TAG = "audio";
 #define SR    SYNTH_SR     // 32 kHz, fixed (the PDM never changes rate); the clip must match
 #define BLOCK SYNTH_BLOCK  // 10 ms
 
+#define CMD_PCM (-1)  // a cmd_t slot: the clip (n 1 start, 0 stop)
 typedef struct {
-    int slot;
+    int slot;           // SLOT_*, or CMD_PCM
     const note_t *notes;
     int n;
+    int64_t at_us;      // esp_timer time to start at, to the sample (0: as soon as possible)
 } cmd_t;
+#define PEND_MAX 16
+static cmd_t s_pend[PEND_MAX];  // taken from the queue, waiting for their start (audio task only)
+static volatile int s_npend;
 
 
 static i2s_chan_handle_t s_tx;
@@ -40,7 +46,7 @@ static uint32_t s_pcm_count;
 static uint32_t s_pcm_bits;  // 16: PCM16; 2..6: ADPCM (adpcm.h)
 static uint32_t s_pcm_pos;
 static volatile bool s_pcm_playing;
-static volatile int s_pcm_req;  // 0 none, 1 start, 2 stop
+static volatile int s_pcm_req;  // 1: a start asked for, not applied yet (for audio_pcm_playing)
 static int16_t s_dec[ADPCM_BLOCK];     // the decoded ADPCM block s_dec_blk
 static uint32_t s_dec_blk = UINT32_MAX;
 
@@ -97,22 +103,13 @@ static bool pcm_read(int16_t *out, uint32_t n)
     return true;
 }
 
-static void pcm_mix(int32_t *acc)
+// The next count samples of the clip, added into acc.
+static void pcm_mix(int32_t *acc, int count)
 {
-    int req = s_pcm_req;
-    if (req) {
-        s_pcm_req = 0;
-        if (req == 1 && s_pcm_part) {
-            s_pcm_pos = 0;
-            s_pcm_playing = true;
-        } else {
-            s_pcm_playing = false;
-        }
-    }
     if (!s_pcm_playing) return;
     static int16_t tmp[BLOCK];
     uint32_t n = s_pcm_count - s_pcm_pos;
-    if (n > BLOCK) n = BLOCK;
+    if (n > (uint32_t)count) n = count;
     if (!pcm_read(tmp, n)) {
         s_pcm_playing = false;
         return;
@@ -122,26 +119,160 @@ static void pcm_mix(int32_t *acc)
     if (s_pcm_pos >= s_pcm_count) s_pcm_playing = false;
 }
 
-bool audio_pcm_available(void) { return s_pcm_part != NULL; }
 static TaskHandle_t s_task;
-void audio_pcm_start(void)
+
+// A group of starts from one task (audio_start_at): they all get its time.
+static int64_t s_group_at;
+static TaskHandle_t s_group_task;
+static int64_t group_at(void) { return s_group_task && s_group_task == xTaskGetCurrentTaskHandle() ? s_group_at : 0; }
+
+static void send(cmd_t c)
 {
-    s_pcm_req = 1;
+    if (!s_q) return;
+    xQueueSend(s_q, &c, 0);
     if (s_task) xTaskNotifyGive(s_task);
 }
-void audio_pcm_stop(void) { s_pcm_req = 2; }
+
+bool audio_pcm_available(void) { return s_pcm_part != NULL; }
+void audio_pcm_start(void)
+{
+    if (!s_pcm_part) return;
+    s_pcm_req = 1;  // (playing, as far as audio_pcm_playing goes, from now)
+    send((cmd_t){.slot = CMD_PCM, .n = 1, .at_us = group_at()});
+}
+void audio_pcm_stop(void)
+{
+    s_pcm_req = 0;
+    send((cmd_t){.slot = CMD_PCM, .n = 0});
+}
 bool audio_pcm_playing(void) { return s_pcm_playing || s_pcm_req == 1; }
 
-
-static void render_block(void)
+// Sounds start at their time to the sample: each block's first sample has a known playout time (block_time),
+// so a start falls at its sample within the block, and the block is rendered in parts around it. A stop for a
+// slot (or the clip) also drops what's waiting to start there.
+static void apply(const cmd_t *c)
 {
-    cmd_t cmd;
-    while (xQueueReceive(s_q, &cmd, 0) == pdTRUE) synth_play(cmd.slot, cmd.notes, cmd.n);
+    if (c->slot != CMD_PCM) {
+        synth_play(c->slot, c->notes, c->n);
+    } else if (c->n && s_pcm_part) {
+        s_pcm_pos = 0;
+        s_pcm_playing = true;
+        s_pcm_req = 0;
+    } else {
+        s_pcm_playing = false;
+    }
+}
+
+static void pend_take(void)
+{
+    cmd_t c;
+    while (xQueueReceive(s_q, &c, 0) == pdTRUE) {
+        bool stop = c.slot == CMD_PCM ? !c.n : !c.notes || c.n <= 0;
+        if (stop) {  // drops the starts waiting in that slot
+            int k = 0;
+            for (int i = 0; i < s_npend; i++)
+                if (s_pend[i].slot != c.slot) s_pend[k++] = s_pend[i];
+            s_npend = k;
+        }
+        if (s_npend == PEND_MAX) {  // (full: the oldest goes now)
+            apply(&s_pend[0]);
+            memmove(s_pend, s_pend + 1, sizeof(cmd_t) * --s_npend);
+        }
+        s_pend[s_npend++] = c;
+    }
+}
+
+// Where in the block starting at t0 (its first sample's playout time; 0: unknown) c starts: 0 for as soon as
+// possible or late (it plays at once: there's no deadline), BLOCK or more for a later block.
+static int64_t start_offset(const cmd_t *c, int64_t t0)
+{
+    if (!c->at_us || !t0 || c->at_us <= t0) return 0;
+    return (c->at_us - t0) * SR / 1000000;
+}
+
+static void render_block(int64_t t0)
+{
+    pend_take();
     static int32_t acc[BLOCK];
     memset(acc, 0, sizeof acc);
-    pcm_mix(acc);
-    synth_render(acc);
+    for (int done = 0;;) {
+        int best = -1;
+        int64_t at = BLOCK;
+        for (int i = 0; i < s_npend; i++) {  // the earliest start in this block (in order among equals)
+            int64_t o = start_offset(&s_pend[i], t0);
+            if (o < at) best = i, at = o;
+        }
+        pcm_mix(acc + done, (int)at - done);
+        synth_render_n(acc + done, (int)at - done);
+        done = (int)at;
+        if (best < 0) break;
+        apply(&s_pend[best]);
+        memmove(s_pend + best, s_pend + best + 1, sizeof(cmd_t) * (--s_npend - best));
+    }
     for (int i = 0; i < BLOCK; i++) s_buf[i] = synth_out(acc[i], s_master);
+}
+
+// When each block plays. The DMA is a ring of DMA_DESC buffers of DMA_FRAMES samples, sent round and round. The
+// driver hands each buffer back as it's sent (on_sent, in order), and i2s_channel_write fills the ones handed
+// back, in that order; a buffer filled then is sent again one ring later, DMA_DESC - 1 buffers after the end
+// of its last sending. s_ring mirrors the driver's queue of handed-back buffers with the time each was sent (and
+// drops its oldest when the driver does, on_ovf). A block waits until its buffers are handed back, so their
+// times are known before it's rendered, and the write doesn't wait. (The same on every button, so their sounds
+// line up to the sample, as well as their network clocks agree.)
+#define DMA_DESC   6
+#define DMA_FRAMES (SR / 200)  // 5 ms
+#define DMA_BUF_US (1000000LL * DMA_FRAMES / SR)
+#define RING 8                 // > DMA_DESC: the driver's queue holds DMA_DESC - 1
+static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_ring[RING];
+static uint32_t s_ring_head, s_ring_tail;
+static SemaphoreHandle_t s_freed;  // counts s_ring
+
+static bool IRAM_ATTR on_sent(i2s_chan_handle_t h, i2s_event_data_t *e, void *ctx)
+{
+    int64_t t = esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&s_ring_mux);
+    if (s_ring_tail - s_ring_head < RING) s_ring[s_ring_tail++ % RING] = t;
+    portEXIT_CRITICAL_ISR(&s_ring_mux);
+    BaseType_t woke = pdFALSE;
+    xSemaphoreGiveFromISR(s_freed, &woke);
+    return woke == pdTRUE;
+}
+
+static bool IRAM_ATTR on_ovf(i2s_chan_handle_t h, i2s_event_data_t *e, void *ctx)
+{
+    portENTER_CRITICAL_ISR(&s_ring_mux);
+    if (s_ring_tail != s_ring_head) s_ring_head++;
+    portEXIT_CRITICAL_ISR(&s_ring_mux);
+    BaseType_t woke = pdFALSE;
+    xSemaphoreTakeFromISR(s_freed, &woke);
+    return woke == pdTRUE;
+}
+
+static void ring_reset(void)  // (with the channel stopped)
+{
+    s_ring_head = s_ring_tail = 0;
+    xQueueReset(s_freed);
+}
+
+// Wait for the next block's buffers; the playout time of its first sample.
+static int64_t block_time(void)
+{
+    for (int i = 0; i < BLOCK / DMA_FRAMES; i++) xSemaphoreTake(s_freed, portMAX_DELAY);
+    portENTER_CRITICAL(&s_ring_mux);
+    int64_t t = s_ring[s_ring_head % RING];
+    portEXIT_CRITICAL(&s_ring_mux);
+    return t + (DMA_DESC - 1) * DMA_BUF_US;
+}
+
+static void block_write(void)
+{
+    size_t w;
+    i2s_channel_write(s_tx, s_buf, sizeof s_buf, &w, portMAX_DELAY);
+    portENTER_CRITICAL(&s_ring_mux);
+    s_ring_head += BLOCK / DMA_FRAMES;
+    if ((int32_t)(s_ring_tail - s_ring_head) < 0) s_ring_head = s_ring_tail;
+    portEXIT_CRITICAL(&s_ring_mux);
 }
 
 
@@ -172,7 +303,7 @@ static bool s_i2s_on, s_amp_on;
 
 static bool busy(void)
 {
-    if (s_pcm_playing || s_pcm_req == 1 || uxQueueMessagesWaiting(s_q)) return true;
+    if (s_pcm_playing || s_pcm_req == 1 || s_npend || uxQueueMessagesWaiting(s_q)) return true;
     if (synth_busy()) return true;
     return false;
 }
@@ -190,15 +321,18 @@ static void amp(bool on)
 // by waiting, so the sound written next starts exactly this much later.
 static void write_zeros_ms(int ms)
 {
-    memset(s_buf, 0, sizeof s_buf);
-    size_t w;
-    for (int i = 0; i < ms / 10; i++) i2s_channel_write(s_tx, s_buf, sizeof s_buf, &w, portMAX_DELAY);
+    for (int i = 0; i < ms / 10; i++) {
+        block_time();
+        memset(s_buf, 0, sizeof s_buf);
+        block_write();
+    }
 }
 
 static void wake(void)
 {
     if (s_i2s_on && s_amp_on) return;
     if (!s_i2s_on) {
+        ring_reset();
         i2s_channel_enable(s_tx);  // (auto_clear: the DMA sends zeros, the PDM's midpoint, until data comes)
         s_i2s_on = true;
         vTaskDelay(pdMS_TO_TICKS(PDM_SETTLE_MS) + 1);  // (+1: at least that long, whatever the tick phase)
@@ -226,6 +360,7 @@ static void audio_task(void *arg)
             i2s_off();
             cmd_t c;
             while (xQueueReceive(s_q, &c, 0) == pdTRUE) {}  // drop sounds while powered down
+            s_npend = 0;
             synth_stop_all();
             s_pcm_playing = false;
             s_pcm_req = 0;
@@ -240,9 +375,8 @@ static void audio_task(void *arg)
             quiet_ms = 0;
             wake();  // no-op when already awake
         }
-        render_block();
-        size_t w;
-        i2s_channel_write(s_tx, s_buf, sizeof(s_buf), &w, portMAX_DELAY);
+        render_block(block_time());
+        block_write();
         if (!busy() && !s_keep_awake) {
             quiet_ms += 10;
             if (quiet_ms >= QUIET_MS) i2s_off();  // amp first, then PDM
@@ -290,6 +424,9 @@ void audio_init(void)
         },
     };
     ESP_ERROR_CHECK(i2s_channel_init_pdm_tx_mode(s_tx, &pc));
+    s_freed = xSemaphoreCreateCounting(RING, 0);
+    i2s_event_callbacks_t cbs = {.on_sent = on_sent, .on_send_q_ovf = on_ovf};
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(s_tx, &cbs, NULL));
 
     xTaskCreate(audio_task, "audio", 6144, NULL, 10, &s_task);
     ESP_LOGI(TAG, "PDM audio on IO%d at %d Hz (amp and PDM on demand)", PIN_PDM, SR);
@@ -303,14 +440,18 @@ void audio_set_allowed(bool on)
 
 void audio_play(int slot, const note_t *notes, int n)
 {
-    if (slot < 0 || slot >= SLOT_COUNT || !s_q) return;
+    if (slot < 0 || slot >= SLOT_COUNT) return;
     diag_ev(DEV_SOUND, (uint8_t)slot, (uint16_t)n);
-    cmd_t c = {.slot = slot, .notes = notes, .n = n};
-    xQueueSend(s_q, &c, 0);
-    if (s_task) xTaskNotifyGive(s_task);
+    send((cmd_t){.slot = slot, .notes = notes, .n = n, .at_us = notes && n > 0 ? group_at() : 0});
 }
 
 void audio_stop(int slot) { audio_play(slot, NULL, 0); }
+
+void audio_start_at(int64_t at_us)
+{
+    s_group_at = at_us;
+    s_group_task = at_us ? xTaskGetCurrentTaskHandle() : NULL;
+}
 
 void audio_set_volume(int v)
 {

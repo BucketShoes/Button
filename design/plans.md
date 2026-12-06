@@ -216,9 +216,9 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 - **Remember paired buttons** (`navigator.bluetooth.getDevices()`, where Chrome supports it) and reconnect on page load.
 - **The speaker is good enough for music and voice:** voice lines for capture ("Purple has taken the gate") or lore cues from the audio partition.
 - **Pedals:** foot-switch capture for objectives that need hands free (they're wired and logged, not used yet).
-- **Music in sync across buttons** (stereo or a spread-out soundscape): buttons now start a sound together to
-  about 20 ms, mostly from where each one's audio DMA is in its buffer. Tight enough for music would need the
-  start aligned to the sample (removing that jitter) and ping round-trip sync for network time.
+- **Music in sync across buttons** (stereo or a spread-out soundscape): "play" and "identify" for all buttons now
+  start their sound at a network time, aligned to the sample (each block's playout time is known from the DMA).
+  What's left is how well the network clocks agree: ping round-trip sync for network time.
 - **Props:** contacts or a potentiometer on a flag or quest item, or servos, driving a button.
   - **Input:** a physical flag on an axis with a potentiometer. The pedal pins (IO0, IO1) are ADC1 channels
     0 and 1 on the C6, but JPED1/2 carry only the signal and GND: a pot needs 3V3 wired from elsewhere, or
