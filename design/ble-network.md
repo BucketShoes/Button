@@ -300,24 +300,11 @@ the page has one active link and passive ones, and it follows the active link's 
 4. **Commands:** admin origins, in-order exactly-once delivery, expiry, page failover across connections,
    active/passive links, auto-reconnect.
 5. **Timeline stream,** with catch-up for late joiners.
-6. **Later, opportunistic:** player counts (below), then tags and teams.
+6. **Later, opportunistic:** player counts, then tags and teams (`design/trackers.md`).
 
-## Player tracking (later stages, not now)
+## Player tracking
 
-- **First:** per-button counts only. Near/far × team 1 / unassigned / team 2 is 6 numbers, all shown in the overview.
-  Counts come from legacy sightings over a window, excluding buttons and connected admins. They're about 6 B in the
-  slow tier, and scanning stays opportunistic.
-- **Teams later:**
-  - phones mostly stay "unassigned", because rotating addresses (about 15 min) break any team inference;
-  - only stable-address tags can carry a team across a rotation;
-  - the respawn heuristic is ambiguous (dead and respawning vs fighting near the enemy respawn);
-  - a phone user also carrying a tag counts twice.
-- **Enrolment** maps a tag to a small index, so byte k of a compact RSSI list is tag k. It's only for special tags
-  (for example the flag), not for every player.
-- **Before relying on the trackers,** test them: do they advertise unconnected, how often, is the address stable,
-  and do they stop after a while?
-- **Device lists** (address, RSSI): on request from one admin, routed back to that admin only, never flooded.
-- **Button GPS:** the page stamps a button's location from the phone into config, slow-gossiped, for a field map.
+Moved to `design/trackers.md` (2026-12-06).
 
 ## Ideas: a quieter network (2026-11-23, not built)
 

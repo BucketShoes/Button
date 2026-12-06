@@ -25,6 +25,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Lines and the event timeline | [design/lines-timeline.md](design/lines-timeline.md) |
 | All state as events (built) | [design/event-sync.md](design/event-sync.md) |
 | Wi-Fi and remote-access options | [design/wifi.md](design/wifi.md) |
+| Trackers, FTM ranging, the map (planning) | [design/trackers.md](design/trackers.md) |
 | This index | [INDEX.md](INDEX.md) |
 
 ## Root
@@ -66,7 +67,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 
 ### design/plans.md
 - **Kind:** log of finished work, planned stages, ideas and decisions.
-- **Holds:** finished work; planned stages; open power work; research notes; known fixes; smaller ideas.
+- **Holds:** finished work; planned stages; open power work; known fixes; smaller ideas.
 - **New notes:** a decision or finished item in *Done*; a planned stage in *Next stages*; a known bug in *Fixes wanted*; anything else in *Smaller ideas*.
 
 ### design/design-notes.md
@@ -76,7 +77,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 
 ### design/ble-network.md
 - **Kind:** design for the BLE button network (its streams, commands and relaying were replaced by events: see design/event-sync.md).
-- **Holds:** goals; radio plan; implementation rules; identity; network time; streams and commands; sync and relaying; the admin page; airtime and scaling figures; build stages; player tracking; ideas; open questions.
+- **Holds:** goals; radio plan; implementation rules; identity; network time; streams and commands; sync and relaying; the admin page; airtime and scaling figures; build stages; ideas; open questions.
 - **New notes:** radio in *Radio plan*; streams and commands in *State and commands*; relaying in *Sync and suppression*; page behaviour in *Admin page and app*; figures in the airtime or scaling section; unknowns in *Open questions*; untested ideas in the *Ideas* section.
 
 ### design/power-lifecycle.md
@@ -109,3 +110,8 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **Kind:** option study for reaching the network without a BLE browser.
 - **Holds:** why it was set aside; constraints for any Wi-Fi option; radio sharing; the options; how to switch it on without a page; what it would touch.
 - **New notes:** a new option in *The options*; phone or hotspot facts in *Constraints*; radio facts in *Radio sharing*.
+
+### design/trackers.md
+- **Kind:** plan for BLE trackers, FTM ranging between ESPs, positions and the map, and their game uses (mostly speculative).
+- **Holds:** principles; the pieces and their dependencies; one section per piece; game rule ideas; experiments; other close-range sensing; open questions.
+- **New notes:** a decided rule in *Principles*; detail in its piece's section; a game use in *Live rules*; a test in *Experiments*; unknowns in *Open questions*.

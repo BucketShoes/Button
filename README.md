@@ -173,7 +173,7 @@ samples the button plays, for listening on a PC. The format is 4-bit ADPCM, mono
 | [`design/ble-protocol.md`](design/ble-protocol.md) | The Bluetooth protocol, if you want to write your own controller |
 | [`design/hardware.md`](design/hardware.md) | Pin map, power, displays, LEDs and audio, as built on board b43 |
 | [`design/plans.md`](design/plans.md) | What's planned, and what's been decided |
-| [`design/`](design) | The detailed designs: network, lines and timeline, power, audio, Wi-Fi (parked) |
+| [`design/`](design) | The detailed designs: network, lines and timeline, power, audio, trackers (planning), Wi-Fi (parked) |
 | [`design/design-notes.md`](design/design-notes.md) | The original concept notes from the board design (legacy, not updated) |
 | [`pcb/`](pcb) | KiCad 10 project for board b43, and the JLC production files |
 | [`case/`](case) | Case STEP (lid, shell and sleeve, v43) as sent to JLC3DP |

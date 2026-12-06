@@ -2,7 +2,7 @@
 
 This is a running log of what's planned, what's an idea, and what we've decided. Newest decisions go at the
 top of their section. The detailed designs are in `design/`: `ble-network.md`, `lines-timeline.md`,
-`power-lifecycle.md`, `audio.md` and `wifi.md`.
+`power-lifecycle.md`, `audio.md`, `wifi.md` and `trackers.md`.
 
 ## Done
 
@@ -93,7 +93,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
    - **button logic tied to the whistles,** either from that consistent timing or from an admin's press at each
      whistle: for example in a line, whoever holds a button at the whistle advances, instead of "30 s since it
      became vulnerable". Running the whistles also answers how advancing would know when the whistle is.
-5. **The map** (out of scope for now; button GPS stamped from the phone is the likely start).
+5. **Trackers and the map:** see `design/trackers.md`.
 6. **A quieter network:** a "quiet once settled" setting, and "known buttons" that stop scanning once every known
    id is fresh. See `design/ble-network.md`. Also, mainly for many buttons together:
    - **BLE TX power and coding as settings.** Button links are Coded now (the controller picks S=2 or S=8;
@@ -162,41 +162,9 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   battery, 4 for the line, and 1, 2 or 5+ to clear the display. A tap menu (an alternating-face sequence) is
   sketched in `design/wifi.md`, only if Wi-Fi is ever built.
 
-## Player proximity notes
+## Trackers, ranging and the map
 
-- **Rotating addresses:**
-  - Phones use resolvable private addresses that rotate about every 15 minutes (iOS and Android both default to around 15 min). They don't rotate on every advert.
-  - So "seen at respawn, then minutes later at an objective" can often link within one address period, but it breaks at each rotation.
-- **Phones mostly don't advertise when idle.** What you hear is:
-  - iPhones' Apple Continuity / Find My frames, whose payloads also rotate;
-  - watches and earbuds;
-  - fitness bands;
-  - Android only when an app or feature is advertising.
-- **Device names are almost never in BLE adverts.** The name is in the classic Bluetooth inquiry or the GATT device name, which needs a connection. So names won't work passively.
-- **Team affiliation can't be inferred** from random devices. Realistic options:
-  - a cheap beacon per player or per team (tags with fixed IDs);
-  - a tiny web/app advertiser that players opt into;
-  - devices "seen at team X's respawn" being tagged X for the next N minutes (heuristic; fine for shadow logging).
-- Start with raw logging (address, RSSI, time, manufacturer-data type) at the respawn buttons and an objective, then look at the data after a game.
-- **What's needed close in:** only "under 1 m" (holding the flag, or guarding the objective) from "over 5 m"
-  (fighting to get to it), with the tracker just in a pocket, even with the body between the tracker and the
-  button.
-  - **BLE RSSI:** free space gives about 14 dB between 1 m and 5 m, but a body in the way can cost as much or
-    more, so a blocked 1 m can look like a clear 5 m. Worth measuring: the peak of a few seconds of readings
-    (the least faded), several trackers per player taking the strongest, and both cases (1 m blocked, 5 m clear)
-    on the field. Shielding (metal armour too) only takes signal away, so one strong reading (around −30 dBm)
-    reliably means close, but a weak one proves nothing. So "someone's here, don't let anyone capture" can work,
-    but a contested point won't always be seen. Mounting the tracker in a known spot (on a flag away from the
-    hands, or worn a set way by a boss) avoids calibrating each player.
-  - **Magnetic (low-frequency) field:** a near-field dipole falls with the cube of the distance (125 times from
-    1 m to 5 m), and bodies don't block it. Car keyless entry works this way: a 125 kHz coil on the car, a 3-axis
-    LF wake-up receiver (such as the AS3933) in the fob in a pocket, and the answer over radio. It would need new
-    hardware on both sides.
-  - **IR, for some things only:** a special boss monster with 38 kHz IR in its eyes (or placed around it),
-    picked up by a TSOP38238 on the button, or the same on a flag. Not for every player: even a sash would be
-    messy. Several receivers can face different ways on one line: their outputs are active low with internal
-    pull-ups, so in parallel any one that hears it pulls the line low. The sender must send bursts (a code),
-    not a steady carrier, which the receivers' gain control would suppress.
+Moved to `design/trackers.md` (2026-12-06).
 
 ## Fixes wanted
 
@@ -226,22 +194,17 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   - **Output:** a servo to flip a flag up and down (PWM from a spare pin; it needs VSYS wired out, and its
     current peaks can brown out USB-only power).
 - **Capture by holding two or more points at once:** the same mechanism as holding several together to form
-  a line (each sees the others holding in their hot items, and resets within ±1 s of each other count).
+  a line (each sees the others holding in their hot items, and resets within ±1 s of each other count). It has
+  to override the normal long hold, so the hold doesn't pause and reset. Separate from the trackers.
 - **A mobile button on a carried flag** (a button, or an ESP like it). A "mobile" setting could make its links
   change faster: scan more often, a shorter supervision timeout on its links, and a slot kept free for it on
   the fixed buttons. Now a link that fades out lasts up to the 20 s supervision timeout, and a new one waits
   for the next scan (every 15 s ±20 % on each side, every 3 s in the first minute).
-- **BLE trackers on flags and props,** as well as on players.
-- **Vulnerable only with enough nearby:** a button can be taken only when enough resources, flags or trackers
-  are near it, or it becomes owned once a threshold is reached.
 
 
 ## OTA
 over the air updates new firmware
 
-
-##  iTag ble trackers
-who is near what, rssi tracking, logging, map. given to players, attached to flags/resources/bosses. buttons (or seeed esp32c6 devboards, without the button) carried by players/bosses
 
 ## different connection rates
 rework connection/scanning - more focus on connecting to the legacy endpoint, not just assume phone vs b utton by legacy vs coded, allow connecting on legacy to expand network; but still do occasional coded scans to find longer range (especially if you know another button exists/is running)

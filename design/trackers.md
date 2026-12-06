@@ -1,0 +1,273 @@
+# Trackers, ranging and the map: plan
+
+Started 2026-12-06. Mostly speculative: what gets built depends on the experiments below, and on ideas from the other
+admins for how to use it in game. The pieces are split so each can be built and judged on its own, with what each
+one needs from the others stated in its section.
+
+Work happens on the `trackers` branch. Anything for the published page has to reach `main` before GitHub Pages
+serves it, but the page can be tried from the branch by serving `docs/` on localhost (Chrome allows Web Bluetooth on
+`http://localhost`). GitHub Pages can also be set to deploy another branch (Settings, Pages, Source).
+
+## Principles (decided)
+
+- **Never lock out wrongly.** The current props (coloured scrunchies on a pole) have no logic at all, and this has
+  to be strictly better. Blocking something players should have been allowed to do is much worse than allowing
+  something nobody tries: you can't score what they were stopped from doing, while a wrong score can be eyeballed
+  and fixed. Ambiguity gets the benefit of the doubt. For example, a contested point won't be moved by anyone, but an
+  uncontested point with people standing outside the circle mustn't be blocked.
+- **Shadow first.** Every rule runs as logging only before it can affect play: the button records what it would
+  have decided. Shadow results are already useful on their own, for post-game scores and analysis.
+- **Scans may fail quietly; the lights may not.** Missing a tracker is fine. The LEDs stay on long because a dark
+  button can make the game unplayable (nobody knows what needs capturing), so scanning can idle down where lights
+  can't.
+- **Setup tiers, as everywhere:** common modes work with no setup, better with minimal setup, and more setup only
+  customises.
+- **Every ESP joins the mesh** if it can. Things differ by role, not by whether they're a "button". The exception is
+  an ESP whose radio is busy all the time with something else: it joins through a sidecar link (below).
+- **Roles aren't fixed by hardware.** Two buttons hidden in a chest might be stolen, carried back, mounted at a
+  location, pressed together at each capture point, then defended to keep the boss away. So game logic asks "where
+  am I, what am I near", and the ranging underneath works whichever way round it has to.
+- **No location prompt unless asked.** The page asks for geolocation only when the user presses something that
+  needs it (such as "I put this button here"), never on first visit.
+- **Power isn't the constraint.** Continuous receive draws less than the LEDs at full, and the battery lasts hours
+  longer than a game. Transmit at full power costs more, but the same applies.
+
+## The pieces and what each needs
+
+| Piece | Needs | Gives |
+|---|---|---|
+| 1. Range test of the buttons | – | confidence in the first RF PCB; the RSSI scale everything else uses |
+| 2. Shared firmware, board profiles, roles | – | one firmware on buttons, C6 devkits, GPS C6s, sidecars |
+| 3. Radio manager | 2 | time for scanning and ranging, decided by what the game needs now |
+| 4. BLE tracker scanning | 1, 3 (a fixed duty is enough to start) | sightings |
+| 5. Sighting log and download | 4 | data for everything after it |
+| 6. Post-game views: timelines, heatmap, tags not returned | 5 | the first use; shadow scores |
+| 7. Identity: enrolment, teams, phones | 4 | who a sighting is |
+| 8. FTM ranging service | 2, 3 | distances in metres between ESPs |
+| 9. Positions and the map | 8 or GPS; 5 | where things are |
+| 10. Shadow rules and scores | 6, 7 (and 8 where a rule uses distance) | rules judged against real games |
+| 11. Live rules | 10 | game effects, per-button settings |
+
+Building order: 1 first, since it's the first RF PCB and nothing else means much until range is known. Then 2–6
+as the first usable result (log, look after a game). 7 and 8 are independent of each other. 9–11 follow.
+
+## 1. Range test of the buttons
+
+No real range testing has been done yet. Before anything depends on RSSI:
+- button to button: the Coded link's range and RSSI against distance, at a few TX powers;
+- a phone on the page: legacy and Coded range;
+- legacy 1M adverts: RSSI against distance in the open (the scale for tracker scanning), and with a body between.
+
+The page already shows links; this needs a per-link RSSI readout and a way to log it with the distance.
+
+## 2. Shared firmware, board profiles and roles
+
+One firmware, with a **board profile** for what's fitted (button hardware, bare C6 devkit, Seeed C6, a GPS C6,
+servos or sensors) and a **role** set at run time (capture point, carried flag, boss, chest, resource, sidecar).
+Simple test firmware is still fine for an experiment that doesn't need the network, but anything that does
+(several ESPs locating a tracker between them, or checking that spare airtime is the right kind for scans) runs
+in the shared firmware.
+
+- **Buttons are the practical test hardware:** an easy battery setup, stable, and they can be flashed back. The
+  Seeed boards are small for heat dissipation. Bare devkits are fine on the bench or with things added.
+- **Sidecar:** an ESP whose radio is busy (for example an FTM responder all the time, or one doing something else
+  at full duty) talks to a nearby mesh member (its mothership) over UART, or with a little of its radio time, and
+  appears in the mesh through it.
+- **Two ESPs in one prop** is fine: for example one in a chest for BLE, one for FTM.
+- **Custom hardware** (servos, sensors, contacts) can hang off a button or off a non-button ESP.
+
+## 3. Radio manager
+
+One place that decides how the radio's time is spent, by what matters now, instead of each feature taking a fixed
+share. What it weighs:
+
+- **Link interval:** faster where it matters (in a line, especially to line neighbours), slow otherwise.
+- **Range:** Coded S=8, S=2, 1M or 2M per link, and TX power (see *A quieter network* in `plans.md`).
+- **Connectedness:** how many links, how lonely this node is.
+- **Tracker scanning:** on or off by game mode, and its duty.
+  - **Idle down:** if nothing has been seen for a while, assume it's between rounds and scan less; the first
+    sighting brings it back up.
+- **FTM windows (piece 8):** continuous for a chest in a tug of war; spread out at setup for the map; once per round
+  for static positions.
+- **Wi-Fi state:** off; initialised in STA with no connection; SoftAP up as a responder. Which nodes take the
+  responder role, and when, comes from here (taking turns, or only some).
+
+Now (2026-12-06) only the Coded scan exists (600 ms every 15 s, about 4 %); legacy scanning isn't built. The airtime
+estimate leaves about 90 % of the radio free.
+
+**Option: ESP-NOW instead of BLE between ESPs.** If Wi-Fi has to be on for FTM anyway, an ESP-NOW network would give
+all the BLE time back, and broadcasts fit the way the event sync already sends everything to everyone (one
+transmission instead of one per link). Against it: shorter range than Coded S=8 (Espressif's long-range Wi-Fi mode
+may close some of that, if the C6 supports it with ESP-NOW: to check), broadcasts aren't acknowledged, and the page
+still needs BLE, so phone links and legacy adverts stay on at least some nodes. Test before deciding (experiment X7).
+
+## 4. BLE tracker scanning
+
+- A passive legacy scan on 1M, in the time the radio manager gives it.
+- Keep, for each address, the peak RSSI and the number of adverts per window (about 2 s). The peak is the least
+  faded reading; single readings mean little.
+- Stable addresses (public, static random) are tracked one by one. Phones' resolvable private addresses are
+  counted, and tracked only within one address period (below).
+- Buttons and connected admins are excluded from counts.
+
+**Trackers (iTags) as bought:** connecting shows a few basic properties and can set and clear the alarm, but the tag
+always alarms on disconnect, so anything done over a connection ends with the tag beeping until its button is
+pressed. So the button can't make a tag beep and leave it, unless it stays connected (a connection slot each) or a
+beep on leaving is acceptable. Maybe solvable with more debugging. Scanning doesn't connect, so it isn't affected.
+
+## 5. Sighting log and download
+
+- A ring in a flash partition, overwritten oldest first, read by the page after the game.
+- Stamped with network time, so several buttons' logs line up.
+- A per-boot table of addresses (with address type, advert type and manufacturer company id, to tell tags, phones
+  and watches apart afterwards), so each record holds a small index rather than 6 bytes of address.
+- **Size:** flash is free from 0x740000 to the end of the 8 MB (768 KB). At 8 B a record, 30 tags every 2 s is
+  about 430 KB an hour; every 5 s, or only on change (appeared, gone, or the peak moved a few dB), is several hours.
+- Summaries (near and far counts per team, below) go over the network in the slow tier; raw sightings don't.
+- Device lists on request from one admin go back to that admin only, never flooded.
+
+## 6. Post-game views
+
+The first use, needing only pieces 4 and 5:
+- RSSI against time for each tag, one row per button that heard it;
+- a heatmap: how long each tag (or each team) was near each button;
+- **tags not returned:** each tag's last sighting and where, so they all come back after the game;
+- shadow scores (piece 10) once there are rules to score.
+
+## 7. Identity: enrolment, teams, phones
+
+- **No setup:** any stable-address tag is "unassigned" and still counts.
+- **Minimal setup: teams by respawn.** Hand out tags at the respawns. A tag whose strongest sighting at game start
+  is a respawn button joins that team. Later dwell at a respawn may confirm a team but never flips it, because
+  fighting near the enemy respawn looks the same as respawning there.
+- **More setup: enrolment.** Hold a tag against a button; the page takes the strongest new address and gives it a
+  role (player, flag, resource, boss, admin) and a label. Enrolment maps a tag to a small index, so byte k of a
+  compact RSSI list is tag k.
+- **Admin tags:** the only way a button can know an admin is near without the page.
+- **Phones through the page:** a phone connected to a button can say who it is (name, team). The button then knows
+  that phone's current address, so its own adverts afterwards work like a tracker until the address rotates. A later
+  connection can label earlier sightings of the same address (back-correlating). Disconnecting means more scan time,
+  hearing that phone and others at once.
+
+**Phone background:**
+- Phones use resolvable private addresses that rotate about every 15 minutes (iOS and Android both default to
+  around that). They don't rotate on every advert, so "seen at respawn, then minutes later at an objective" can
+  often link within one address period, but it breaks at each rotation.
+- Phones mostly don't advertise when idle. What you hear: iPhones' Apple Continuity and Find My frames (whose
+  payloads also rotate), watches, earbuds, fitness bands, and Android only when an app or feature advertises.
+- Device names are almost never in adverts (they're in the classic inquiry, or the GATT name, which needs a
+  connection).
+- A player with a phone and a tag counts twice unless the phone said who it is.
+
+## 8. FTM ranging service
+
+**How 802.11mc FTM works:** the initiator asks; the responder sends a burst of FTM frames, each one carrying the
+departure time of the previous frame (t1) and the arrival time of its acknowledgement (t4). The initiator stamps the
+arrival of each frame (t2) and the departure of its acknowledgement (t3), and computes the round trip
+(t4 − t1) − (t3 − t2). So **only the initiator learns the distance;** the responder never sees t2 and t3, and 11mc
+has no report back (802.11az adds one, not on the ESP). Results the other end needs go over the mesh.
+
+**What it needs (ESP-IDF, to confirm in X4):**
+- Responder: a SoftAP with the FTM responder flag set, on a known channel (its SSID can be hidden).
+- Initiator: Wi-Fi started in STA mode. No association: `esp_wifi_ftm_initiate_session()` takes the responder's MAC
+  and channel. IDF's example scans first only to find those; if the mesh carries them (the AP interface's MAC, and
+  the channel), a blind attempt without a scan should work. If the STA were associated to an AP, the session would
+  have to be on that AP's channel.
+- So a cycle can be: STA idle (initialised, not connected), FTM session, back to idle; or Wi-Fi fully off between.
+  The costs of each step are experiment X4.
+
+**Known figures:** precision is usually about 10 cm, with a fixed offset of a few metres per pair, which calibration
+removes. A phone as initiator ranged an ESP responder at 160 m (barely, held up high) to within 5 m. ESP to ESP at
+20 dBm may do better, although without a phone's antenna diversity.
+
+**Direction:** both, flipping regularly, so generic logic doesn't have to choose; game logic just asks what's near.
+Static or mobile can be a setting, but both still range both ways. If one node really needs to know everyone's
+distance itself, the others become its responders for a while. Hopefully flipping is fast enough that this rarely
+matters (X4 says).
+
+**Calibration:** a known distance (two ESPs side by side, or at a measured spacing) gives each pair's offset, kept
+in config.
+
+## 9. Positions and the map
+
+- **Anchors, best first:** an ESP with GPS (placed, or walked around); "I put this button here" pressed on the
+  page next to the button (geolocation asked only then); RSSI from phones is weak evidence at best, since admins
+  avoid standing in the middle of important areas.
+- **Geometry from FTM:** a walk-around with a GPS ESP, or ranging between the fixed ESPs, solved by least squares
+  and pinned to the anchors.
+- **What it affects:** mostly the map shown. A misshapen map still knows close and far from everything else, which
+  is all capture and scoring need.
+- **Display:** button positions, links, tags near each, and the heatmap over them. Map tiles only if the phone has
+  data; a plain plot otherwise.
+
+## 10. Shadow rules and scores
+
+Each rule logs what it would have decided, next to what happened (presses, captures, the GMs' calls at whistles).
+Rules are turned live only once the logs show they don't block legitimate play. Scores can come straight from
+shadow mode: points for time near a point, numbers near a point, chest position.
+
+## 11. Live rules (ideas; each a per-button setting, off by default)
+
+Trackers only choose between outcomes taps could already produce; they never block, except where ranging is
+reliable (FTM to a known prop).
+
+- **Capture from undecided:** the team is decided by the time the hold starts, from the strongest nearby player
+  tag. The colour shown while held is the colour it will be; release and press again always gives the other colour.
+  Any redecision happens only while not pressed and not recently pressed (back to undecided after a while, or
+  redecided when other players come close). Tap codes still choose a team explicitly.
+- **"Light on" instead of a circle of cones:** "inside the circle" becomes "the light is on", and players get
+  closer to keep it on. This turns a silent false negative into one players can see and fix.
+- **Forge a path:** at the whistle, a point held uncontested moves forward. Contested only on a strong reading from
+  the other team; weak or none counts as uncontested.
+- **Chest tug of war:** an FTM responder in the chest, ranged by the buttons along the line, gives its position.
+  Points per second, counting up on the displays, in proportion to the distance from each end.
+- **Boss blocks capture:** FTM to the boss's ESP, so it's reliable enough to block.
+- **Boss needs players:** the boss is vulnerable only with many players around it.
+- **Flag near a boss or objective;** CTF scoring when a flag tag is at its base button.
+- **Vulnerable only with enough nearby:** a button can be taken only when enough resources, flags or trackers are
+  near it, or becomes owned once a threshold is reached.
+- **Treasure hunt:** a hidden or buried item with warmer/colder; press and hold to dig here (yes or no); or scan each
+  resource to find the gem.
+- **Contagious zombies:** a zombie tag coming close infects; the player's device beeps once infected.
+- **Relic screams** when carried across the gate (from the gate button's speaker).
+- **Holding several buttons together to capture** doesn't depend on any of this: it's in `plans.md`.
+
+## Experiments
+
+Each answers a question one of the pieces depends on. Test firmware where the network isn't needed; the shared
+firmware where it is.
+
+| | Question | Unlocks |
+|---|---|---|
+| X1 | Button range and RSSI against distance (piece 1) | everything |
+| X2 | Tags: advert interval, is the address fixed, do they slow or stop when unconnected, does a press change it; can the disconnect alarm be avoided | 4, 7 |
+| X3 | RSSI on the field: 1 m with a body between vs 5 m clear, peak over 2–5 s, several buttons hearing the same tag at once | 4, 10, 11 |
+| X4 | FTM timing on the C6: SoftAP responder up and down (hoping well under 1 s); initiator session time; a blind session from MAC and channel, without a scan; BLE connection events lost meanwhile; the current and radio cost of an idle, unconnected STA | 3, 8 |
+| X5 | FTM ESP to ESP: per-pair offset, spread, range outdoors at 20 dBm | 8, 9 |
+| X6 | Spare airtime: what fraction of a tag's adverts a button hears, with how many links, at what scan duty | 3, 4 |
+| X7 | ESP-NOW broadcast (and long-range mode) against Coded S=8: range, loss | 3 |
+
+## Other ways to sense close range (not planned)
+
+Kept from earlier notes, for things BLE RSSI can't do. What's needed close in is only "under 1 m" (holding the
+flag, guarding the objective) from "over 5 m" (fighting to get to it), with the tracker in a pocket and the body in
+the way.
+
+- **BLE RSSI:** free space gives about 14 dB between 1 m and 5 m, but a body in the way can cost as much or more, so
+  a blocked 1 m can look like a clear 5 m. Shielding (metal armour too) only takes signal away, so one strong
+  reading (around −30 dBm) reliably means close, but a weak one proves nothing. Mounting the tracker in a known
+  spot (on a flag away from the hands, or worn a set way by a boss) avoids calibrating each player.
+- **Magnetic (low-frequency) field:** a near-field dipole falls with the cube of the distance (125 times from 1 m to
+  5 m), and bodies don't block it. Car keyless entry works this way: a 125 kHz coil on the car, a 3-axis LF wake-up
+  receiver (such as the AS3933) in the fob, and the answer over radio. New hardware on both sides.
+- **IR, for some things only:** a boss with 38 kHz IR in its eyes (or placed around it), picked up by a TSOP38238 on
+  the button, or the same on a flag. Not for every player. Several receivers can face different ways on one line:
+  their outputs are active low with internal pull-ups, so in parallel any one that hears it pulls the line low. The
+  sender must send bursts (a code), not a steady carrier, which the receivers' gain control would suppress.
+
+## Open questions
+
+- Which experiments to run with the other admins present, and what they'd use in game.
+- Does the C6 support Espressif's long-range Wi-Fi mode with ESP-NOW?
+- How long are games, for sizing the log?
+- Tag disconnect alarm: avoidable?
