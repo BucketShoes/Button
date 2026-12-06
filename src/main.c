@@ -3047,11 +3047,11 @@ static int led_setting(void)
 // brown-out detector (so the brown-out cap never runs). There's no way to see the cell directly, but
 // with no cell the estimate always reads full, so below 90 % (or off USB) there is a cell and the
 // setting applies as it is.
-// Once a cell has been seen like that, it's assumed to stay until the next power-on (which a lost cell
-// gives), so a full cell on charge isn't capped like a missing one. Kept in RTC RAM: through deep sleep
-// and every reset but a power-on. A brown-out reset drops it for good, until the next power-on: after
-// one, only the readings of the moment count (CELL_BROWNED).
-enum { CELL_UNKNOWN, CELL_SEEN, CELL_BROWNED };
+// Once a cell has been seen like that, it's assumed to stay until the next power-on or brown-out reset
+// (either could mean it ran without one), so a full cell on charge isn't capped like a missing one. After
+// one, it goes by the readings again until it sees a cell again. Kept in RTC RAM: through deep sleep and
+// every other reset.
+enum { CELL_UNKNOWN, CELL_SEEN };
 static RTC_NOINIT_ATTR uint32_t s_cell, s_cell_check;
 #define CELL_CHECK 0xCE11C0DEu
 static uint32_t cell_state(void) { return s_cell_check == (s_cell ^ CELL_CHECK) ? s_cell : CELL_UNKNOWN; }
@@ -3065,7 +3065,7 @@ static bool usb_maybe_no_cell(void)
     bool maybe = on_usb() && (!s_batt_mv || batt_percent(s_batt_mv) > 90);
     if (!maybe && cell_state() == CELL_UNKNOWN) {
         cell_set(CELL_SEEN);
-        ESP_LOGI(TAG, "a cell is there (%s): no USB-full volume cap until the next power-on",
+        ESP_LOGI(TAG, "a cell is there (%s): no USB-full volume cap until a power-on or brown-out reset",
                  on_usb() ? "the estimate is 90 % or under" : "running off USB");
     }
     return maybe && cell_state() != CELL_SEEN;
@@ -3779,9 +3779,8 @@ void app_main(void)
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     s_intent = (intent_t)config_load_power();
     awake_led_set(s_cfg.awake_led);
-    if (s_reset_reason == ESP_RST_POWERON) cell_set(CELL_UNKNOWN);  // (see usb_maybe_no_cell)
+    if (s_reset_reason == ESP_RST_POWERON || s_reset_reason == ESP_RST_BROWNOUT) cell_set(CELL_UNKNOWN);  // (see usb_maybe_no_cell)
     if (s_reset_reason == ESP_RST_BROWNOUT) {
-        cell_set(CELL_BROWNED);  // no cell assumed again until the next power-on: the cap goes by the readings
         // Don't brown out again on the startup sound: half amplitude (-6 dB) and 50 % LED duty
         // until changed (not saved, so the stored settings are untouched).
         if (s_cfg.volume > BROWNOUT_CAP_VOL) s_cfg.volume = BROWNOUT_CAP_VOL;
