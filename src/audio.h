@@ -16,8 +16,9 @@ void audio_set_allowed(bool on);  // false while VSYS is off: amp + PDM off, sou
 bool audio_busy(void);            // anything playing or queued (the synth or the clip)
 void audio_keep_awake(bool on);   // keep amp + PDM running (no wake delay), e.g. the last minute of a countdown
 
-// Raw PCM clip in the "audio" flash partition (speaker / music test).
-// Header "PCM1", u32 rate (must match SR in audio.c, 48000), u32 samples, u32 reserved, then int16 LE.
+// The clip in the "audio" flash partition (speaker / music test), mixed in before the master stage.
+// Header "PCM1", u32 rate (must match SR in audio.c, 32000), u32 samples, u32 format, then the data:
+// format 0 = int16 LE PCM; 2..6 = ADPCM at that many bits a sample, in blocks (adpcm.h).
 bool audio_pcm_available(void);
 void audio_pcm_start(void);
 void audio_pcm_stop(void);

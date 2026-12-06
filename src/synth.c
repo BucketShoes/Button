@@ -32,11 +32,11 @@ static volatile int32_t s_plain_gain = 256;  // Q8, on W_SQUARE and W_TRI (see s
 #define SINE_BITS 10
 static int16_t s_sine[1 << SINE_BITS];  // full scale (32767)
 #define SINE(ph) s_sine[(ph) >> (32 - SINE_BITS)]
-#define CTRL 32                          // instrument control period in samples (0.67 ms)
+#define CTRL 32                          // instrument control period in samples (1 ms at 32 kHz)
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
-#define LIM_T 26028                      // soft limiter knee, -2 dBFS (see synth_out)
+#define LIM_T 23197                      // soft limiter knee, -3 dBFS (see synth_out)
 #define LIM_R (32767 - LIM_T)
 
 static bool is_inst(int wave) { return wave >= W_BELL; }
@@ -283,7 +283,7 @@ void synth_render(int32_t *acc)
                 note_begin(c);
                 update_inc(c);
             } else if ((c->pos & 127) == 0) {
-                update_inc(c);  // sweep resolution ~2.7 ms
+                update_inc(c);  // sweep resolution 4 ms at 32 kHz
             }
         }
     }
@@ -292,13 +292,13 @@ void synth_render(int32_t *acc)
 int16_t synth_out(int32_t acc, int32_t gain_q16)
 {
     int32_t v = (int32_t)(((int64_t)acc * gain_q16) >> 16);
-    // Soft limit above LIM_T (-2 dBFS): a smooth knee towards full scale instead of a hard clip, and
-    // nothing at all below it. (32-bit: LIM_R * d fits for d up to about 637000, far past full scale;
+    // Soft limit above LIM_T (-3 dBFS): a smooth knee towards full scale instead of a hard clip, and
+    // nothing at all below it. (32-bit: LIM_R * d fits for d up to about 448000, far past full scale;
     // anything beyond that is at full scale anyway. One hardware divide per limited sample on the C6.)
     int32_t a = v < 0 ? -v : v;
     if (a > LIM_T) {
         uint32_t d = (uint32_t)(a - LIM_T);
-        if (d > 600000) d = 600000;
+        if (d > 440000) d = 440000;
         a = LIM_T + (int32_t)((uint32_t)LIM_R * d / ((uint32_t)LIM_R + d));
         v = v < 0 ? -a : a;
     }

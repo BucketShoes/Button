@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "adpcm.h"
 #include "board.h"
 #include "diag.h"
 #include <math.h>
@@ -18,7 +19,7 @@ static const char *TAG = "audio";
                              // yelling). The FS-1540 is rated 0.5 W and on USB-only the
                              // 400 mA charger feeds LEDs + amp, so VSYS may sag on peaks.
 
-#define SR    SYNTH_SR     // highest rate IDF recommends for PDM TX; the clip must match
+#define SR    SYNTH_SR     // 32 kHz, fixed (the PDM never changes rate); the clip must match
 #define BLOCK SYNTH_BLOCK  // 10 ms
 
 typedef struct {
@@ -33,12 +34,15 @@ static QueueHandle_t s_q;
 static int16_t s_buf[BLOCK];
 static volatile int32_t s_master = MASTER_DEFAULT;
 
-// PCM clip state. s_pcm_req is set by other tasks, consumed by the audio task.
+// Clip state. s_pcm_req is set by other tasks, consumed by the audio task.
 static const esp_partition_t *s_pcm_part;
 static uint32_t s_pcm_count;
+static uint32_t s_pcm_bits;  // 16: PCM16; 2..6: ADPCM (adpcm.h)
 static uint32_t s_pcm_pos;
 static volatile bool s_pcm_playing;
 static volatile int s_pcm_req;  // 0 none, 1 start, 2 stop
+static int16_t s_dec[ADPCM_BLOCK];     // the decoded ADPCM block s_dec_blk
+static uint32_t s_dec_blk = UINT32_MAX;
 
 static void pcm_init(void)
 {
@@ -53,16 +57,44 @@ static void pcm_init(void)
         s_pcm_part = NULL;
         return;
     }
-    uint32_t rate, count;
+    uint32_t rate, count, fmt;
     memcpy(&rate, hdr + 4, 4);
     memcpy(&count, hdr + 8, 4);
-    if (rate != SR || count == 0 || 16 + (uint64_t)count * 2 > s_pcm_part->size) {
-        ESP_LOGW(TAG, "audio clip header bad (rate %lu, samples %lu)", (unsigned long)rate, (unsigned long)count);
+    memcpy(&fmt, hdr + 12, 4);
+    uint32_t bits = fmt ? fmt : 16;
+    uint64_t bytes = bits == 16 ? (uint64_t)count * 2
+                                : (uint64_t)((count + ADPCM_BLOCK - 1) / ADPCM_BLOCK) * ADPCM_BLOCK_BYTES(bits);
+    if (rate != SR || count == 0 || (bits != 16 && (bits < 2 || bits > 6)) || 16 + bytes > s_pcm_part->size) {
+        ESP_LOGW(TAG, "audio clip header bad (rate %lu, samples %lu, format %lu)", (unsigned long)rate,
+                 (unsigned long)count, (unsigned long)fmt);
         s_pcm_part = NULL;
         return;
     }
     s_pcm_count = count;
-    ESP_LOGI(TAG, "audio clip: %lu samples, %.1f s", (unsigned long)count, count / (float)SR);
+    s_pcm_bits = bits;
+    ESP_LOGI(TAG, "audio clip: %lu samples, %.1f s, %s%lu", (unsigned long)count, count / (float)SR,
+             bits == 16 ? "PCM" : "ADPCM", (unsigned long)bits);
+}
+
+// The next n samples of the clip from s_pcm_pos into out. False if the flash read fails.
+static bool pcm_read(int16_t *out, uint32_t n)
+{
+    if (s_pcm_bits == 16) return esp_partition_read(s_pcm_part, 16 + s_pcm_pos * 2, out, n * 2) == ESP_OK;
+    static uint8_t raw[ADPCM_BLOCK_BYTES(6)];
+    uint32_t len = ADPCM_BLOCK_BYTES(s_pcm_bits);
+    for (uint32_t i = 0; i < n;) {
+        uint32_t pos = s_pcm_pos + i, b = pos / ADPCM_BLOCK, off = pos % ADPCM_BLOCK;
+        if (b != s_dec_blk) {
+            if (esp_partition_read(s_pcm_part, 16 + (size_t)b * len, raw, len) != ESP_OK) return false;
+            adpcm_decode_block(raw, (int)s_pcm_bits, s_dec);
+            s_dec_blk = b;
+        }
+        uint32_t take = ADPCM_BLOCK - off;
+        if (take > n - i) take = n - i;
+        memcpy(out + i, s_dec + off, take * 2);
+        i += take;
+    }
+    return true;
 }
 
 static void pcm_mix(int32_t *acc)
@@ -81,7 +113,7 @@ static void pcm_mix(int32_t *acc)
     static int16_t tmp[BLOCK];
     uint32_t n = s_pcm_count - s_pcm_pos;
     if (n > BLOCK) n = BLOCK;
-    if (esp_partition_read(s_pcm_part, 16 + s_pcm_pos * 2, tmp, n * 2) != ESP_OK) {
+    if (!pcm_read(tmp, n)) {
         s_pcm_playing = false;
         return;
     }
@@ -283,7 +315,7 @@ void audio_stop(int slot) { audio_play(slot, NULL, 0); }
 void audio_set_volume(int v)
 {
     // Percent: 0 = mute, 1..100 = -40 dB .. 0 dB, evenly spaced in dB (loudness, not amplitude), and on
-    // past 100 at the same 0.4 dB a step: 125 = +10 dB, where the loud parts sit in the soft knee above -2 dBFS.
+    // past 100 at the same 0.4 dB a step: 125 = +10 dB, where the loud parts sit in the soft knee above -3 dBFS.
     if (v <= 0) {
         s_master = 0;
         return;

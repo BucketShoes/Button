@@ -9,13 +9,14 @@ main.c (when) ──audio_play(slot, notes)──► queue ──► audio task 
                                                       │ every 10 ms block:
 sounds.c (what: the player sounds per set)            │   PCM clip (flash partition) ─┐
 main.c tables (the admin sounds)                      │   synth_render (synth.c) ─────┤ sum (int32)
-                                                      │   synth_out: master gain, soft knee above -2 dBFS → int16
+                                                      │   synth_out: master gain, soft knee above -3 dBFS → int16
                                                       ▼
-                                       I2S PDM TX, 48 kHz, IO18 → RC filter → NS4150C amp → FS-1540
+                                       I2S PDM TX, 32 kHz, IO18 → RC filter → NS4150C amp → FS-1540
 ```
 
-- **48 kHz, 16-bit, mono.** That's the highest rate IDF recommends for PDM TX. The PDM bitstream goes through an RC low-pass into the class-D amp's analogue input.
-- **Blocks:** the audio task makes one 10 ms block (480 samples) at a time and writes it to the I2S DMA. That's 6 × 5 ms DMA buffers, so there's 30 ms of slack.
+- **32 kHz, 16-bit, mono, for everything.** The rate is fixed: the synth and the clip both play at it, so the PDM never changes rate. 32k keeps everything up to about 14 kHz, and the synth's unfiltered squares alias well above where 24k would put them. The PDM bit clock is 6.144 MHz at any of the clean rates (48, 32, 24, 16k). The bitstream goes through an RC low-pass into the class-D amp's analogue input.
+- **The amp is never on while the PDM starts or stops:** the PDM runs 10 ms before the amp turns on, and the amp is off 20 ms before the PDM stops. What the pin does while the channel is stopped isn't documented, and a rail would be a full-scale DC step into the speaker.
+- **Blocks:** the audio task makes one 10 ms block (320 samples) at a time and writes it to the I2S DMA. That's 6 × 5 ms DMA buffers, so there's 30 ms of slack.
 - **Thread safety:** `audio_play` only queues a pointer. The task starts it at the next block, so it's safe from any task. The notes are read in place while they play, so they must be static (or rebuilt only when the slot's done).
 
 ## Slots (synth channels)
@@ -43,7 +44,7 @@ Each slot plays one note sequence at a time, and starting a new one on a slot re
   - Per sample, everything is integer: 32-bit phase accumulators, a 1024-entry sine table, the FM product left to wrap mod 2³² (which is phase arithmetic), and xorshift noise.
   - The envelopes, index and pitch are floats, updated every 32 samples (0.67 ms).
   - The C6 has no FPU, so those floats are soft float. Per voice that's about 1,500 updates a second, roughly 2–3 % of the CPU per instrument voice.
-- **Master stage:** the gain (Q16, set by the volume in dB steps), then a soft knee above −2 dBFS (26028) that runs smoothly towards full scale, and nothing at all below it. Voices that overlap past it bend instead of hard-clipping.
+- **Master stage:** the gain (Q16, set by the volume in dB steps), then a soft knee above −3 dBFS (23197) that runs smoothly towards full scale, and nothing at all below it. Voices that overlap past it bend instead of hard-clipping.
 
 ## Where the sounds are defined
 
@@ -61,5 +62,5 @@ Each slot plays one note sequence at a time, and starting a new one on a slot re
 
 ## Not done yet
 
-- **Recorded samples, music and voice:** the PCM partition (4 MB) plays one raw 48 kHz clip. A sound bank (several clips, a lower rate, ADPCM) would allow recorded horns, background music or voice lines.
+- **Recorded samples, music and voice:** the audio partition (4 MB) plays one clip, 32 kHz 4-bit ADPCM (16 kB/s, so 40 s is 640 kB; `src/adpcm.c`, which also does 2, 3, 5 and 6 bits). A sound bank (several clips) would allow recorded horns, background music or voice lines.
 - **More teams:** sounds.c has two team calls. More teams need more calls, or one call per team chosen from a list.

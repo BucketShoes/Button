@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SYNTH_SR    48000              // the sample rate (the firmware's PDM rate)
+#define SYNTH_SR    32000              // the sample rate (the firmware's PDM rate, fixed: everything plays at it)
 #define SYNTH_BLOCK (SYNTH_SR / 100)   // 10 ms: what synth_render makes per call
 
 // The plain waves (with a fixed 2 ms attack and 8 ms release), then the instruments: FM voices with
@@ -53,7 +53,7 @@ bool synth_busy(void);  // any channel playing
 // Add the next SYNTH_BLOCK samples of every channel into acc (which the caller zeroes, and may already
 // hold other audio, e.g. the PCM clip).
 void synth_render(int32_t *acc);
-// The master stage: gain (Q16, 65536 = full), then a soft knee above -2 dBFS to 16 bits.
+// The master stage: gain (Q16, 65536 = full), then a soft knee above -3 dBFS to 16 bits.
 int16_t synth_out(int32_t acc, int32_t gain_q16);
 // The plain square and triangle waves' level, Q8 (256 = as written). The medieval set's instruments are
 // quieter than full-scale squares, so the admin beeps (shared by both sets) are turned down to match.

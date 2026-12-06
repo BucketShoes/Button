@@ -158,9 +158,9 @@ powershell -File tools\transcode.ps1 -Src "song.mp3" -OutDir <dir> -OutName musi
 python tools\make_test_audio.py <dir>\music.wav audio\test_audio.bin
 ```
 
-`make_test_audio.py` takes the first 40 s and normalises the level (see `--help` for the start point, high-pass and
-compression). It also writes `audio/test_audio.wav`, the exact samples the button plays, for listening on a PC.
-The format is raw 16-bit mono PCM at 48 kHz with a 16-byte header.
+`make_test_audio.py` (needs numpy) takes the first 40 s, downmixes it to mono and normalises the level (see
+`--help` for the start point, codec, high-pass and compression). It also writes `audio/test_audio.wav`, the exact
+samples the button plays, for listening on a PC. The format is 4-bit ADPCM, mono at 32 kHz, with a 16-byte header.
 </details>
 
 ## What's in this repo
