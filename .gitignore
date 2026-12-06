@@ -24,3 +24,5 @@ dumps/
 /pcb/larp-capture-timer - Shortcut.lnk
 /design/startup-fault-logs
 /datasheets
+# The desktop app's preview launcher: per machine (absolute paths)
+/.claude/launch.json

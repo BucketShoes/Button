@@ -119,14 +119,20 @@ static void render_block(void)
 // them awake (final minute of a countdown). Waking takes a fixed time, so
 // the first sound of an interaction is always late by the same amount, and
 // nothing is lost: sounds wait in the queue until the speaker is ready.
-//   PDM and amp start together (the PDM midpoint settling through CIN1 can
-//   give a small click; a click beats a longer delay). Then AMP_WAKE_MS of
-//   silence covers the amp's own turn-on, so the sound isn't cut short.
-//   If the start of sounds is still clipped, raise AMP_WAKE_MS; if nothing
-//   is clipped, try lowering it.
+//   The amp is never on while the PDM starts or stops. What the pin does
+//   while the channel is stopped isn't documented: if it sits at a rail,
+//   that's a full-scale DC step into the speaker. So the PDM runs
+//   PDM_SETTLE_MS before the amp turns on, and the amp is off AMP_OFF_MS
+//   before the PDM stops. Normally the amp has been off far longer than that
+//   anyway (it takes 165-230 ms to start); these cover quick off/on changes.
+//   Then AMP_WAKE_MS of silence covers the amp's own turn-on, so the sound
+//   isn't cut short. If the start of sounds is still clipped, raise
+//   AMP_WAKE_MS; if nothing is clipped, try lowering it.
 // Light-sleep wake itself is well under 1 ms; it isn't part of this.
 #define QUIET_MS      1100
 #define AMP_WAKE_MS   120
+#define PDM_SETTLE_MS 10  // the PDM running (at its midpoint) before the amp turns on
+#define AMP_OFF_MS    20  // the amp off before the PDM stops
 
 static volatile bool s_allowed = true;  // false while VSYS is off (powered down)
 static volatile bool s_keep_awake;
@@ -161,8 +167,9 @@ static void wake(void)
 {
     if (s_i2s_on && s_amp_on) return;
     if (!s_i2s_on) {
-        i2s_channel_enable(s_tx);
+        i2s_channel_enable(s_tx);  // (auto_clear: the DMA sends zeros, the PDM's midpoint, until data comes)
         s_i2s_on = true;
+        vTaskDelay(pdMS_TO_TICKS(PDM_SETTLE_MS) + 1);  // (+1: at least that long, whatever the tick phase)
     }
     amp(true);
     write_zeros_ms(AMP_WAKE_MS);
@@ -170,7 +177,10 @@ static void wake(void)
 
 static void i2s_off(void)
 {
-    amp(false);
+    if (s_amp_on) {
+        amp(false);
+        if (s_i2s_on) vTaskDelay(pdMS_TO_TICKS(AMP_OFF_MS) + 1);
+    }
     if (!s_i2s_on) return;
     i2s_channel_disable(s_tx);
     s_i2s_on = false;
