@@ -6,7 +6,7 @@
 "use strict";
 (() => {
   const box = document.getElementById("tl-batt"), det = document.getElementById("tl-batt-d");
-  const PLOT_H = 240, TOP = 6, LEFT = 78, RIGHT = 6, AXIS = 18, LANE = 14, USB_H = 4, ROW_GAP = 5;
+  const PLOT_H = 240, TOP = 6, LEFT = 78, RIGHT = 34, AXIS = 18, LANE = 14, USB_H = 4, ROW_GAP = 5;
   const LOW_MV = 3500;  // the firmware's battery-low threshold (BATT_LOW_MV)
   // A colour per button, in a fixed order (by name, among every button with reports, so hiding one doesn't
   // repaint the rest); from the 9th, the same colours dashed.
@@ -21,13 +21,18 @@
   const HIDE_KEY = "battery-hidden";
   const view = { span: 0, hidden: new Set() };
   try { for (const o of JSON.parse(localStorage.getItem(HIDE_KEY) || "[]")) view.hidden.add(o); } catch {}
-  const pct = mv => {  // the firmware's batt_percent
-    const T = [[3300, 0], [3400, 4], [3500, 9], [3600, 18], [3650, 25], [3700, 35], [3750, 45], [3800, 55], [3900, 68],
-               [4000, 80], [4100, 90], [4200, 100]];
+  // The firmware's batt_percent, worked out from the voltage (not the % in the report: it's this, truncated). Straight
+  // between the table's points, and on past both ends along the end segments (below 0 %, above 100 %). pctf is
+  // unrounded, for placing things on the scale; pct is what the firmware shows.
+  const BATT_T = [[3300, 0], [3400, 4], [3500, 9], [3600, 18], [3650, 25], [3700, 35], [3750, 45], [3800, 55], [3900, 68],
+                  [4000, 80], [4100, 90], [4200, 100]];
+  const pctf = mv => {
     let i = 0;
-    while (i < T.length - 2 && mv > T[i + 1][0]) i++;
-    return Math.trunc(T[i][1] + (mv - T[i][0]) * (T[i + 1][1] - T[i][1]) / (T[i + 1][0] - T[i][0]));
+    while (i < BATT_T.length - 2 && mv > BATT_T[i + 1][0]) i++;
+    return BATT_T[i][1] + (mv - BATT_T[i][0]) * (BATT_T[i + 1][1] - BATT_T[i][1]) / (BATT_T[i + 1][0] - BATT_T[i][0]);
   };
+  const pct = mv => Math.trunc(pctf(mv));
+  const SCALE_MV = [2700, 4400];  // the most the scale stretches to (-24 % .. 120 %)
   const sw = (col, dash) => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"${dash ? ' stroke-dasharray="4 2"' : ""}/></svg>`;
 
   box.innerHTML = `
@@ -97,11 +102,13 @@
     }
     const first = Math.min(...all.map(x => x.r.batt[0].p));
     const t1 = nowPos, t0 = view.span ? Math.max(first, t1 - view.span) : first, span = Math.max(t1 - t0, 60e3);
-    // One voltage scale, at least 3.3..4.2 V.
-    let lo = 3300, hi = 4200;
-    for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.battMv > 0) { lo = Math.min(lo, b.battMv); hi = Math.max(hi, b.battMv); }
-    lo = Math.floor(lo / 100) * 100; hi = Math.ceil(hi / 100) * 100;
-    const x = p => LEFT + (p - t0) / span * pw, y = mv => TOP + (hi - mv) / (hi - lo) * PLOT_H;
+    // The scale is linear in % (so the flat middle of the cell's curve gets the room), volts on the left where they
+    // fall. 0..100 % at least, out to what's shown, 2.7..4.4 V at most (beyond that, drawn at the edge).
+    let lo = 0, hi = 100;
+    for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.battMv > 0) { lo = Math.min(lo, pctf(b.battMv)); hi = Math.max(hi, pctf(b.battMv)); }
+    lo = Math.max(pctf(SCALE_MV[0]), Math.floor(lo / 10) * 10); hi = Math.min(pctf(SCALE_MV[1]), Math.ceil(hi / 10) * 10);
+    const x = p => LEFT + (p - t0) / span * pw;
+    const y = mv => TOP + (hi - Math.min(hi, Math.max(lo, pctf(mv)))) / (hi - lo) * PLOT_H;
     const lanesTop = TOP + PLOT_H + AXIS + 6, rowH = LANE + USB_H + 1 + ROW_GAP;
     const H = lanesTop + rows.length * rowH;
     const out = [];
@@ -116,10 +123,21 @@
       const lab = span > 864e5 ? (step >= 864e5 ? day : `${day} ${time}`) : time, px = x(w + off);
       out.push(`<line x1="${px}" y1="${TOP}" x2="${px}" y2="${H}" class="tl-grid-l"/><text x="${px + 2}" y="${TOP + PLOT_H + 13}" class="tl-ax">${lab}</text>`);
     }
-    for (let mv = lo; mv <= hi; mv += hi - lo > 600 ? 200 : 100)
-      out.push(`<line x1="${LEFT}" y1="${y(mv)}" x2="${W - RIGHT}" y2="${y(mv)}" class="tl-grid-l"/>` +
-        `<text x="${LEFT - 4}" y="${y(mv) + 3}" class="tl-ax" text-anchor="end">${(mv / 1000).toFixed(1)}</text>`);
-    if (LOW_MV > lo && LOW_MV < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
+    // Gridlines and labels on the right every 10 % (20 % when it's stretched past 0..100).
+    const yp = q => TOP + (hi - q) / (hi - lo) * PLOT_H, pstep = hi - lo > 110 ? 20 : 10;
+    for (let q = Math.ceil(lo / pstep) * pstep; q <= hi; q += pstep)
+      out.push(`<line x1="${LEFT}" y1="${yp(q)}" x2="${W - RIGHT}" y2="${yp(q)}" class="tl-grid-l"/>` +
+        `<text x="${W - RIGHT + 4}" y="${yp(q) + 3}" class="tl-ax">${q} %</text>`);
+    // Volts on the left at every 0.1 V, where each falls (unevenly); a label only where there's room for it.
+    let lastY = -1e9;
+    for (let mv = Math.ceil(SCALE_MV[1] / 100) * 100; mv >= SCALE_MV[0]; mv -= 100) {
+      const q = pctf(mv);
+      if (q < lo - 1e-9 || q > hi + 1e-9) continue;
+      const yy = yp(q);
+      out.push(`<line x1="${LEFT - 3}" y1="${yy}" x2="${LEFT}" y2="${yy}" stroke="var(--muted)"/>`);
+      if (yy - lastY >= 11) { out.push(`<text x="${LEFT - 5}" y="${yy + 3}" class="tl-ax" text-anchor="end">${(mv / 1000).toFixed(1)} V</text>`); lastY = yy; }
+    }
+    if (pctf(LOW_MV) > lo && pctf(LOW_MV) < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
 
     // The lines: from the last report before the window, on to now while it's reachable (flat: nothing changed).
     for (const row of rows) {
