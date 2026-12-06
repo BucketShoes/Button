@@ -292,4 +292,3 @@ improve:better defaults, and more selective about what press and hold reset actu
 duration limited/cancel on release sounds should still play something even if cancelled before audio running
 when dropping excess mesh links, prefer links to line neibours, they matter soonest
 more actions in all - reset basic game modes, line, etc; all on work better - spread wake through legacy; move sound to the all buttons expando
-have-battery should be stateful, if ever seen non-usb running or non-full cell, then even while at full while on usb, persist allowing full volume (until brownout)
