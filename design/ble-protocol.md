@@ -273,7 +273,7 @@ When each is logged:
   result (it's played and shown as it goes, but only final when it's let go). Held on to power off, nothing of the
   hold happened: the game is as it was at the press, still running, and the result is logged before it goes off.
 - **Status:** when the flags, the phones or the links change, and the battery when its percent has moved 2 or more
-  (at most once a minute); and at least every 15 min whatever changed (off: at each battery check, every 15 min).
+  (at most once a minute).
 - **Settings and line:** on every change, and after every snapshot.
 
 **Admin actions** are carried out by the button(s) they're for, in the page's order, whenever they arrive: there's

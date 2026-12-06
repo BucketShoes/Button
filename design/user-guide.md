@@ -133,7 +133,7 @@ The protocol is in [ble-protocol.md](ble-protocol.md).
 - **Off:**
   - PWR_EN is low, so only the ESP is powered, and it light-sleeps.
   - BLE keeps advertising slowly (legacy only, every 2–2.5 s), so the page can connect and power it on, or identify it.
-  - It checks the battery every 15 minutes, briefly powering VSYS to read it, and logs each reading.
+  - It checks the battery hourly, briefly powering VSYS to read it.
   - BLE only runs for 8 days; then it goes to deep sleep, as in shipping (a press peeks).
 - **Shipping** (the page's Shipping button):
   - Deep sleep with BLE off and everything unpowered, on battery or USB.
