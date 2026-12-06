@@ -95,11 +95,27 @@ share. What it weighs:
 Now (2026-12-06) only the Coded scan exists (600 ms every 15 s, about 4 %); legacy scanning isn't built. The airtime
 estimate leaves about 90 % of the radio free.
 
-**Option: ESP-NOW instead of BLE between ESPs.** If Wi-Fi has to be on for FTM anyway, an ESP-NOW network would give
-all the BLE time back, and broadcasts fit the way the event sync already sends everything to everyone (one
-transmission instead of one per link). Against it: shorter range than Coded S=8 (Espressif's long-range Wi-Fi mode
-may close some of that, if the C6 supports it with ESP-NOW: to check), broadcasts aren't acknowledged, and the page
-still needs BLE, so phone links and legacy adverts stay on at least some nodes. Test before deciding (experiment X7).
+**Radio sharing, from experience on the C6:**
+- BLE with Wi-Fi STA or AP coexists well: slightly higher losses, nothing noticeable otherwise. FTM and ESP-NOW
+  alongside BLE are less smooth but usable. So it's mostly managing radio time and setting priorities.
+- STA and AP are locked to the same channel.
+- BLE with 802.11mc FTM hasn't been tried yet (X4).
+
+**Option: ESP-NOW instead of BLE between ESPs.** Only worth it because it's in the Wi-Fi stack that would be running
+anyway for FTM, and plays well with it: broadcasts fit the way the event sync already sends everything to everyone
+(one transmission instead of one per link), and they give the BLE time back. Against it:
+- **Range:** worse than BLE Coded S=8 by a noticeable margin, even with Espressif's long-range (LR) mode, which works
+  on the C6. Retransmits help. At about 90 % packet loss the absolute edge is similar (BLE can't get enough through
+  to keep or remake a connection, ESP-NOW still gets the odd packet through), but at about 30 % loss BLE wins. BLE is
+  probably more than the current field needs, though, especially over several hops or with more TX power (10 dB or
+  more of headroom, untested on this PCB).
+- **LR hides the AP from phones:** with LR in an AP's protocol list, phones can't see it. Hidden doesn't matter
+  here; a C6 sees it if its scanner has LR enabled.
+- The page still needs BLE, so phone links and legacy adverts stay on at least some nodes.
+
+Likely keep BLE, unless it interferes with FTM (X4). (802.15.4 has much better range than ESP-NOW, broadcasts, and
+needs no connections: 1 km ground to ground at 1.5 m height and +20 dBm, 95 % packet loss, has worked. But it's
+harder on coexistence.)
 
 ## 4. BLE tracker scanning
 
@@ -112,8 +128,10 @@ still needs BLE, so phone links and legacy adverts stay on at least some nodes. 
 
 **Trackers (iTags) as bought:** connecting shows a few basic properties and can set and clear the alarm, but the tag
 always alarms on disconnect, so anything done over a connection ends with the tag beeping until its button is
-pressed. So the button can't make a tag beep and leave it, unless it stays connected (a connection slot each) or a
-beep on leaving is acceptable. Maybe solvable with more debugging. Scanning doesn't connect, so it isn't affected.
+pressed; it doesn't stop by time. Their own app has no option for it, but there's an unknown attribute not yet
+tried, so there may be a way. **For now:** trackers are scan only (adverts). As an option, a button can start a
+persistent beep on purpose: connect, then disconnect when it should beep (finding lost tags, the screaming relic),
+or stay connected for as long as it shouldn't (a connection slot each).
 
 ## 5. Sighting log and download
 
@@ -121,8 +139,12 @@ beep on leaving is acceptable. Maybe solvable with more debugging. Scanning does
 - Stamped with network time, so several buttons' logs line up.
 - A per-boot table of addresses (with address type, advert type and manufacturer company id, to tell tags, phones
   and watches apart afterwards), so each record holds a small index rather than 6 bytes of address.
-- **Size:** flash is free from 0x740000 to the end of the 8 MB (768 KB). At 8 B a record, 30 tags every 2 s is
-  about 430 KB an hour; every 5 s, or only on change (appeared, gone, or the peak moved a few dB), is several hours.
+- **How long it must hold:** games run about 7 pm until 10 pm sharp (the stadium lights go off), so with setup
+  about 4 h a game. Ideally several games, 12 h or more, before it wraps.
+- **Size:** 4 B records (tag index, peak RSSI, count and flags, time in 0.1 s ticks since a periodic time marker),
+  30 tags every 5 s, is about 24 B/s: about 350 KB a game, 1 MB for 12 h. Logging only on change (appeared, gone,
+  or the peak moved a few dB) is less. So a 1–2 MB partition.
+- **Where the flash comes from:** see *Flash budget* below.
 - Summaries (near and far counts per team, below) go over the network in the slow tier; raw sightings don't.
 - Device lists on request from one admin go back to that admin only, never flooded.
 
@@ -265,9 +287,26 @@ the way.
   their outputs are active low with internal pull-ups, so in parallel any one that hears it pulls the line low. The
   sender must send bursts (a code), not a steady carrier, which the receivers' gain control would suppress.
 
+## Flash budget (8 MB)
+
+Now (`partitions.csv`): app 3 MB (the build is about 830 KB), audio 4 MB, timeline 128 KB, and 768 KB free. The
+audio clip is now 4-bit ADPCM, about 660 KB, so the audio partition can shrink. OTA needs two app slots, and Wi-Fi,
+FTM and ESP-NOW will grow the app. A possible layout:
+
+| Partition | Size |
+|---|---|
+| nvs, phy_init, otadata | about 36 KB |
+| ota_0, ota_1 | 2 MB each |
+| audio | 1 MB (room for a short sound bank) |
+| coredump, timeline | 64 KB, 128 KB |
+| tracker log | 2 MB |
+| spare | about 0.7 MB |
+
+Changing the table means flashing everything, including the audio, by USB on every button once; best done with
+the OTA change, so it only happens once.
+
 ## Open questions
 
 - Which experiments to run with the other admins present, and what they'd use in game.
-- Does the C6 support Espressif's long-range Wi-Fi mode with ESP-NOW?
-- How long are games, for sizing the log?
-- Tag disconnect alarm: avoidable?
+- Tag disconnect alarm: the untried attribute.
+- Does BLE interfere with 802.11mc FTM (X4)?
