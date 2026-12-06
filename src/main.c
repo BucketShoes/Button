@@ -1337,7 +1337,7 @@ static bool any_face_raw(void)
 //       during it held for POWER_ON_HOLD_MS (the waking press doesn't count, so a bump can't).
 //       Otherwise back to where it was when the battery display ends.
 // OFF   switched off: PWR_EN low, light sleep, slow legacy BLE adverts so the page can still find it.
-//       Battery checked hourly.
+//       Battery checked every 15 min (OFF_BATT_CHECK_MS), and logged each time.
 // Deep sleeps (everything unpowered, the game state in RTC RAM and flash): shipping (a choice), and
 // the battery's: low (off with a low cell), dead and overdischarge. See batt_level_t.
 typedef enum { PWR_ON, PWR_PEEK, PWR_OFF, PWR_AUTO } pwr_t;  // values are in the BLE state
@@ -1355,7 +1355,7 @@ static bool s_peek_hold;
 #define AUTO_FLASH_EVERY_MS  20000              // auto-off: the displays show for a moment, for anyone looking
 #define AUTO_FLASH_MS        1500  // won: the ring blinks on-off-on-off-on in it (AUTO_WON_BLINK_MS each)
 #define AUTO_WON_BLINK_MS    300
-#define OFF_BATT_CHECK_MS    (60 * 60 * 1000)
+#define OFF_BATT_CHECK_MS    (15 * 60 * 1000)
 #define OFF_RECHECK_MS       60000              // off: a low reading is confirmed once before acting
 #define DEAD_CHECK_MS        (60u * 60 * 1000)            // dead (deep sleep): watching for overdischarge
 #define LOW_DEEP_CHECK_MS    (6u * 60 * 60 * 1000)    // low (deep sleep): the same, less often
@@ -2078,7 +2078,7 @@ static void power_set(pwr_t to, uint32_t now)
         }
         periph_power(false);
         s_batt_until = s_ident_until = s_ident_len = 0;
-        s_next_batt_check = now + 10000;  // off: first check soon, then hourly (auto-off reads it at each flash)
+        s_next_batt_check = now + 10000;  // off: first check soon, then every 15 min (auto-off reads it at each flash)
         s_low_readings = 0;
         if (to == PWR_AUTO) {
             ble_set_slow(false);  // still in the network, as when on
@@ -2207,10 +2207,12 @@ static void power_tick_auto(uint32_t now)
 }
 
 // Called on every loop pass while off (the loop only runs on events, and for this check).
+static void tl_status(bool force);
 static void power_tick_off(uint32_t now)
 {
     if ((int32_t)(now - s_next_batt_check) < 0) return;
     batt_check_rest(now);
+    tl_status(true);  // every check logged, whatever it reads (an overnight record of the cell)
     int d = batt_deep(true);
     ESP_LOGI(TAG, "off: battery %d mV (%s)", s_batt_mv, BATT_LEVEL_NAME[batt_level()]);
     if (d < 0) {
@@ -2250,7 +2252,7 @@ static void wake_init(void)
         gpio_intr_enable(WAKE_PINS[i]);
     }
     // VBUS sense too, on either edge (armed for the level it isn't at): USB going while off must reach
-    // the loop at once, not at its next hourly pass, or PWR_EN (held for charging) stays on on the cell.
+    // the loop at once, not at its next 15-min pass, or PWR_EN (held for charging) stays on on the cell.
     gpio_isr_handler_add(PIN_VBUS_SENSE, face_isr, (void *)(intptr_t)PIN_VBUS_SENSE);
     esp_sleep_enable_gpio_wakeup();
 }
@@ -2384,6 +2386,7 @@ enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define TL_JUMP_MIN_MS 1000      // jumps are added up until they come to this
 #define TL_BATT_EVERY_MS 60000   // the battery is logged at most this often (unless something else changed)
 #define TL_BATT_STEP 2           // ... when the percent has moved this far, or the low warning came or went
+#define TL_STATUS_EVERY_MS (15 * 60 * 1000)  // ... and at least this often (off: at each battery check)
 #define ACT_HISTORY_MS 60000     // actions from before this button's start (less this) were before it was here
 #define IDENT_LATE_MS 3000       // identifying one button: not after this (a late flash can be taken for another)
 static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
@@ -2400,7 +2403,7 @@ static struct {
     uint8_t flags, phones, n;
     int pct;
     uint16_t nb[MESH_MAX_NEIGHBOURS];
-    uint32_t batt_at;
+    uint32_t at;  // when it was last logged
     bool done;
 } s_tl_st;  // the status as logged
 
@@ -2462,7 +2465,8 @@ static void tl_confirm(void)
 }
 
 // Status, logged when it changes: USB, dimmed, half the LEDs, the low battery warning, the phones and the links
-// to other buttons; the battery when its percent has moved (at most once a minute). force: now, whatever it is.
+// to other buttons; the battery when its percent has moved (at most once a minute); and at least every
+// TL_STATUS_EVERY_MS whatever changed, so a long quiet stretch still has the battery. force: now, whatever it is.
 static int phone_links(void);
 static void tl_status(bool force)
 {
@@ -2477,12 +2481,13 @@ static void tl_status(bool force)
     uint32_t now = now_ms();
     bool change = !s_tl_st.done || flags != s_tl_st.flags || phones != s_tl_st.phones || n != s_tl_st.n ||
                   memcmp(ids, s_tl_st.nb, n * sizeof ids[0]) != 0;
-    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP) && now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
-    if (!force && !change && !batt) return;
+    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP) && now - s_tl_st.at >= TL_BATT_EVERY_MS;
+    bool stale = now - s_tl_st.at >= TL_STATUS_EVERY_MS;
+    if (!force && !change && !batt && !stale) return;
     s_tl_st.done = true;
     s_tl_st.flags = flags, s_tl_st.phones = (uint8_t)phones, s_tl_st.n = (uint8_t)n, s_tl_st.pct = pct;
     memcpy(s_tl_st.nb, ids, n * sizeof ids[0]);
-    s_tl_st.batt_at = now;
+    s_tl_st.at = now;
     b[0] = flags;
     b[1] = (uint8_t)(int8_t)(pct < -128 ? -128 : pct > 127 ? 127 : pct);
     wr16le(b + 2, (uint32_t)batt_now_mv());
@@ -3945,7 +3950,7 @@ void app_main(void)
         // off. A face press wakes the loop at once either way.
         uint32_t t = now_ms();
         bool busy = s_face.state || s_in[IN_BOOT].state || t - s_face.last_active_ms < 1000;
-        // Off with nobody connected, the only timed job is the battery check (hourly): the loop sleeps
+        // Off with nobody connected, the only timed job is the battery check (every 15 min): the loop sleeps
         // until then. Lid presses, BOOT and BLE events (a phone connecting, its frames) wake it at once.
         // With a connection it runs at least once a second for the heartbeats, but frames arriving run
         // it anyway and restart that wait, so it mostly runs when the radio has woken the chip already.

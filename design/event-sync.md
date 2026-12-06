@@ -169,7 +169,8 @@ are gone. "As built" at the end has the values and the choices made while buildi
   doesn't replay the evening's actions, while one that was out of range (still running) or restarted gets what it
   missed.
 - **Status:** logged when the flags (USB, dimmed, half the LEDs, low battery), the phone count or the links change;
-  the battery when it has moved 2 % (at most once a minute). Uptime, the restart counts and the deep-sleep wake
+  the battery when it has moved 2 % (at most once a minute); and at least every 15 min, and at each off battery check,
+  so a quiet night still has the battery. Uptime, the restart counts and the deep-sleep wake
   details went: the start event has the restart reason and count, and the wake log (characteristic 7) the wakes.
 - **Snapshots** are followed by the settings, the line and the status, so a reader starting at one has everything.
 - **Holds:** the game state of a hold is logged at its result (the snapshot it would have written waits too); the
