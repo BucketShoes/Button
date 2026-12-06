@@ -26,3 +26,7 @@ dumps/
 /datasheets
 # The desktop app's preview launcher: per machine (absolute paths)
 /.claude/launch.json
+# Audio experiments (renders, test banks, sources): kept locally, not published
+/audio/tests/
+# Windows folder settings
+desktop.ini
