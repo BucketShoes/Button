@@ -279,7 +279,7 @@ bug?:paradox spread might have reordered?
 improve: capture during looking at line on page dont update - add live color next to dropdown, live retake/advance number, etc - live setting beside editable setting. revert to apply it.
 improve: dragging buttons reordering in line happens too easily when just trying to scroll the page
 bug: line editing broken, failed state cant abolish the line. debug, but also add recovery for abolish and clear/rebuild. usually ok if just wait a moment without touching, but can get stuck, some buttons disagree, and line cant delete
-improve: batt peek shouldnt mess with ring colors, batt should stay in normal functionality for 2812's and only show displays (line peek shows line color)
+improve: batt peek shouldnt mess with ring colors, batt should stay in normal functionality for 2812's and only show displays (line peek shows line color only on the center 2 (led 1&2), and leaves the ring as normal.. possibly dim the ring for clarity)
 improve: when held, highlight more strongly on 7 seg
 feature: setting to allow/disallow paradox in lines. default disallow. paradoxes seem slightly broken as-is (2 captured at once, before the other became invulnerable - first started wins and other rejects mid hold vs started capture will allow capture and disjoint line)
 improve: maybe ditch hold to pause, or default longer, closer to reset, both longer holds. player pause not needed now timline rewind exists
@@ -292,3 +292,4 @@ improve:better defaults, and more selective about what press and hold reset actu
 duration limited/cancel on release sounds should still play something even if cancelled before audio running
 when dropping excess mesh links, prefer links to line neibours, they matter soonest
 more actions in all - reset basic game modes, line, etc; all on work better - spread wake through legacy; move sound to the all buttons expando
+have-battery should be stateful, if ever seen non-usb running or non-full cell, then even while at full while on usb, persist allowing full volume (until brownout)
