@@ -289,6 +289,5 @@ improve: sound priorities - capture sound vs dings, especially on line, should b
 test: external led string matches team/ring
 able to have more than 255 minutes on time. should be up to 24 hours at least. exponential encoding
 improve:better defaults, and more selective about what press and hold reset actually resets
-duration limited/cancel on release sounds should still play something even if cancelled before audio running
 when dropping excess mesh links, prefer links to line neibours, they matter soonest
 more actions in all - reset basic game modes, line, etc; all on work better - spread wake through legacy; move sound to the all buttons expando

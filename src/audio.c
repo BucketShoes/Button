@@ -29,7 +29,16 @@ typedef struct {
     const note_t *notes;
     int n;
     int64_t at_us;      // esp_timer time to start at, to the sample (0: as soon as possible)
+    bool deferred;      // a stop moved on to MIN_PLAY_US of audible sound (see apply_at)
 } cmd_t;
+// A sound that's stopped soon after it starts (a hold let go early) still plays MIN_PLAY_US of audible sound:
+// from its start, or, if the amp has only just turned on, from AMP_READY_US after that (the amp's datasheet
+// start-up is 165-230 ms; before that, samples go out but may not be heard). s_audible: when each slot's
+// sound became (or becomes) audible.
+#define MIN_PLAY_US  100000
+#define AMP_READY_US 250000
+static int64_t s_audible[SLOT_COUNT];
+static int64_t s_amp_ready_us;
 #define PEND_MAX 16
 static cmd_t s_pend[PEND_MAX];  // taken from the queue, waiting for their start (audio task only)
 static volatile int s_npend;
@@ -149,11 +158,20 @@ bool audio_pcm_playing(void) { return s_pcm_playing || s_pcm_req == 1; }
 
 // Sounds start at their time to the sample: each block's first sample has a known playout time (block_time),
 // so a start falls at its sample within the block, and the block is rendered in parts around it. A stop for a
-// slot (or the clip) also drops what's waiting to start there.
-static void apply(const cmd_t *c)
+// slot (or the clip) also drops a start waiting there for a set time; a new start drops a stop waiting there.
+static bool is_stop(const cmd_t *c) { return c->slot == CMD_PCM ? !c->n : !c->notes || c->n <= 0; }
+
+// Apply c, which plays from t (esp_timer time of its sample). False: a stop that's too soon, moved on (c->at_us).
+static bool apply_at(cmd_t *c, int64_t t)
 {
+    if (c->slot != CMD_PCM && is_stop(c) && !c->deferred && t && s_audible[c->slot] + MIN_PLAY_US > t) {
+        c->deferred = true;
+        c->at_us = s_audible[c->slot] + MIN_PLAY_US;
+        return false;
+    }
     if (c->slot != CMD_PCM) {
         synth_play(c->slot, c->notes, c->n);
+        if (!is_stop(c)) s_audible[c->slot] = t > s_amp_ready_us ? t : s_amp_ready_us;
     } else if (c->n && s_pcm_part) {
         s_pcm_pos = 0;
         s_pcm_playing = true;
@@ -161,21 +179,24 @@ static void apply(const cmd_t *c)
     } else {
         s_pcm_playing = false;
     }
+    return true;
 }
 
 static void pend_take(void)
 {
     cmd_t c;
     while (xQueueReceive(s_q, &c, 0) == pdTRUE) {
-        bool stop = c.slot == CMD_PCM ? !c.n : !c.notes || c.n <= 0;
-        if (stop) {  // drops the starts waiting in that slot
-            int k = 0;
-            for (int i = 0; i < s_npend; i++)
-                if (s_pend[i].slot != c.slot) s_pend[k++] = s_pend[i];
-            s_npend = k;
+        bool stop = is_stop(&c);
+        int k = 0;
+        for (int i = 0; i < s_npend; i++) {
+            const cmd_t *p = &s_pend[i];
+            bool drop = p->slot == c.slot && (stop ? !is_stop(p) && p->at_us : is_stop(p));
+            if (!drop) s_pend[k++] = *p;
         }
+        s_npend = k;
         if (s_npend == PEND_MAX) {  // (full: the oldest goes now)
-            apply(&s_pend[0]);
+            s_pend[0].deferred = true;
+            apply_at(&s_pend[0], 0);
             memmove(s_pend, s_pend + 1, sizeof(cmd_t) * --s_npend);
         }
         s_pend[s_npend++] = c;
@@ -206,8 +227,8 @@ static void render_block(int64_t t0)
         synth_render_n(acc + done, (int)at - done);
         done = (int)at;
         if (best < 0) break;
-        apply(&s_pend[best]);
-        memmove(s_pend + best, s_pend + best + 1, sizeof(cmd_t) * (--s_npend - best));
+        if (apply_at(&s_pend[best], t0 + at * 1000000 / SR))
+            memmove(s_pend + best, s_pend + best + 1, sizeof(cmd_t) * (--s_npend - best));
     }
     for (int i = 0; i < BLOCK; i++) s_buf[i] = synth_out(acc[i], s_master);
 }
@@ -338,6 +359,7 @@ static void wake(void)
         vTaskDelay(pdMS_TO_TICKS(PDM_SETTLE_MS) + 1);  // (+1: at least that long, whatever the tick phase)
     }
     amp(true);
+    s_amp_ready_us = esp_timer_get_time() + AMP_READY_US;
     write_zeros_ms(AMP_WAKE_MS);
 }
 
