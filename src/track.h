@@ -3,6 +3,7 @@
 // in the "trackers" partition, and sent to a page that asks for it. The frames are closed and written by a
 // task of its own; ble.c feeds it advert reports and says when the tracker scan is running.
 //
+// The format is specified in design/trackers.md, "Sighting log format". In short:
 // Sector: a header (byte-aligned, little-endian), then a bitstream of frames, MSB first:
 //   0 u32 magic "TRK1"   4 u32 sequence   8 i64 network ms and 16 i64 uptime ms at its first frame's start
 //   24 u16 frame ms   26 u8 format (1)   27 u8 bits 0-3 scan fraction period (log2 frames; 15: only in headers),
@@ -15,8 +16,9 @@
 // its 128-bit service UUID), name length (0-8), then the name.
 // Frame: a bit per node in the set, 0 heard, 1 not; a bit, 0 adding, 1 not; if adding: 5 bits count-1, then each
 // new node (the node bytes above, then its sighting byte: it was heard this frame, and joins the end of the set
-// for the frames after); then a sighting byte per node heard, in set order; then, on every 2^period'th frame of
-// the sector, 7 bits of scan fraction (0-100 %, since the last one or the sector's start; 127: not written).
+// for the frames after); then a sighting byte per node heard, in set order.
+// Scan fraction: not part of a frame; after every 2^period'th frame of the sector, 7 bits (0-100 %, since the last
+// one or the sector's start; 127: never written).
 // Sighting byte: bit 7 heard more than once, bits 0-6 the peak RSSI as -dBm (1-126; 127 reserved); 0: the node
 // leaves the set after this frame (not heard for long enough that re-adding it later costs less).
 // Erased flash (all ones) therefore reads as frames with nothing heard, nothing added, nothing removed and no
@@ -28,7 +30,7 @@
 #include <stdint.h>
 
 #define TRK_FRAME_MS 1000
-#define TRK_FRAC_PERIOD 0       // scan fraction every 2^n frames (0: every frame)
+#define TRK_FRAC_PERIOD 8       // scan fraction every 2^n frames (8: every 256)
 #define TRK_SCAN_ITVL_MS 100    // the tracker scan's interval and window (1M, passive, all three channels in turn)
 #define TRK_SCAN_WIN_MS 90
 

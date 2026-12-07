@@ -223,42 +223,84 @@ heard rarely, most frames are 5 bits.
 
 **As built (2026-12-07, `trackers` branch):**
 - **Scan:** `ble.c` runs a passive 1M scan (interval 100 ms, window 90 ms, no duplicate filtering, until cancelled)
-  whenever the button is on or in auto-off with the radio up. NimBLE runs one scan at a time and none while
-  initiating, so it stops for each Coded scan for buttons (600 ms every 15 s or so) and the connect that may follow,
-  and starts again after; the 5 s scan chain check restarts it if it's ever left stopped.
-- **Log:** `src/track.c`, its own task; format in `src/track.h`. Differences from the plan above:
-  - only the heard bits and the adding bit are active low (1: not heard, not adding); everything else is plain,
-    with its all-ones value impossible: a scan fraction of 127 (not written), an RSSI of -127 dBm (reserved: sighting
-    bytes hold 1-126), an address type of 0xFF. So erased flash reads as frames with nothing heard, nothing added,
-    nothing removed (removal is a written 0) and no scan fraction, and never changes the node set;
-  - each byte is written once, whole: a frame's whole bytes go to flash as it closes, and its last 0-7 bits wait in
-    RAM for the next frame (padded with ones when the sector or the run ends). A reboot loses at most those bits;
-    the frame they belonged to reads as cut short (a reserved value) and is dropped, or, when they were only the end
-    of its scan fraction, as a wrong fraction (lost bits read as ones: 90 read as 95 in the host test);
-  - each added node carries its own sighting byte in the add payload (after its description), before the bytes for
-    the nodes already in the set;
-  - node description: address, address type, advert properties, company id of the first manufacturer data,
-    first 16-bit service UUID, a "button" flag (our 128-bit service UUID), and up to 8 bytes of name;
-  - the set holds 100; at most 16 join per frame (more wait for the next frame they're heard in; both counted as
-    dropped in the status line);
-  - a node leaves the set by frame count: once its unheard frames (a bit each) add up to what leaving and coming
-    back would cost (its 0 byte and its description: 120 frames for a node with no name). With over 80 in the set,
-    after 20. No look-ahead yet (frames are written as they close; holding some back would let a node leave sooner);
-  - the scan fraction is in every frame for now (period 0): the time the tracker scan was running times 90/100;
-  - a run (logging on) starts a fresh sector; so does a network time jump of over 500 ms (same run, new mapping);
-  - the decoder runs a sector's frames up to the next sector's start (the same run: by uptime; a new run: by network
-    time), its erased tail reading as nothing heard; the open sector up to what was written when it was sent; a
-    sector with no next one up to its last written byte.
-- **Download:** characteristic 11; the page writes a request, the button notifies the sectors (erased tails left
-  out), then the open sector up to its write position and the times at the end. Notifications leave 12 NimBLE
-  buffers free for the network.
-- **Page:** `docs/trackers.js`, the *Trackers (testing)* section, and *Tracker log* in each button's Advanced:
-  download over a direct link, saved as a file (`.bin`), or opened from saved files. It shows each log's span, a
-  table of every device (what it looks like, sightings per button, best RSSI, last heard and where) and, for the
-  device picked, RSSI against time, a row per button, over that button's scan fraction.
-- **Host test:** `tools/track_test/` builds `src/track.c` on the PC against stubs, runs simulated devices through it
-  into a small ring (wrapping, a run stopped and started, a time jump, a reboot), downloads it, and writes a page
-  that runs `docs/trackers.js` on the download.
+  whenever the button is on or in auto-off with the radio up. NimBLE runs one scan at a time and, as configured, none
+  while it initiates a connection, so it stops for each Coded scan for buttons and for an outgoing connect after one;
+  the 5 s scan chain check restarts it if it's ever left stopped.
+- **Log:** `src/track.c`, its own task, in the format below.
+- **Page, download and host test** (built ahead of the plan; under review): `docs/trackers.js`, characteristic 11,
+  `tools/track_test/`.
+
+### Sighting log format (as built; format 1)
+
+Little-endian throughout; bitstream fields MSB first. Code: `src/track.h` (writer), `docs/trackers.js` (reader).
+
+**Partition:** "trackers" (data, subtype 0x42), a ring of 4096-byte sectors. Sector sequence `q` (from 1) lives in
+sector `(q - 1) % n`; the oldest is erased and reused when the newest fills. A sector whose header doesn't check out
+(magic, sequence matching its place) is skipped.
+
+**Sector header** (byte-aligned, written once when the sector is opened):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | magic `"TRK1"` (0x314B5254) |
+| 4 | u32 | sequence |
+| 8 | i64 | network ms at the start of its first frame |
+| 16 | i64 | local uptime ms at the start of its first frame (`esp_timer`; frames are timed by this) |
+| 24 | u16 | frame length, ms (1000) |
+| 26 | u8 | format (1) |
+| 27 | u8 | bits 0-3: scan fraction period n (every 2^n frames, n = 0-11; 12-14 reserved; 15: in headers only); bit 4: continues the previous sector's run |
+| 28 | u8 | scan fraction of the previous sector's frames after its last scan fraction (0-100; 0xFF none) |
+| 29 | u8 | reserved |
+| 30 | u16 | tracker scan interval, ms |
+| 32 | u16 | tracker scan window, ms |
+| 34 | u16 | nodes in the set |
+| 36 | u16 | header length: where the bitstream starts |
+| 38 | u16 | this button's node id (0 if the radio wasn't up yet) |
+| 40 | node × count | the node set at the first frame, in set order |
+
+**Node** (in the header as bytes; in an add payload as the same bytes in the bitstream), 14-22 bytes:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | 6 bytes | address, as on air (least significant byte first) |
+| 6 | u8 | address type, as the controller reports it: 0 public (a fixed, registered address), 1 random (static or private; phones rotate private ones), 2 and 3 the same after the controller resolved a private address (not used here). 0xFF never |
+| 7 | u8 | advert properties from the report: connectable 1, scannable 2, directed 4, scan response 8, legacy 16 |
+| 8 | u16 | company id of the first manufacturer-specific data (0xFFFF none) |
+| 10 | u16 | first 16-bit service UUID, listed or from service data (0 none) |
+| 12 | u8 | flags: bit 0, a button (it lists our 128-bit service UUID) |
+| 13 | u8 | name length, 0-8 (trailing spaces dropped) |
+| 14 | name length bytes | the name, if the advert had one |
+
+**Bitstream:** frames one after another from the header's end, each 1000 ms of local time, with a scan fraction
+after every 2^n'th frame of the sector:
+- **Frame:**
+  1. one bit per node in the set, in set order: **0 heard, 1 not heard**;
+  2. one bit: **0 adding, 1 not adding**;
+  3. if adding: 5 bits, the count minus 1; then for each new node, the node bytes above and its sighting byte (it was
+     heard in this frame). New nodes join the end of the set from the next frame;
+  4. one sighting byte for each node whose bit was 0, in set order.
+- **Sighting byte:** bit 7, heard more than once in the frame; bits 0-6, the peak RSSI as -dBm, 1-126 (127 reserved).
+  **0: the node leaves the set** after this frame (not heard; written instead of a sighting).
+- **Scan fraction:** 7 bits, 0-100: the share of the time since the previous one (or the sector's start) that the
+  tracker scan was running, times window/interval. 127 is never written.
+
+**Erased flash** therefore reads as frames with nothing heard, nothing added and nothing removed, and a scan
+fraction of 127 (not written): an unwritten tail never changes the node set. **Where a sector's frames end** is the
+next sector's start; the open sector's, what had been written when it was read.
+
+**Writing:** as each frame closes, its whole bytes are written; each byte is written once. The last 0-7 bits wait
+in RAM for the next frame, and are padded with ones and written when the sector or the run ends, so a reboot loses
+at most those bits. A run (logging switched on) starts a fresh sector, never appending to an old one.
+
+**Open, for you to decide** (choices made while building, not from the plan):
+- **Node set:** at most 100 (the RAM table, and the header: 100 nodes with no name is 1400 of the sector's 4096
+  bytes); at most 16 added per frame.
+- **Leaving the set:** after 8 + 8 × (node bytes) unheard frames (120 with no name), and after 20 when over 80 are in
+  the set. The second rule wasn't asked for.
+- **A network time jump of over 500 ms starts a new sector** (same run). Frames are timed by local time anyway.
+- **Cutting a sector** uses local time within a run but network time across runs, because uptime restarts at a
+  reboot and the header has no boot count.
+- **A reserved value** (address type 0xFF, a sighting of 127) makes the reader stop reading that sector.
 
 ## 6. Post-game views
 

@@ -255,19 +255,19 @@
         ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
-  <section class="card" id="trk">
+  <section class="card" id="trk" hidden>
     <details id="trk-d">
       <summary>Trackers (testing) <span id="trk-count" class="note"></span></summary>
       <div class="row">
-        <button id="trk-get">Get logs from connected buttons</button>
+        <button id="trk-get">Get logs from directly connected buttons</button>
         <button id="trk-openb">Open saved logs</button><input type="file" id="trk-open" accept=".bin" multiple hidden>
         <button id="trk-clear">Clear</button>
         <span id="trk-status" class="note"></span>
       </div>
       <div id="trk-view"></div>
       <p class="note">Each button logs every Bluetooth device it hears while it's on or in auto-off: once a second, heard
-        or not, with the strongest signal. Getting a log needs a direct link to that button, and it's saved as a file
-        as well. Pick a device in the list to see its signal against time at each button; the grey under each row is
+        or not, with the strongest signal. Getting a log needs a direct connection to that button (not one reached
+        through the network), and it's saved as a file as well. Pick a device in the list to see its signal against time at each button; the grey under each row is
         how much of the time that button was listening. Larger dots: heard more than once that second.</p>
     </details>
   </section>
@@ -1975,6 +1975,8 @@ function tick() {
   reach.update();
   const all = [...buttons.values()], live = all.filter(x => x.live());
   document.getElementById("game").hidden = document.getElementById("det-title").hidden = !net.links.size && !all.length;
+  // Trackers (testing): in the demo, or with a button directly connected.
+  document.getElementById("trk").hidden = !new URLSearchParams(location.search).has("demo") && ![...net.links].some(l => l.up);
   document.getElementById("all-count").textContent = `(${live.length} in network)`;
   renderLinks();
   const gp = live.filter(x => x.state.gamePaused).length;
@@ -2052,7 +2054,7 @@ async function trkGet(links) {
   const st = document.getElementById("trk-status");
   document.getElementById("trk-d").open = true;
   links = links.filter(l => l && l.up);
-  if (!links.length) { st.textContent = "needs a direct link to a button"; return; }
+  if (!links.length) { st.textContent = "needs a button directly connected"; return; }
   for (const l of links) {
     const name = l.label();
     st.textContent = `${name}: asking…`;
