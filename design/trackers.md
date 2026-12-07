@@ -221,6 +221,35 @@ heard rarely, most frames are 5 bits.
 - Summaries (near and far counts per team, below) go over the network in the slow tier; raw sightings don't.
 - Device lists on request from one admin go back to that admin only, never flooded.
 
+**As built (2026-12-07, `trackers` branch):**
+- **Scan:** `ble.c` runs a passive 1M scan (interval 100 ms, window 90 ms, no duplicate filtering, until cancelled)
+  whenever the button is on or in auto-off with the radio up. NimBLE runs one scan at a time and none while
+  initiating, so it stops for each Coded scan for buttons (600 ms every 15 s or so) and the connect that may follow,
+  and starts again after; the 5 s scan chain check restarts it if it's ever left stopped.
+- **Log:** `src/track.c`, its own task; format in `src/track.h`. Differences from the plan above:
+  - the whole bitstream is stored inverted, so an erased tail reads as frames with nothing heard and a scan
+    fraction of 0;
+  - each added node carries its own sighting byte in the add payload (after its description), before the bytes for
+    the nodes already in the set;
+  - node description: address, address type, advert properties, company id of the first manufacturer data,
+    first 16-bit service UUID, a "button" flag (our 128-bit service UUID), and up to 8 bytes of name;
+  - the set holds 100; at most 16 join per frame (more wait for the next frame they're heard in; both counted as
+    dropped in the status line); a node leaves after 120 frames unheard (20 with over 80 in the set);
+  - the scan fraction is in every frame for now (period 0): the time the tracker scan was running times 90/100;
+  - a run (logging on) starts a fresh sector; so does a network time jump of over 500 ms (same run, new mapping);
+  - the decoder cuts a sector at the next one's start: the same run by uptime, a new run by network time; and drops
+    empty trailing frames at a run's end (erased flash).
+- **Download:** characteristic 11; the page writes a request, the button notifies the sectors (erased tails left
+  out), then the open sector up to its write position and the times at the end. Notifications leave 12 NimBLE
+  buffers free for the network.
+- **Page:** `docs/trackers.js`, the *Trackers (testing)* section, and *Tracker log* in each button's Advanced:
+  download over a direct link, saved as a file (`.bin`), or opened from saved files. It shows each log's span, a
+  table of every device (what it looks like, sightings per button, best RSSI, last heard and where) and, for the
+  device picked, RSSI against time, a row per button, over that button's scan fraction.
+- **Host test:** `tools/track_test/` builds `src/track.c` on the PC against stubs, runs simulated devices through it
+  into a small ring (wrapping, a run stopped and started, a time jump, a reboot), downloads it, and writes a page
+  that runs `docs/trackers.js` on the download.
+
 ## 6. Post-game views
 
 The first use, needing only pieces 4 and 5:
@@ -364,7 +393,12 @@ the way.
 
 ## Flash budget (8 MB)
 
-Now (`partitions.csv`): app 3 MB (the build is about 830 KB), audio 4 MB, timeline 128 KB, and 768 KB free. The
+**Done on the `trackers` branch (2026-12-07)**, with the tracker log at 1.5 MB for testing: nvs and phy_init where they
+were (settings survive), otadata, ota_0 and ota_1 (2 MB each, only ota_0 used), audio 1 MB, coredump, timeline, and
+trackers (`0x550000`, 1.5 MB); about 1.2 MB spare. It needs one full USB upload per button, with `custom_audio =
+upload` once so the clip lands at its new place. The old timeline is gone (it was moved, not erased).
+
+Before: app 3 MB (the build is about 830 KB), audio 4 MB, timeline 128 KB, and 768 KB free. The
 audio clip is now 4-bit ADPCM, about 660 KB, so the audio partition can shrink. OTA needs two app slots, and Wi-Fi,
 FTM and ESP-NOW will grow the app. A possible layout:
 

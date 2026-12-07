@@ -47,6 +47,14 @@ void ble_publish_config(const void *p, size_t n);  // read value + notify subscr
 int ble_connections(void);
 // This task gets a notification (xTaskNotifyGive) whenever a network event is queued.
 void ble_set_notify_task(void *task);
+// Tracker scanning (track.h): a passive legacy 1M scan all the time, stepping aside for the button scans
+// and connects. Wanted while on or auto-off.
+void ble_set_tracking(bool on);
+const uint8_t *ble_svc_uuid(void);  // the buttons' 128-bit service UUID, as on air
+// The tracker log, from track.c: a notification on the log characteristic. 0 sent, 1 busy (try again
+// shortly), -1 the link is gone. And the largest one that fits the link's MTU.
+int ble_log_notify(uint16_t conn, const uint8_t *p, size_t n);
+size_t ble_log_chunk_max(uint16_t conn);
 void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s, +6 dBm; no Coded adverts or scanning,
                                // so no button links; phone links asked for 400-500 ms. false: legacy 100 ms +
                                // Coded 500 ms, +9 dBm, phone links 30-50 ms (1M) or 80-100 ms (Coded)

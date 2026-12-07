@@ -114,4 +114,4 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 ### design/trackers.md
 - **Kind:** plan for BLE trackers, FTM ranging between ESPs, positions and the map, and their game uses (mostly speculative).
 - **Holds:** principles; the pieces and their dependencies; one section per piece; game rule ideas; experiments; other close-range sensing; open questions.
-- **New notes:** a decided rule in *Principles*; detail in its piece's section; a game use in *Live rules*; a test in *Experiments*; unknowns in *Open questions*.
+- **New notes:** a decided rule in *Principles*; detail in its piece's section (what was built, in its *As built*); a game use in *Live rules*; a test in *Experiments*; unknowns in *Open questions*.
