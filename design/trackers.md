@@ -366,12 +366,7 @@ the way.
 
 ## Flash budget (8 MB)
 
-**Done on the `trackers` branch (2026-12-07)**, with the tracker log at 1.5 MB for testing: nvs and phy_init where they
-were (settings survive), otadata, ota_0 and ota_1 (2 MB each, only ota_0 used), audio 1 MB, coredump, timeline, and
-trackers (`0x550000`, 1.5 MB); about 1.2 MB spare. It needs one full USB upload per button, with `custom_audio =
-upload` once so the clip lands at its new place. The old timeline is gone (it was moved, not erased).
-
-Before: app 3 MB (the build is about 830 KB), audio 4 MB, timeline 128 KB, and 768 KB free. The
+Now (`partitions.csv`): app 3 MB (the build is about 830 KB), audio 4 MB, timeline 128 KB, and 768 KB free. The
 audio clip is now 4-bit ADPCM, about 660 KB, so the audio partition can shrink. OTA needs two app slots, and Wi-Fi,
 FTM and ESP-NOW will grow the app. A possible layout:
 

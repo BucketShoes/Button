@@ -49,22 +49,6 @@
   .tl-nm { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
   .tl-scroll { overflow-x: auto; overflow-y: hidden; }
   .tl-svg { display: block; cursor: crosshair; }
-  .trk-file { margin: 4px 0; }
-  .trk-chart { overflow-x: auto; }
-  .trk-svg { width: 100%; min-width: 600px; display: block; }
-  .trk-band { fill: #ffffff08; }
-  .trk-frac { stroke: #ffffff30; stroke-width: 1; }
-  .trk-dot { fill: #7fc8ff; }
-  .trk-lbl { fill: var(--text); font-size: 11px; }
-  .trk-ax { fill: var(--muted); font-size: 10px; }
-  .trk-tbl { overflow-x: auto; max-height: 420px; overflow-y: auto; }
-  .trk-tbl table { border-collapse: collapse; font-size: 12px; width: 100%; }
-  .trk-tbl th { position: sticky; top: 0; background: var(--card); color: var(--muted); font-weight: 600; text-align: left; }
-  .trk-tbl td, .trk-tbl th { padding: 2px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  .trk-tbl tr[data-key] { cursor: pointer; }
-  .trk-tbl tr.sel td { background: #7fc8ff22; }
-  .trk-tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
-  .trk-tbl .mono { font-family: ui-monospace, Consolas, monospace; }
   .tl-ax { fill: var(--muted); font-size: 10px; }
   .tl-grid-l { stroke: var(--line); stroke-width: 1; }
   .tl-mk { fill: var(--text); font-size: 12px; }
@@ -255,22 +239,6 @@
         ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
-  <section class="card" id="trk" hidden>
-    <details id="trk-d">
-      <summary>Trackers (testing) <span id="trk-count" class="note"></span></summary>
-      <div class="row">
-        <button id="trk-get">Get logs from directly connected buttons</button>
-        <button id="trk-openb">Open saved logs</button><input type="file" id="trk-open" accept=".bin" multiple hidden>
-        <button id="trk-clear">Clear</button>
-        <span id="trk-status" class="note"></span>
-      </div>
-      <div id="trk-view"></div>
-      <p class="note">Each button logs every Bluetooth device it hears while it's on or in auto-off: once a second, heard
-        or not, with the strongest signal. Getting a log needs a direct connection to that button (not one reached
-        through the network), and it's saved as a file as well. Pick a device in the list to see its signal against time at each button; the grey under each row is
-        how much of the time that button was listening. Larger dots: heard more than once that second.</p>
-    </details>
-  </section>
   <h3 class="sect" id="det-title" hidden>Each button</h3>
   <div id="cards"></div>
   <div class="pageopts">
@@ -318,7 +286,7 @@
       <div class="net muted"></div>
       <div class="fw muted"></div>
       <div class="diag muted"></div>
-      <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="stats" title="Wakes, awake time, network traffic and an airtime estimate since the start, by power state (on, auto-off, off: with no phone or USB host connected) and the time with a phone or USB host. Read over a direct link.">Radio stats</button><button data-op="trklog" title="Download this button's tracker sighting log (every device it heard), save it as a file and show it under Trackers. Over a direct link.">Tracker log</button><button data-op="wlogcopy" class="wlog-copy" hidden title="Copy this, with the links, firmware and battery lines above it">Copy</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
+      <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="stats" title="Wakes, awake time, network traffic and an airtime estimate since the start, by power state (on, auto-off, off: with no phone or USB host connected) and the time with a phone or USB host. Read over a direct link.">Radio stats</button><button data-op="wlogcopy" class="wlog-copy" hidden title="Copy this, with the links, firmware and battery lines above it">Copy</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
       <pre class="wlog" hidden></pre>
       <div class="grid">
         <label>Name</label><input class="f-name" maxlength="15" placeholder="(default)">
@@ -386,7 +354,7 @@
 "use strict";
 // ---- protocol (see design/ble-protocol.md) --------------------------------
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
-const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a"), CHR_TRACK = uuid("b");
+const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 4, CONFIG_VERSION = 5, CONFIG_LEN = 46, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
@@ -1384,33 +1352,6 @@ class Link {
     this.queue = p.catch(() => {});
     return p;
   }
-  // The tracker sighting log (trackers.js): a request written, then the log as notifications. Only the
-  // subscribe and the request wait in this link's queue, so frames and commands go on during the download.
-  async readTrackLog(progress) {
-    const p = this.queue.then(async () => {
-      if (!this.up || !this.svc) throw new Error("not connected");
-      const c = await this.svc.getCharacteristic(CHR_TRACK).catch(() => null);
-      if (!c) throw new Error("firmware without the tracker log");
-      return c;
-    });
-    this.queue = p.catch(() => {});
-    const c = await p;
-    const rx = TRK.receiver(progress), on = e => rx.onValue(e.target.value);
-    c.addEventListener("characteristicvaluechanged", on);
-    try {
-      const start = this.queue.then(async () => {
-        await c.startNotifications();
-        await c.writeValueWithResponse(new Uint8Array([1, 0, 0, 0, 0]));
-      });
-      this.queue = start.catch(() => {});
-      await start;
-      return await rx.done;
-    } finally {
-      rx.stop();
-      c.removeEventListener("characteristicvaluechanged", on);
-      this.queue = this.queue.then(() => c.stopNotifications()).catch(() => {});
-    }
-  }
   readLink() {
     if (!this.chrLink || !this.up) return;
     this.queue = this.queue.then(() => this.chrLink.readValue()).then(dv => {
@@ -1565,7 +1506,6 @@ class Btn {
         case "reconnect": return reconnect(this);
         case "wakes": return this.showWakes();
         case "stats": return this.showWakes(true);
-        case "trklog": return trkGet([this.link()]);
         case "wakeshide": $(e, ".wlog").hidden = $(e, ".wlog-hide").hidden = $(e, ".wlog-copy").hidden = true; return;
         case "wlogcopy": return this.copyLog();
       }
@@ -1975,8 +1915,6 @@ function tick() {
   reach.update();
   const all = [...buttons.values()], live = all.filter(x => x.live());
   document.getElementById("game").hidden = document.getElementById("det-title").hidden = !net.links.size && !all.length;
-  // Trackers (testing): in the demo, or with a button directly connected.
-  document.getElementById("trk").hidden = !new URLSearchParams(location.search).has("demo") && ![...net.links].some(l => l.up);
   document.getElementById("all-count").textContent = `(${live.length} in network)`;
   renderLinks();
   const gp = live.filter(x => x.state.gamePaused).length;
@@ -2049,37 +1987,6 @@ document.getElementById("tl-all").addEventListener("click", () => timeline.reque
 document.getElementById("tl-clear").addEventListener("click", () => {
   if (confirm("Clear the timeline kept on this phone? The buttons still have theirs.")) timeline.clear();
 });
-// Tracker logs (trackers.js): from each direct link in turn, each saved as a file and shown.
-async function trkGet(links) {
-  const st = document.getElementById("trk-status");
-  document.getElementById("trk-d").open = true;
-  links = links.filter(l => l && l.up);
-  if (!links.length) { st.textContent = "needs a button directly connected"; return; }
-  for (const l of links) {
-    const name = l.label();
-    st.textContent = `${name}: asking…`;
-    try {
-      const t = performance.now();
-      const { bytes, sent } = await l.readTrackLog((n, of) => { st.textContent = `${name}: sector ${n} of ${of}…`; });
-      TRK.add(bytes, name);
-      TRK.save(TRK.logs[TRK.logs.length - 1]);
-      st.textContent = `${name}: ${(sent / 1024).toFixed(0)} KB in ${((performance.now() - t) / 1000).toFixed(0)} s`;
-    } catch (e) {
-      st.textContent = `${name}: ${e.message}`;
-    }
-  }
-}
-document.getElementById("trk-get").addEventListener("click", () => trkGet([...net.links]));
-document.getElementById("trk-openb").addEventListener("click", () => document.getElementById("trk-open").click());
-document.getElementById("trk-open").addEventListener("change", async e => {
-  const st = document.getElementById("trk-status");
-  for (const f of e.target.files) {
-    try { TRK.add(new Uint8Array(await f.arrayBuffer()), f.name.replace(/^trackers-|-\d{8}-\d{4}\.bin$|\.bin$/g, "")); }
-    catch (err) { st.textContent = `${f.name}: ${err.message}`; }
-  }
-  e.target.value = "";
-});
-document.getElementById("trk-clear").addEventListener("click", () => TRK.clear());
 if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, see demo.js
   const s = document.createElement("script");
   s.src = "demo.js";
@@ -2087,7 +1994,6 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 }
 </script>
 <script src="timeline.js"></script>
-<script src="trackers.js"></script>
 <script src="battery.js"></script>
 </body>
 </html>

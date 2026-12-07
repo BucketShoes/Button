@@ -64,5 +64,5 @@ Each slot plays one note sequence at a time, and starting a new one on a slot re
 
 ## Not done yet
 
-- **Recorded samples, music and voice:** the audio partition (1 MB) plays one clip, 32 kHz 4-bit ADPCM (16 kB/s, so 40 s is 640 kB; `src/adpcm.c`, which also does 2, 3, 5 and 6 bits). A sound bank (several clips) would allow recorded horns, background music or voice lines.
+- **Recorded samples, music and voice:** the audio partition (4 MB) plays one clip, 32 kHz 4-bit ADPCM (16 kB/s, so 40 s is 640 kB; `src/adpcm.c`, which also does 2, 3, 5 and 6 bits). A sound bank (several clips) would allow recorded horns, background music or voice lines.
 - **More teams:** sounds.c has two team calls. More teams need more calls, or one call per team chosen from a list.

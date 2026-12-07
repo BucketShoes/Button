@@ -15,7 +15,6 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "esp_app_desc.h"
 #include "stats.h"
-#include "track.h"
 
 static const char *TAG = "ble";
 
@@ -32,9 +31,8 @@ static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
 static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
 static const ble_uuid128_t FW_UUID = BTN_UUID(9);
 static const ble_uuid128_t DETAIL_UUID = BTN_UUID(0x0a);
-static const ble_uuid128_t TRACK_UUID = BTN_UUID(0x0b);
 
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL, CHR_TRACK };
+enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL };
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -104,7 +102,7 @@ static SemaphoreHandle_t s_mu;
 static QueueHandle_t s_q, s_evq;
 static uint8_t s_state[VAL_MAX], s_config[VAL_MAX];
 static size_t s_state_len, s_config_len;
-static uint16_t s_state_h, s_config_h, s_net_h, s_track_h;
+static uint16_t s_state_h, s_config_h, s_net_h;
 static uint8_t s_own_addr_type;
 static volatile uint16_t s_node_id;
 static volatile bool s_synced;
@@ -124,8 +122,6 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 static void request_params(uint16_t conn, bool coded);
 static bool ask_coded(conn_t *c);
 static void air_frame(uint16_t conn, size_t n, bool rx);
-static void track_scan_start(void);
-static void track_scan_stop(void);
 
 static const struct ble_gatt_svc_def SVCS[] = {
     {
@@ -195,14 +191,6 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .access_cb = chr_access,
                     .arg = (void *)CHR_DETAIL,
                     .flags = BLE_GATT_CHR_F_READ,
-                },
-                {
-                    // The tracker sighting log (track.c): the page writes a request, the log comes as notifications.
-                    .uuid = &TRACK_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_TRACK,
-                    .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
-                    .val_handle = &s_track_h,
                 },
                 {0},
             },
@@ -330,13 +318,6 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         if (OS_MBUF_PKTLEN(ctxt->om) > BLE_FRAME_MAX) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         if (uxQueueSpacesAvailable(s_evq) == 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
         post_ev(BLE_EV_FRAME, conn, false, ctxt->om);
-        return 0;
-    }
-    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR && which == CHR_TRACK) {
-        uint8_t b[5] = {0};
-        uint16_t len = 0;
-        if (ble_hs_mbuf_to_flat(ctxt->om, b, sizeof b, &len) != 0 || len < 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        track_request(conn, b[0], len >= 5 ? (uint32_t)(b[1] | b[2] << 8 | b[3] << 16 | (uint32_t)b[4] << 24) : 0);
         return 0;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -544,8 +525,6 @@ static void restart_ev_fn(struct ble_npl_event *ev)
     }
     s_adv_ready = false;
     advertise();
-    if (s_slow) track_scan_stop();
-    else track_scan_start();
     // Phone links follow the speed too: a 30 ms interval while off costs far more than the adverts.
     for (int i = 0; i < MAX_CONN; i++)
         if (s_conn[i].used && !s_conn[i].central) {
@@ -557,58 +536,6 @@ static void restart_ev_fn(struct ble_npl_event *ev)
 static void restart_adverts(void)
 {
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_restart_ev);
-}
-
-// ---- the tracker scan ------------------------------------------------------------
-// While on or auto-off (ble_set_tracking), a passive legacy 1M scan runs all the time (design/trackers.md,
-// piece 4), every report going to track.c. NimBLE runs one scan at a time and none while connecting, so it
-// steps aside for the Coded scans for buttons and the connects that follow them, and comes back after.
-
-enum { DISC_NONE, DISC_BUTTONS, DISC_TRACK };
-static uint8_t s_disc;              // which scan is running (host task)
-static volatile bool s_track_want;  // tracker scanning wanted (set from the game loop)
-static struct ble_npl_event s_track_ev;
-static struct ble_npl_callout s_track_co;  // a retry after a failed start
-
-static void track_scan_start(void)
-{
-    if (!s_synced || !s_track_want || s_slow || s_connecting || s_disc != DISC_NONE || ble_gap_disc_active()) return;
-    struct ble_gap_ext_disc_params u = {
-        .itvl = BLE_GAP_SCAN_ITVL_MS(TRK_SCAN_ITVL_MS),
-        .window = BLE_GAP_SCAN_WIN_MS(TRK_SCAN_WIN_MS),
-        .passive = 1,
-    };
-    // Duration 0: until cancelled. No duplicate filtering: every report counts (heard once or more).
-    int rc = ble_gap_ext_disc(s_own_addr_type, 0, 0, 0, BLE_HCI_SCAN_FILT_NO_WL, 0, &u, NULL, gap_event, NULL);
-    if (rc) {
-        ESP_LOGW(TAG, "tracker scan start: %d (trying again in 1 s)", rc);
-        ble_npl_callout_reset(&s_track_co, ble_npl_time_ms_to_ticks32(1000));
-        return;
-    }
-    s_disc = DISC_TRACK;
-    track_scan_state(true);
-}
-
-static void track_scan_stop(void)
-{
-    if (s_disc != DISC_TRACK) return;
-    int rc = ble_gap_disc_cancel();
-    if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "tracker scan stop: %d", rc);
-    s_disc = DISC_NONE;
-    track_scan_state(false);
-}
-
-static void track_ev_fn(struct ble_npl_event *ev)
-{
-    if (s_track_want && !s_slow) track_scan_start();
-    else track_scan_stop();
-}
-
-void ble_set_tracking(bool on)
-{
-    if (on == s_track_want) return;
-    s_track_want = on;
-    if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
 // ---- scanning for buttons and connecting to them ------------------------------
@@ -632,7 +559,7 @@ static void scan_start(struct ble_npl_event *ev)
     int skip = s_slow ? SKIP_SLOW
                : s_connecting ? SKIP_CONNECTING
                : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
-               : s_disc == DISC_BUTTONS ? SKIP_ACTIVE
+               : ble_gap_disc_active() ? SKIP_ACTIVE
                                        : -1;
     if (skip >= 0) {
         stats_scan_skip(skip);
@@ -646,7 +573,6 @@ static void scan_start(struct ble_npl_event *ev)
         .window = BLE_GAP_SCAN_WIN_MS(SCAN_MS),
         .passive = 1,
     };
-    track_scan_stop();  // (the tracker scan steps aside)
     int rc = ble_gap_ext_disc(s_own_addr_type, SCAN_MS / 10, 0, 0, BLE_HCI_SCAN_FILT_NO_WL, 0, NULL, &coded,
                               gap_event, NULL);
     if (rc) {
@@ -654,9 +580,7 @@ static void scan_start(struct ble_npl_event *ev)
         stats_scan_skip(SKIP_ERROR);
         stats_scanlog(SL_SCAN_FAIL, (uint8_t)rc);
         scan_later(scan_gap_ms());
-        track_scan_start();
     } else {
-        s_disc = DISC_BUTTONS;
         stats_scan(true);
         stats_scanlog(SL_SCAN, 0);
         s_scan_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
@@ -689,7 +613,6 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
 {
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
-    s_disc = DISC_NONE;
     stats_scan(false);
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
@@ -704,7 +627,6 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
     if (rc) {
         ESP_LOGW(TAG, "connect to button %04X: %d", addr_node_id(a), rc);
         scan_later(scan_gap_ms());
-        track_scan_start();
         return;
     }
     s_connecting = true;
@@ -815,26 +737,19 @@ static void scan_chain_check(void)
         s_connecting = false;
         air_connect_over();
         heal = HEAL_CONNECTING;
-    } else if (!s_connecting && s_disc == DISC_BUTTONS && now - s_scan_at > SCAN_MS + 2000) {
+    } else if (!s_connecting && ble_gap_disc_active() && now - s_scan_at > SCAN_MS + 2000) {
         int rc = ble_gap_disc_cancel();
         ESP_LOGW(TAG, "scan chain: scan running %lu ms, never reported its end (cancel: %d)", (unsigned long)(now - s_scan_at), rc);
-        s_disc = DISC_NONE;
         stats_scan(false);
         heal = HEAL_SCAN;
-    } else if (!s_connecting && s_disc != DISC_BUTTONS && !ble_npl_callout_is_active(&s_scan_co)) {
+    } else if (!s_connecting && !ble_gap_disc_active() && !ble_npl_callout_is_active(&s_scan_co)) {
         ESP_LOGW(TAG, "scan chain: no scan scheduled");
         heal = HEAL_NO_TIMER;
     }
-    if (heal >= 0) {
-        stats_heal(heal);
-        stats_scanlog(SL_HEAL, (uint8_t)heal);
-        scan_later(scan_gap_ms());
-    }
-    // The tracker scan the same way: wanted, nothing else running, and not running itself.
-    if (s_track_want && !s_slow && !s_connecting && s_disc == DISC_NONE && !ble_npl_callout_is_active(&s_track_co)) {
-        ESP_LOGW(TAG, "tracker scan: not running, starting it");
-        track_scan_start();
-    }
+    if (heal < 0) return;
+    stats_heal(heal);
+    stats_scanlog(SL_HEAL, (uint8_t)heal);
+    scan_later(scan_gap_ms());
 }
 
 // A link we're peripheral on that isn't on Coded (a phone that came in on 1M, or whose move to Coded
@@ -989,7 +904,6 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             s_connecting = false;
             if (was_connecting) scan_later(scan_gap_ms());
             advertise();
-            track_scan_start();
             break;
         }
         uint16_t h = ev->connect.conn_handle;
@@ -1009,7 +923,6 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         }
         on_connect(h);
         advertise();  // stay visible for more centrals while there are free slots
-        track_scan_start();  // (after our own connect)
         break;
     }
     case BLE_GAP_EVENT_DISCONNECT: {
@@ -1027,29 +940,17 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
     case BLE_GAP_EVENT_EXT_DISC: {
         const struct ble_gap_ext_disc_desc *d = &ev->ext_disc;
-        if (s_disc == DISC_TRACK) {
-            track_seen(d->addr.val, d->addr.type, d->props, d->rssi, d->data, d->length_data);
-            break;
-        }
         if (s_connecting || !is_button_advert(d) || linked_to(&d->addr)) break;
         if (addr_node_id(&d->addr) == s_node_id) break;
         connect_to(&d->addr, d->rssi);
         break;
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:
-        if (s_disc == DISC_TRACK) {  // (it has no end of its own: started again by the scan chain check)
-            ESP_LOGW(TAG, "tracker scan ended: %d", ev->disc_complete.reason);
-            s_disc = DISC_NONE;
-            track_scan_state(false);
-            break;
-        }
-        s_disc = DISC_NONE;
         stats_scan(false);
         stats_scan_done();
         stats_scanlog(SL_SCAN_DONE, 0);
         ESP_LOGI(TAG, "scan done%s", s_connecting ? " (connecting: no next scan yet)" : "");
         if (!s_connecting) scan_later(scan_gap_ms());
-        track_scan_start();
         break;
     case BLE_GAP_EVENT_NOTIFY_RX: {
         conn_t *c = conn_get(ev->notify_rx.conn_handle);
@@ -1126,7 +1027,6 @@ static void on_sync(void)
     s_adv_ready = false;
     advertise();
     scan_later(500 + esp_random() % 1500);
-    track_scan_start();
     ble_npl_callout_reset(&s_param_co, ble_npl_time_ms_to_ticks32(PARAM_CHECK_MS));
     ESP_LOGI(TAG, "advertising as \"%s\" (legacy 1M + Coded), node %04X", ble_svc_gap_device_name(), s_node_id);
 }
@@ -1137,8 +1037,6 @@ static void on_reset(int reason)
     s_synced = false;
     s_adv_ready = false;
     s_connecting = false;
-    if (s_disc == DISC_TRACK) track_scan_state(false);
-    s_disc = DISC_NONE;
 }
 
 static void host_task(void *arg)
@@ -1178,8 +1076,6 @@ void ble_init(const char *name)
     ble_npl_callout_init(&s_scan_co, nimble_port_get_dflt_eventq(), scan_start, NULL);
     ble_npl_callout_init(&s_adv_co, nimble_port_get_dflt_eventq(), adv_retry_fn, NULL);
     ble_npl_callout_init(&s_param_co, nimble_port_get_dflt_eventq(), param_check, NULL);
-    ble_npl_event_init(&s_track_ev, track_ev_fn, NULL);
-    ble_npl_callout_init(&s_track_co, nimble_port_get_dflt_eventq(), track_ev_fn, NULL);
     nimble_port_freertos_init(host_task);
     diag_radio(DIAG_RADIO_HOST);
 }
@@ -1289,30 +1185,6 @@ void ble_set_link_kind(uint16_t conn, int kind)
         ESP_LOGI(TAG, "conn %d: %s link", conn, kind == LINK_BUTTON ? "button" : kind == LINK_PHONE ? "phone" : "unknown");
     }
     stats_phones(phone_links());
-}
-
-const uint8_t *ble_svc_uuid(void) { return SVC_UUID.value; }
-
-// The tracker log goes out as notifications, leaving buffers for the network: busy (1) while few are free.
-#define LOG_MSYS_SPARE 12
-int ble_log_notify(uint16_t conn, const uint8_t *p, size_t n)
-{
-    if (!s_synced) return -1;
-    if (os_msys_num_free() < LOG_MSYS_SPARE) return 1;
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(p, (uint16_t)n);
-    if (!om) return 1;
-    int rc = ble_gatts_notify_custom(conn, s_track_h, om);  // consumes om
-    if (rc == 0) {
-        air_frame(conn, n, false);
-        return 0;
-    }
-    return rc == BLE_HS_ENOMEM ? 1 : -1;
-}
-
-size_t ble_log_chunk_max(uint16_t conn)
-{
-    uint16_t mtu = ble_att_mtu(conn);
-    return mtu > 3 ? mtu - 3u : 20u;
 }
 
 void ble_drop(uint16_t conn)

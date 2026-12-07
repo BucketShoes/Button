@@ -34,7 +34,6 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 8 | radio stats (468 bytes) | read |
 | 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, one per line (text) | read |
 | 10 (`5c0b000a-…`) | radio stats details and scan chain log (up to 152 bytes) | read |
-| 11 (`5c0b000b-…`) | tracker sighting log: write `[1, u32 from sector]` to get it as notifications, `[0]` to stop (format in `src/track.h`, messages in `src/track.c`, "download"; the page side is `docs/trackers.js`) | write, notify |
 
 The control page uses 5 to 10. Characteristics 2–4 still work for talking to one button directly.
 
