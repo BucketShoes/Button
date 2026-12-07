@@ -163,20 +163,24 @@ Byte fields little-endian; bitstream fields MSB first, packed with no alignment 
   - Write `[1, u32 from sequence]`: download, then the end marker, then stop.
   - Write `[2, u32 from sequence]`: the same, then keep streaming as it's written (the start of the realtime form;
     a sync process happens on the realtime version of sending the sightings stream) until `[0]`.
-  - Write `[0]` to stop. Phase 1 needs only op 1.
+  - Write `[0]` to stop.
 - **The check (page):** a "Tracker log" button with the wake log and radio stats: it reads the log, saves it as a
   file, decodes it (in JS, the decoder the later views will use) and shows a text summary in the same place: sectors
   and runs, time covered, frames, nodes defined (fixed and rotating), the set's size, how many heard per frame, adds
-  per frame, scan fractions, the most-heard nodes, and any read errors. An "open file" for a saved log. Nothing else
-  on the page.
+  per frame, scan fractions, the most-heard nodes, and any read errors. An "open file" for a saved log.
+- **Realtime visualiser (page):** RSSI live, from the directly connected buttons streaming their logs (op 2), decoded
+  by the same JS decoder as they arrive. Ideally a map; a graph over time first, since it's simpler (a map needs the
+  buttons' positions): one chart per tracker, a line per button hearing it, with gaps where it isn't heard. Nothing
+  else on the page.
 - **Format tests:** a Python decoder written from this spec, checking logs from the firmware: the structure, and
   cases covering more than 16 new in a frame, dropout and re-adding within and beyond the window, a refresh at the
   window's edge, re-listing in a header, a full sector, a run cut by a reboot, the ring wrapping.
 
 ## Later (not phase 1)
 
-- Viewing several buttons' logs together, distances, a map (with FTM and the page's GPS), heat maps. A first view:
-  RSSI against distance per address, graphed over time (one chart per tracker, a line per button hearing it).
+- Viewing several buttons' logs together, distances, a map (with FTM and the page's GPS), heat maps, and the
+  realtime visualiser as a map. RSSI against distance per address, once the buttons have positions.
+- Realtime RSSI from buttons reached through the mesh, not only directly connected ones.
 - Realtime: game rules decided in the buttons' firmware from what they hear, sent over the network as sightings,
   e.g. prevent capture if a point is contested by nearby enemies; destroy the gate when the bomb reaches it, etc.
 - Enrolment (indices 0-255 agreed *persistently* and reliably across buttons) and filtering to enrolled nodes.
