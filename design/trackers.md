@@ -133,31 +133,46 @@ harder on coexistence.)
 - Buttons and admins' phones are tracked too, not excluded, even when tracking is limited to specific devices.
 
 **Trackers (iTags) as tested (2026-12-07):**
-- **Advert interval:** 3500–3505 ms when untouched for days (very steady). A single tap brought one to 400 ms;
-  connecting and using one for a while brought it to 100 ms. The faster rate lasts about 10 minutes, then drops back
-  to 3500 ms: too short for a round, unless players tap them mid-round. Each also flashed for a while after.
+- **Advert interval:** 3500–3505 ms when untouched for days (very steady; the 0–5 ms is the spec's random advDelay,
+  0–10 ms per event). A single tap, or just connecting, brings it to 400 ms; setting the immediate alert brought one
+  to 100 ms. The faster rate lasts about 10 minutes, then drops back to 3500 ms: too short for a round, unless
+  players tap them mid-round. Each also flashed for a while after.
+- **Not staggered across channels:** a legacy advertising event sends the same PDU on 37, 38 and 39 back to back
+  (under 10 ms apart), once per interval. A scanner listens on one channel per scan window and moves to the next
+  channel each window, so a continuous scan still catches nearly every event, and several ESPs hear the same event
+  at about the same moment: a snapshot from each position, but no extra samples in time. So there's nothing to gain
+  from logging the channel (the standard HCI advert report doesn't give it anyway).
+- **So an idle tag is one sample per 3.5 s,** and a missed event or two is 7–10 s. Fine for post-game analysis and
+  slow rules (presence over tens of seconds), not for fast contests or waiting for several samples. Anything fast
+  needs an ESP as the tracker: a C6 can advertise at 20–100 ms, or be ranged by FTM.
 - **TX power:** about 10 dB below the buttons in the same box (so about 0 dBm); −15 dBm at best, held at exactly the
   right spot by a phone's antenna. Tapping and connecting didn't change the RSSI.
-- **Services:** Tx Power (0x1804, which only reports the level), and several unknown ones, which might control the
-  intervals. Fine as it is for now.
-- **Disconnect alarm:** connecting shows a few basic properties and can set and clear the alarm, but the tag always
-  alarms on disconnect, until its button is pressed (it doesn't stop by time). Their own app has no option for it.
-  Worth trying: the standard Link Loss service (0x1803), whose Alert Level (0x2A06) set to 0 should mean no alert on
-  link loss (the set/clear alarm is probably Immediate Alert, 0x1802); then the unknown attributes.
-- **For now:** trackers are scan only (adverts). As an option, a button can start a persistent beep on purpose:
-  connect, then disconnect when it should beep (finding lost tags, the screaming relic), or stay connected for as
-  long as it shouldn't (a connection slot each).
-- **Active scanning** (a `SCAN_REQ` to the tag, answered by its `SCAN_RSP`) is the only way a tag can know it's being
-  looked for without a connection. Whether its firmware sees the request and speeds up is untested (X2).
+- **Services:** Battery (0x180F: 0x2A19), Tx Power (0x1804: 0x2A07, which only reports the level), Immediate Alert
+  (0x1802: 0x2A06, write and write without response), and 0xFFE0 with 0xFFE1 (notify and read; on iTags usually
+  the tag's button press). Each has a read/write 0x0229 reading 00-00, most likely the Client Characteristic
+  Configuration descriptor (0x2902) shown byte-swapped, so not a control. No Link Loss service (0x1803).
+- **Disconnect alarm:** the tag always alarms on disconnect, until its button is pressed (it doesn't stop by time).
+  Setting the immediate alert off then disconnecting still alarms. With no Link Loss service, it's hard-coded: no
+  known way to turn it off or to set the interval.
+- **So:** trackers are scan only (adverts). As an option, a button can start a persistent beep on purpose: connect,
+  then disconnect when it should beep (finding lost tags, the screaming relic), or stay connected for as long as it
+  shouldn't (a connection slot each).
+- **Active scanning** (a `SCAN_REQ` answered by a `SCAN_RSP`) is the only way a tag could know it's being looked
+  for without a connection. No way to do it was found, and it's unlikely to speed the tag up anyway: dropped.
 
 ## 5. Sighting log and download
 
 - A ring in a flash partition, overwritten oldest first, read by the page after the game.
+- **Only while switched on:** off means no scanning, so nothing to log; a button on a shelf adds nothing.
 - **How long it must hold:** games run about 7 pm until 10 pm sharp (the stadium lights go off), so with setup
-  about 4 h a game. Ideally several games, 12 h or more, before it wraps.
+  about 4 h a game. Size the partition to wrap only every several hours (say 8 h), as partitions are sized anyway;
+  under high load, lower the frame rate rather than grow the partition.
+- **Size plan:** start large (about 1.5 MB) with fast frames, for the best debugging data; after testing, shrink to
+  what post-game analysis needs (perhaps 512 KB).
 
-**Format: fixed-rate frames of sighted or not** (rather than logging changes: RSSI changes by a few dB almost all
-the time, and the count wouldn't match between windows).
+**Format: a packed bitstream of fixed-rate frames, sighted or not** (rather than logging changes: RSSI changes by a
+few dB almost all the time, and the count wouldn't match between windows). Packed, not byte-aligned: with 4 nodes
+heard rarely, most frames are 5 bits.
 - **The node set:** the nodes recently seen, in order. A frame starts with a bitfield, one bit per node in the set
   (heard this frame or not), plus one bit for "nodes are being added".
 - **Adding:** if that bit is set, an add-node payload follows, describing the new node(s) (address, address type,
@@ -166,22 +181,25 @@ the time, and the count wouldn't match between windows).
 - **Then one byte per node heard:** 1 bit for once or more than once, 7 bits for the peak RSSI (as −dBm).
   RSSI 0 means remove this node from the set for the following frames (the bitfield shrinks). Removal only
   after not hearing a node for a while, since add, remove, add, remove costs more than a "not heard" bit each frame.
+- **Scan fraction:** what's seen depends on how much of the time was spent scanning, so every 256 frames, 7 bits
+  give the fraction of time spent scanning, on a 0–100 % scale. 127 would be all ones, so a written value always
+  has a zero bit and can't be mistaken for erased flash.
 - **Sectors:** every 4 KB sector starts with a header: timestamp (network time and local uptime), frame rate,
-  the current node set, and so on. A change of frame rate or mode skips to the next sector; a resume after a reboot
-  or a mode change starts a fresh sector, never appending to a tail.
+  the current node set, the scan fraction of the previous sector's last part (frames are variable-sized, so the
+  256-frame marks don't line up with sectors, and the last chunk of a sector would otherwise have none), and so on.
+  A resume after a reboot or a change of format, frame rate or mode starts a fresh sector, never appending to a tail.
 - **Erased tail reads as "not heard":** the erased flash is all ones, so the bits are stored inverted (0 = heard,
-  0 = adding), and an unwritten tail decodes as frames with nothing heard. (So the tail of a sector can't tell
-  "nothing heard" from "not logging"; a reader stops at the next sector's start time. If that matters, a checkpoint
-  byte every minute or so would bound it.)
-- **Size:** with 25 nodes in the set, a frame is 26 bits plus a byte per node heard. Tags at 3500 ms are heard in
-  only a few 1 s frames, so 1 s frames are about 2–5 bytes of sightings plus the bitfield, about 10 B/s with
-  headers: about 1 MB per 24 h. 4 s frames hear about 15 nodes each. Once the frame is longer than the advert
+  0 = adding), and an unwritten tail decodes as frames with nothing heard. The next sector's timestamp says where to
+  cut the previous sector's log.
+- **Size:** with 25 nodes in the set and 1 s frames, about 3 nodes heard a frame (tags at 3500 ms): 26 bits of
+  bitfield plus 24 of sightings is about 6.3 B/s, plus about 0.4 B/s of sector headers (a node set of about 250 B
+  per 4 KB sector). About 6.7 B/s: 512 KB holds about 21 h. For 8 h, 512 KB allows about 18 B/s, so roughly 2–3
+  frames a second with 25 nodes. The scan fraction is negligible. Once the frame is longer than the advert
   intervals, slower frames save more.
 - **Unfiltered** (every device heard, dozens of phones and watches) is much bigger, but should still last several
-  hours.
-- **Flash wear:** a ring erases each sector once per wrap. A 2 MB ring at 200 B/s wraps about every 3 h, so 100k
-  erase cycles is decades of continuous logging; wear isn't the limit, how much history it keeps is. Log only during
-  a game, or at a very low frame rate (minutes) otherwise, such as on a shelf.
+  hours, or use a lower frame rate.
+- **Flash wear:** a ring erases each sector once per wrap. Sized to wrap only every few hours, 100k erase cycles is
+  decades; wear is never the limit.
 - **Where the flash comes from:** see *Flash budget* below.
 - Summaries (near and far counts per team, below) go over the network in the slow tier; raw sightings don't.
 - Device lists on request from one admin go back to that admin only, never flooded.
@@ -302,7 +320,7 @@ firmware where it is.
 | | Question | Unlocks |
 |---|---|---|
 | X1 | Button range and RSSI against distance (piece 1) | everything |
-| X2 | Tags. Done: interval and its changes, TX power (piece 4). Left: is the address fixed; does active scanning speed them up; Link Loss alert level 0 against the disconnect alarm | 4, 7 |
+| X2 | Tags. Done: interval and its changes, TX power, services, disconnect alarm (piece 4). Left: is the address fixed | 4, 7 |
 | X3 | RSSI on the field: 1 m with a body between vs 5 m clear, peak over 2–5 s, several buttons hearing the same tag at once | 4, 10, 11 |
 | X4 | FTM timing on the C6: SoftAP responder up and down (hoping well under 1 s); initiator session time; a blind session from MAC and channel, without a scan; BLE connection events lost meanwhile; the current and radio cost of an idle, unconnected STA | 3, 8 |
 | X5 | FTM ESP to ESP: per-pair offset, spread, range outdoors at 20 dBm | 8, 9 |
@@ -339,8 +357,8 @@ FTM and ESP-NOW will grow the app. A possible layout:
 | ota_0, ota_1 | 2 MB each |
 | audio | 1 MB (room for a short sound bank) |
 | coredump, timeline | 64 KB, 128 KB |
-| tracker log | 2 MB |
-| spare | about 0.7 MB |
+| tracker log | about 1.5 MB while testing, perhaps 512 KB after |
+| spare | about 1.2 MB (about 2.2 MB with a 512 KB log) |
 
 Changing the table means flashing everything, including the audio, by USB on every button once; best done with
 the OTA change, so it only happens once.
@@ -348,5 +366,4 @@ the OTA change, so it only happens once.
 ## Open questions
 
 - Which experiments to run with the other admins present, and what they'd use in game.
-- Tag disconnect alarm: the untried attribute.
 - Does BLE interfere with 802.11mc FTM (X4)?
