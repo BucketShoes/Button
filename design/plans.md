@@ -291,3 +291,8 @@ able to have more than 255 minutes on time. should be up to 24 hours at least. e
 improve:better defaults, and more selective about what press and hold reset actually resets
 when dropping excess mesh links, prefer links to line neibours, they matter soonest
 more actions in all - reset basic game modes, line, etc; all on work better - spread wake through legacy; move sound to the all buttons expando
+global actions: set all durations; start all at once (if assigned a team). more of the advanced actions able to "all", like reset. split simple/advanced overview, e.g. usb voltage
+tidy up text blocks/tips when needed, otherwise use less space
+reorganise page - tabs/panels? groups? fixed non scrollking block to find relevant block? goto top?
+fix get everything/ should get everything
+if auto off wont sleep with a timer running, what about infinite count up? "dont sleep with a finite timer running"?
