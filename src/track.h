@@ -3,23 +3,26 @@
 // in the "trackers" partition, and sent to a page that asks for it. The frames are closed and written by a
 // task of its own; ble.c feeds it advert reports and says when the tracker scan is running.
 //
-// Sector: a header (byte-aligned, little-endian), then a bitstream of frames, MSB first, every bit stored
-// inverted (so the erased tail reads as frames with nothing heard and no scanning):
+// Sector: a header (byte-aligned, little-endian), then a bitstream of frames, MSB first:
 //   0 u32 magic "TRK1"   4 u32 sequence   8 i64 network ms and 16 i64 uptime ms at its first frame's start
 //   24 u16 frame ms   26 u8 format (1)   27 u8 bits 0-3 scan fraction period (log2 frames; 15: only in headers),
 //   bit 4: continues the previous sector's run   28 u8 the previous sector's last scan fraction (0-100; 0xFF none)
 //   29 u8 reserved   30 u16 scan interval ms   32 u16 scan window ms   34 u16 nodes in the set
 //   36 u16 header length (where the bitstream starts)   38 u16 this button's node id   40 the set's nodes
-// Node: 6 address (as on air, least significant byte first), address type, advert properties (the extended
-// report's props: connectable 1, scannable 2, directed 4, scan response 8, legacy 16), u16 company id of the
-// first manufacturer data (0xFFFF none), u16 first 16-bit service UUID (0 none), flags (1: a button, by its
-// 128-bit service UUID), name length (0-8), then the name.
-// Frame: one bit per node in the set (heard); one bit "adding"; if adding: 5 bits count-1, then each new node
-// (the node bytes above, then its sighting byte: it was heard this frame, and joins the end of the set for
-// the frames after); then a sighting byte per node whose bit was set, in set order; then, on every
-// 2^period'th frame of the sector, 7 bits of scan fraction (0-100 %, since the last one or the sector's start).
-// Sighting byte: bit 7 heard more than once, bits 0-6 the peak RSSI as -dBm (1-127); 0: the node leaves the
-// set after this frame (not heard for a while).
+// Node: 6 address (as on air, least significant byte first), address type (0-3; 0xFF never), advert properties
+// (the extended report's props: connectable 1, scannable 2, directed 4, scan response 8, legacy 16), u16 company
+// id of the first manufacturer data (0xFFFF none), u16 first 16-bit service UUID (0 none), flags (1: a button, by
+// its 128-bit service UUID), name length (0-8), then the name.
+// Frame: a bit per node in the set, 0 heard, 1 not; a bit, 0 adding, 1 not; if adding: 5 bits count-1, then each
+// new node (the node bytes above, then its sighting byte: it was heard this frame, and joins the end of the set
+// for the frames after); then a sighting byte per node heard, in set order; then, on every 2^period'th frame of
+// the sector, 7 bits of scan fraction (0-100 %, since the last one or the sector's start; 127: not written).
+// Sighting byte: bit 7 heard more than once, bits 0-6 the peak RSSI as -dBm (1-126; 127 reserved); 0: the node
+// leaves the set after this frame (not heard for long enough that re-adding it later costs less).
+// Erased flash (all ones) therefore reads as frames with nothing heard, nothing added, nothing removed and no
+// scan fraction, so a sector's unwritten tail, or one cut short by a reboot, never changes the node set; the
+// next sector's start says where its frames end. Each byte is written once, whole: a reboot loses at most the
+// last 7 bits written.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

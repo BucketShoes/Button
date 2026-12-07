@@ -87,7 +87,7 @@ const TRK = (() => {
   }
 
   // One file: { node, wall, netEnd, nodes: Map key -> { d, hits: [[t, rssi, multi]] }, frames: [[t, frac]] }.
-  // t is network ms. frac is the scan fraction (0-100) where the frame carries one, else undefined.
+  // t is network ms. frac is the scan fraction (0-100) where the frame has one, else undefined.
   function decode(bytes) {
     const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (bytes.length < FILE_HDR || String.fromCharCode(...bytes.subarray(0, 4)) !== "TRKD") throw new Error("not a tracker log");
@@ -104,64 +104,79 @@ const TRK = (() => {
     f.sectors = secs.length;
     for (let k = 0; k < secs.length; k++) {
       const s = secs[k], next = secs[k + 1] && secs[k + 1].seq === s.seq + 1 ? secs[k + 1] : null;
-      const open = s.seq === f.openSeq;
-      const limit = open ? f.openBits : size * 8;
-      // Where the next sector says this one ends (the same run: by uptime; a new run: by network time).
-      const most = next ? Math.round(((next.cont ? next.up - s.up : next.net - s.net)) / s.frameMs) : Infinity;
+      // Where its frames end: the next sector's start (the same run: by uptime; a new run: by network time), its
+      // erased tail reading as nothing seen until then. The open sector: what was written when it was sent. A
+      // sector with neither (a gap in the ring after it): up to its last written byte.
+      let limit = size * 8;
+      if (s.seq === f.openSeq) limit = f.openBits;
+      else if (!next) {
+        let e = size;
+        while (e > s.hlen && s.bytes[e - 1] === 0xFF) e--;
+        limit = e * 8;
+      }
+      const most = next ? Math.round((next.cont ? next.up - s.up : next.net - s.net) / s.frameMs) : Infinity;
       if (!s.cont) f.runs++;
-      decodeSector(f, s, limit, most, !open && !(next && next.cont));
+      decodeSector(f, s, limit, most);
     }
     return f;
   }
 
-  function decodeSector(f, s, limit, most, trimTail) {
+  // Erased flash reads as nothing heard, nothing added and no scan fraction, so a tail never changes the set. A
+  // value that can't be written (an address type of 0xFF, a reserved RSSI) means the frame was cut short (a
+  // reboot part way through a byte): that frame is dropped, and nothing after it in the sector was written.
+  function decodeSector(f, s, limit, most) {
     const b = s.bytes;
     let pos = s.hlen * 8;
+    const CUT = {};
     const bit = () => {
-      if (pos >= limit) throw 0;
+      if (pos >= limit) throw CUT;
       const x = (b[pos >> 3] >> (7 - (pos & 7))) & 1;
       pos++;
-      return x ^ 1;  // (stored inverted)
+      return x;
     };
     const bits = n => { let x = 0; for (let i = 0; i < n; i++) x = x << 1 | bit(); return x; };
+    const byte = () => { const y = bits(8); if ((y & 127) === 127) throw CUT; return y; };  // (a sighting: 127 reserved)
     const set = s.set.slice();
-    const out = [];  // this sector's frames: { t, frac, hits: [[node, byte]], empty }
     const P = s.period <= 11 ? 1 << s.period : 0;
     for (let i = 0; i < most; i++) {
-      const t = s.net + i * s.frameMs, fr = { t, hits: [], empty: true };
+      const t = s.net + i * s.frameMs, hits = [];
+      let frac;
+      const leave = new Set(), adds = [];
       try {
-        const heard = set.map(() => bit());
-        const adds = [];
-        if (bit()) {
+        const heard = set.map(() => bit() === 0);
+        if (bit() === 0) {
           const n = bits(5) + 1;
-          for (let j = 0; j < n; j++) adds.push([desc(() => bits(8)), bits(8)]);
+          for (let j = 0; j < n; j++) {
+            const d = desc(() => bits(8));
+            if (d.atype === 0xFF) throw CUT;
+            const y = byte();
+            if (!y) throw CUT;  // (a new node is heard)
+            adds.push(d);
+            hits.push([d, y]);
+          }
         }
-        const leave = new Set();
         set.forEach((d, j) => {
           if (!heard[j]) return;
-          const y = bits(8);
-          if (y) fr.hits.push([d, y]); else leave.add(j);
+          const y = byte();
+          if (y) hits.push([d, y]); else leave.add(j);
         });
-        for (const [d, y] of adds) fr.hits.push([d, y]);
-        if (P && (i + 1) % P === 0) fr.frac = bits(7);
-        fr.empty = !fr.hits.length && !adds.length && !leave.size && !fr.frac;
-        out.push(fr);
-        const keep = set.filter((d, j) => !leave.has(j));
-        set.length = 0;
-        set.push(...keep, ...adds.map(a => a[0]));
+        if (P && (i + 1) % P === 0) {
+          const p = bits(7);
+          if (p <= 100) frac = p;  // (127: not written)
+        }
       } catch (e) {
-        if (e !== 0) throw e;
-        break;  // the end of what's written (part of a frame: dropped)
+        if (e !== CUT) throw e;
+        break;  // the end of what's written
       }
-    }
-    if (trimTail) while (out.length && out[out.length - 1].empty) out.pop();  // (erased flash after a run's end)
-    for (const fr of out) {
-      f.frames.push([fr.t, fr.frac]);
-      for (const [d, y] of fr.hits) {
+      f.frames.push([t, frac]);
+      for (const [d, y] of hits) {
         let n = f.nodes.get(d.key);
         if (!n) f.nodes.set(d.key, n = { d, hits: [] });
-        n.hits.push([fr.t, -(y & 127), y >> 7]);
+        n.hits.push([t, -(y & 127), y >> 7]);
       }
+      const keep = set.filter((d, j) => !leave.has(j));
+      set.length = 0;
+      set.push(...keep, ...adds);
     }
   }
 

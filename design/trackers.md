@@ -227,18 +227,28 @@ heard rarely, most frames are 5 bits.
   initiating, so it stops for each Coded scan for buttons (600 ms every 15 s or so) and the connect that may follow,
   and starts again after; the 5 s scan chain check restarts it if it's ever left stopped.
 - **Log:** `src/track.c`, its own task; format in `src/track.h`. Differences from the plan above:
-  - the whole bitstream is stored inverted, so an erased tail reads as frames with nothing heard and a scan
-    fraction of 0;
+  - only the heard bits and the adding bit are active low (1: not heard, not adding); everything else is plain,
+    with its all-ones value impossible: a scan fraction of 127 (not written), an RSSI of -127 dBm (reserved: sighting
+    bytes hold 1-126), an address type of 0xFF. So erased flash reads as frames with nothing heard, nothing added,
+    nothing removed (removal is a written 0) and no scan fraction, and never changes the node set;
+  - each byte is written once, whole: a frame's whole bytes go to flash as it closes, and its last 0-7 bits wait in
+    RAM for the next frame (padded with ones when the sector or the run ends). A reboot loses at most those bits;
+    the frame they belonged to reads as cut short (a reserved value) and is dropped, or, when they were only the end
+    of its scan fraction, as a wrong fraction (lost bits read as ones: 90 read as 95 in the host test);
   - each added node carries its own sighting byte in the add payload (after its description), before the bytes for
     the nodes already in the set;
   - node description: address, address type, advert properties, company id of the first manufacturer data,
     first 16-bit service UUID, a "button" flag (our 128-bit service UUID), and up to 8 bytes of name;
   - the set holds 100; at most 16 join per frame (more wait for the next frame they're heard in; both counted as
-    dropped in the status line); a node leaves after 120 frames unheard (20 with over 80 in the set);
+    dropped in the status line);
+  - a node leaves the set by frame count: once its unheard frames (a bit each) add up to what leaving and coming
+    back would cost (its 0 byte and its description: 120 frames for a node with no name). With over 80 in the set,
+    after 20. No look-ahead yet (frames are written as they close; holding some back would let a node leave sooner);
   - the scan fraction is in every frame for now (period 0): the time the tracker scan was running times 90/100;
   - a run (logging on) starts a fresh sector; so does a network time jump of over 500 ms (same run, new mapping);
-  - the decoder cuts a sector at the next one's start: the same run by uptime, a new run by network time; and drops
-    empty trailing frames at a run's end (erased flash).
+  - the decoder runs a sector's frames up to the next sector's start (the same run: by uptime; a new run: by network
+    time), its erased tail reading as nothing heard; the open sector up to what was written when it was sent; a
+    sector with no next one up to its last written byte.
 - **Download:** characteristic 11; the page writes a request, the button notifies the sectors (erased tails left
   out), then the open sector up to its write position and the times at the end. Notifications leave 12 NimBLE
   buffers free for the network.

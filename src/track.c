@@ -20,10 +20,12 @@ static const char *TAG = "track";
 #define SET_MAX 100        // nodes in the set (a full set leaves new ones out: counted in s_dropped)
 #define NEW_MAX 16         // nodes added per frame (more wait for the next frame they're heard in)
 #define TRK_NAME_MAX 8
-#define QUIET_FRAMES 120   // not heard for this many frames: leaves the set
-#define SET_FULL 80        // ... or for QUIET_FULL frames, with the set this full
+// A node leaves the set once the frames it has gone unheard cost as many bits ("not heard", 1 a frame) as leaving
+// (its 0 byte) and coming back (its description) would: see quiet_max. With the set this full, sooner.
+#define SET_FULL 80
 #define QUIET_FULL 20
-#define FRAC_NONE 0xFF
+#define FRAC_NONE 0xFF     // (a sector header's previous fraction: none)
+#define RSSI_DB_MAX 126    // sighting bytes hold 1-126 (-dBm): 127 is reserved, so 0xFF is never a sighting
 #define BEHIND_FRAMES 5    // the task this far behind its frames: the run ends and a new one starts
 #define JUMP_MS 500        // network time moved this far against uptime: a new sector (the same run)
 #define FLAG_BUTTON 1
@@ -63,8 +65,9 @@ static const esp_partition_t *s_part;
 static int s_n;                  // sectors
 static uint32_t s_seq, s_first;  // the newest sector's sequence (0: none), the oldest still in the ring
 static bool s_open;              // a sector of the current run is open (false: the next frame starts one)
-static uint32_t s_bit;           // write position in the open sector, in bits from its start
-static uint8_t s_partial;        // the stored byte at s_bit / 8 when s_bit isn't on a byte boundary
+static uint32_t s_bit;           // write position in the open sector, in bits from its start (flushed + tail)
+static uint32_t s_flushed;       // bytes of it in flash: each byte is written once, whole
+static uint8_t s_tail, s_tail_n; // the bits after those (0-7, from the top bit), still only here
 static uint32_t s_fis;           // frames in the open sector
 static int64_t s_sector_off;     // network ms - uptime ms when it was opened
 static int64_t s_mark_us;        // scan time since the last scan fraction (scaled by the scan duty)
@@ -196,7 +199,7 @@ static uint8_t sighting(const node_t *n)
 {
     int db = -n->peak;
     if (db < 1) db = 1;
-    if (db > 127) db = 127;
+    if (db > RSSI_DB_MAX) db = RSSI_DB_MAX;
     return (uint8_t)((n->count > 1 ? 0x80 : 0) | db);
 }
 
@@ -244,28 +247,53 @@ static bool sector_open(int64_t frame_up_ms, int64_t off, bool cont, uint8_t pre
     }
     s_seq = seq;
     if (seq >= s_first + (uint32_t)s_n) s_first = seq - (uint32_t)s_n + 1;  // (it reused the oldest)
-    s_bit = (uint32_t)len * 8;
+    s_flushed = (uint32_t)len;
+    s_tail = s_tail_n = 0;
+    s_bit = s_flushed * 8;
     s_fis = 0;
     s_sector_off = off;
     return true;
 }
 
-// Appends logical bits to the open sector, stored inverted, finishing the partly written byte.
+// Appends bits to the open sector: the whole bytes go to flash (each byte once), the 0-7 left over wait in s_tail.
+// A reboot loses at most those; what's in flash then ends in erased bytes, which read as nothing seen.
 static bool write_bits(const uint8_t *b, uint32_t nbits)
 {
     static uint8_t out[BODY_MAX + 2];
-    uint32_t o = s_bit & 7, nb = (o + nbits + 7) / 8;
-    memset(out, 0xFF, nb);
-    for (uint32_t k = 0; k < nbits; k++)
-        if (b[k >> 3] & (0x80 >> (k & 7))) out[(o + k) >> 3] &= (uint8_t)~(0x80 >> ((o + k) & 7));
-    if (o) out[0] &= s_partial;  // (bits already written there stay 0; programming only clears bits)
-    if (esp_partition_write(s_part, (size_t)sector_of(s_seq) * SECTOR + s_bit / 8, out, nb) != ESP_OK) {
+    uint32_t n = 0;
+    uint16_t acc = s_tail;  // (bits from the top of the low byte)
+    int an = s_tail_n;
+    for (uint32_t k = 0; k < nbits; k++) {
+        if (b[k >> 3] & (0x80 >> (k & 7))) acc |= (uint16_t)(0x80 >> an);
+        if (++an == 8) out[n++] = (uint8_t)acc, acc = 0, an = 0;
+    }
+    if (n && esp_partition_write(s_part, (size_t)sector_of(s_seq) * SECTOR + s_flushed, out, n) != ESP_OK) {
         ESP_LOGE(TAG, "sector %lu: write failed", (unsigned long)s_seq);
         return false;
     }
-    s_bit += nbits;
-    s_partial = out[nb - 1];
+    s_flushed += n;
+    s_tail = (uint8_t)acc;
+    s_tail_n = (uint8_t)an;
+    s_bit = s_flushed * 8 + s_tail_n;
     return true;
+}
+
+// The open sector's last bits, as a whole byte with its unused bits 1 (erased: nothing seen), when it's done with.
+static uint8_t tail_byte(void) { return (uint8_t)(s_tail | (0xFF >> s_tail_n)); }
+static void tail_flush(void)
+{
+    if (!s_open || !s_tail_n) return;
+    uint8_t b = tail_byte();
+    if (esp_partition_write(s_part, (size_t)sector_of(s_seq) * SECTOR + s_flushed, &b, 1) != ESP_OK)
+        ESP_LOGE(TAG, "sector %lu: write failed", (unsigned long)s_seq);
+    s_flushed++;
+    s_tail = s_tail_n = 0;
+    s_bit = s_flushed * 8;
+}
+
+static int quiet_max(const node_t *n, int set_n)
+{
+    return set_n > SET_FULL ? QUIET_FULL : 8 + (14 + n->d.name_len) * 8;
 }
 
 // Closes the frame that began at frame_up_ms: what was heard, into the log, and the set brought up to date.
@@ -284,15 +312,15 @@ static void frame_close(int64_t frame_up_ms)
     int64_t scan_us = s_scan_acc + (s_scan_on ? now - s_scan_since : 0);
     s_scan_acc = 0;
     if (s_scan_on) s_scan_since = now;
-    int quiet_max = s_set_n > SET_FULL ? QUIET_FULL : QUIET_FRAMES;
+    // Heard and adding are active low (1: not heard, not adding), so erased flash reads as nothing.
     for (int i = 0; i < s_set_n; i++) {
         node_t *n = &s_set[i];
         leave[i] = false;
         if (n->count) n->quiet = 0;
-        else if (++n->quiet >= quiet_max) leave[i] = true;
-        put(&w, n->count || leave[i], 1);
+        else if (++n->quiet >= quiet_max(n, s_set_n)) leave[i] = true;
+        put(&w, !(n->count || leave[i]), 1);
     }
-    put(&w, s_new_n > 0, 1);
+    put(&w, !s_new_n, 1);
     if (s_new_n) {
         put(&w, (uint32_t)(s_new_n - 1), 5);
         for (int j = 0; j < s_new_n; j++) {
@@ -328,6 +356,7 @@ static void frame_close(int64_t frame_up_ms)
     int64_t fs = scan_us * TRK_SCAN_WIN_MS / TRK_SCAN_ITVL_MS;
     if (fresh) {
         uint8_t prev = s_open ? pct(s_mark_us, s_mark_frames) : FRAC_NONE;
+        tail_flush();  // (the old sector's last bits)
         if (!sector_open(frame_up_ms, off, s_open, prev)) {
             s_open = false;
             return;
@@ -374,6 +403,13 @@ static void run_start(void)
     s_running = true;
 }
 
+static void run_stop(void)
+{
+    tail_flush();
+    s_running = false;
+    s_open = false;
+}
+
 // ---- download -----------------------------------------------------------------------------
 // The page writes [1, u32 from] to start, [0] to stop. Notifications:
 //   [0, format, u16 node, u32 oldest, u32 newest, u16 sector size, u32 sectors to send]
@@ -411,8 +447,9 @@ static bool dl_load(void)
         memcpy(&m, s_sec, 4);
         memcpy(&q, s_sec + 4, 4);
         if (m != MAGIC || q != s_dl_seq) continue;
-        if (s_dl_seq == s_seq && s_open) {
-            s_dl_len = (s_bit + 7) / 8;
+        if (s_dl_seq == s_seq && s_open) {  // (up to what's flushed, then the bits still here)
+            s_dl_len = s_flushed;
+            if (s_tail_n) s_sec[s_dl_len++] = tail_byte();
             s_dl_open = s_seq;
             s_dl_end_bit = s_bit;
         } else {
@@ -515,13 +552,13 @@ static void task(void *arg)
             next = now + FRAME_US;
             ESP_LOGI(TAG, "logging");
         } else if (!s_want && s_running) {
-            s_running = false;
-            s_open = false;
+            run_stop();
             ESP_LOGI(TAG, "logging stopped (sector %lu)", (unsigned long)s_seq);
         }
         if (s_running && now >= next) {
             if (now - next > BEHIND_FRAMES * FRAME_US) {
                 ESP_LOGW(TAG, "%lld ms behind: a new run", (long long)((now - next) / 1000));
+                run_stop();
                 run_start();
                 frame_ms = now / 1000;
                 next = now + FRAME_US;

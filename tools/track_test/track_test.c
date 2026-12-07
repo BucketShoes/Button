@@ -5,7 +5,7 @@
 //   stream.bin  the download's notifications, each as u16 length + bytes (what the page receives)
 //   check.html  track_test.html with docs/trackers.js and the stream inlined: the page's own receiver, decoder
 //               and view, run on it (one file, as the browser pane opens a local page without its neighbours)
-// Flash writes that would need a bit back from 0 to 1 are counted (NOR flash can't): the exit code says.
+// A byte written twice (each must be written once, whole) is counted: the exit code says.
 //
 // Build and run from the repo root (WinLibs GCC; run the .exe from PowerShell):
 //   gcc -O1 -Wall -I tools/track_test/stub -I src -o tools/track_test/out/track_test.exe tools/track_test/track_test.c
@@ -24,7 +24,7 @@ static int64_t g_net_off;  // network ms - uptime ms
 int64_t esp_timer_get_time(void) { return g_us; }
 int64_t mesh_net_ms64(void) { return g_us / 1000 + g_net_off; }
 
-static uint8_t *g_flash;
+static uint8_t *g_flash, *g_written;  // the ring; which bytes have been written since their erase
 static esp_partition_t g_part;
 static long g_flash_errors;
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t t, esp_partition_subtype_t sub, const char *label)
@@ -37,13 +37,14 @@ esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, si
     memcpy(dst, g_flash + off, n);
     return ESP_OK;
 }
-// NOR flash: programming only clears bits.
+// Every byte is to be written once after its erase, whole: a second write to one is counted as an error.
 esp_err_t esp_partition_write(const esp_partition_t *p, size_t off, const void *src, size_t n)
 {
     if (off + n > p->size) return ESP_FAIL;
     const uint8_t *s = src;
     for (size_t i = 0; i < n; i++) {
-        if ((g_flash[off + i] & s[i]) != s[i]) g_flash_errors++;
+        if (g_written[off + i]) g_flash_errors++;
+        g_written[off + i] = 1;
         g_flash[off + i] &= s[i];
     }
     return ESP_OK;
@@ -52,6 +53,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t
 {
     if (off % 4096 || n % 4096 || off + n > p->size) return ESP_FAIL;
     memset(g_flash + off, 0xFF, n);
+    memset(g_written + off, 0, n);
     return ESP_OK;
 }
 
@@ -160,6 +162,7 @@ int main(int argc, char **argv)
     g_part.size = (uint32_t)sectors * SECTOR;
     g_flash = malloc(g_part.size);
     memset(g_flash, 0xA5, g_part.size);  // (never erased: as after the partition table changed)
+    g_written = calloc(g_part.size, 1);
     sprintf(path, "%s/stream.bin", dir);
     g_stream = fopen(path, "wb");
     if (!g_stream) return printf("can't write to %s\n", dir), 1;
@@ -186,13 +189,13 @@ int main(int argc, char **argv)
     run_start();
     for (int f = 0; f < frames; f++) {
         if (f == f_off) {  // off (the task's own stop), then on again
-            s_running = false, s_open = false;
+            run_stop();
             up += (int64_t)(frames / 48) * 1000;
             g_us = up * 1000;
             run_start();
         }
         if (f == f_jump) g_net_off += 5000;
-        if (f == f_reboot) {  // a reboot: uptime from 0, network time carried on
+        if (f == f_reboot) {  // a reboot (the bits not yet in flash lost): uptime from 0, network time carried on
             int64_t net = up + g_net_off;
             up = 3000;
             g_net_off = net + 20000 - up;
@@ -217,7 +220,7 @@ int main(int argc, char **argv)
     }
     fclose(g_stream);
     printf("%d frames, %d devices, %d sectors (newest %lu, oldest %lu), %ld notifications (%ld busy), %d frames during "
-           "the download, flash writes needing a 1: %ld\n",
+           "the download, bytes written twice: %ld\n",
            frames, g_ndev, sectors, (unsigned long)s_seq, (unsigned long)s_first, g_notifies, g_busy / 5, during,
            g_flash_errors);
 
