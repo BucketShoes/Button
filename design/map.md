@@ -11,7 +11,8 @@ a line, points by how close it is to each end, the gate blown when the bomb reac
   is only useful if the map knows where Gate is.
 - **Mostly stationary nodes** that settle into place by themselves, so setting up doesn't need GPS every game.
 - **Locking** a node where it is, from its buttons in the page: where the map has it, or the phone's location while
-  standing by it. Dragging only moves a node (to pop a folded part the right way round); "Free all" unlocks them all.
+  standing by it. Dragging moves a node (to pop a folded part the right way round; a locked one stays locked where
+  it's dropped, and the rest fit round it while it's held); "Free all" unlocks them all.
   Locking too early forces a misshapen layout, so for now the point is to watch the nodes range themselves into shape. The phone's location is asked for only when a control that needs it is used.
 - **Mobile nodes** (a chest, a flag, a boss carrying an ESP), placed from their ranges to the others and allowed to
   move quickly.

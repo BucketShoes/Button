@@ -122,6 +122,7 @@ const map = (() => {
   // that best fits all the distances at once, missing pairs filled in by the shortest way round), turned and
   // mirrored to match what's shown (or the locked nodes), so turns and flips by hand stay.
   const sol = new Map();
+  const heldAt = new Map();  // id -> {x, y, until}: a locked node dragged to here
   let lastInit = 0;
   function mds(ids, es) {
     const n = ids.length, ix = new Map(ids.map((id, k) => [id, k])), D = ids.map(() => ids.map(() => Infinity));
@@ -186,6 +187,12 @@ const map = (() => {
       }
     }
     for (const id of [...sol.keys()]) if (!ids.includes(id)) sol.delete(id);
+    // A locked node being dragged (or just dropped, until its new place comes back as an event) is held where the
+    // finger has it, and everything else fits round it.
+    for (const [id, q] of heldAt) {
+      if (performance.now() > q.until) heldAt.delete(id);
+      else if (lockAt.has(id)) lockAt.set(id, { x: q.x, y: q.y });
+    }
     for (const [id, q] of lockAt) sol.set(id, { ...q });
     const now = performance.now(), missing = ids.some(id => !sol.has(id));
     if ((missing || (stress(es) > 3 && now - lastInit > 10000)) && es.length) {
@@ -417,7 +424,7 @@ const map = (() => {
         ring = `<circle class="mring" cx="${x}" cy="${y}" r="13"/><circle class="mring" cx="${x}" cy="${y}" r="13" transform="rotate(-90 ${x} ${y})"
           style="stroke:${b.cfg.colour[st.target]}" stroke-dasharray="${(fr * c).toFixed(1)} ${c.toFixed(1)}"/>`;
       }
-      out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}">${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
+      out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}"><circle class="mhit" cx="${x}" cy="${y}" r="20"/>${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
     }
     // This phone: a blue dot, its accuracy, and which way it faces.
     if (me && (geo || gpsAt)) {
@@ -576,10 +583,15 @@ const map = (() => {
     const p = local(e);
     ptrs.set(e.pointerId, p);
     if (drag.pinch && ptrs.size === 2) { view.scale = Math.max(0.05, Math.min(200, drag.scale * dist() / drag.d)); view.fit = false; render(); return; }
-    if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 6) drag.moved = true;
+    if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 10) drag.moved = true;  // (less: a tap, which wobbles)
     if (!drag.moved) return;
     if (drag.pan) { view.cx = drag.cx - (p.x - drag.start.x) / view.scale; view.cy = drag.cy + (p.y - drag.start.y) / view.scale; view.fit = false; render(); }
-    else if (drag.id !== undefined) { const q = { x: mx(p.x), y: my(p.y) }; pos.set(drag.id, q); sol.set(drag.id, { ...q }); view.fit = false; render(); }
+    else if (drag.id !== undefined) {
+      const q = { x: mx(p.x), y: my(p.y) };
+      pos.set(drag.id, q); sol.set(drag.id, { ...q });
+      heldAt.set(drag.id, { ...q, until: Infinity });
+      view.fit = false; render();
+    }
   }
   function up(e) {
     ptrs.delete(e.pointerId);
@@ -588,7 +600,14 @@ const map = (() => {
     drag = null;
     if (!d || d.id === undefined) return;
     if (!d.moved) { sel = sel === d.id ? null : d.id; render(); return; }
-    // Dropped: the layout carries on from there (to pop a folded part the right way round). Only the Lock buttons lock.
+    // Dropped: the layout carries on from there (to pop a folded part the right way round). A locked node stays
+    // locked, at the new place.
+    const h = heldAt.get(d.id);
+    if (!h) return;
+    if ((places().get(d.id) || {}).mode === PLACE_LOCKED) {
+      setPlace(d.id, PLACE_LOCKED, toLL(h.x, h.y));
+      h.until = performance.now() + 10000;
+    } else heldAt.delete(d.id);
   }
   function wheel(e) {
     e.preventDefault();
