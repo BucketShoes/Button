@@ -72,6 +72,8 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
   nodes don't move. A new node, or a layout more than 3 m off on average, starts again from classical MDS (the shape
   that fits all the distances at once, missing pairs filled in by the shortest way round), turned and mirrored to
   match the locked nodes or what's shown, so the solution doesn't jump to a mirror image.
+- **Mobile nodes** are placed from their ranges to the others, but don't move them: they're expected to move, and
+  their ranges (taken while moving, often with someone in the way) mustn't make the stationary nodes wander.
 - **Shown:** free nodes move towards the solution slowly (a quarter of the way each half second) and mobile ones
   quickly, so one odd round doesn't throw the stationary ones about.
 - **Mirror images and turns:** distances can't tell them apart, so until two or three locked nodes fix it, "Turn" and
@@ -86,7 +88,7 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
   Satellite (with nothing on the map placed on the earth yet) or Lock at my position.
-- **Devices:** each reading gives a rough distance from that node (path loss: −60 dBm at 1 m, exponent 2.5, 0.5–80 m),
+- **Devices:** each reading gives a rough distance from that node (path loss: −70 dBm at 1 m (an iTag measured by a phone read −60 to −80), exponent 2.5, 0.5–80 m),
   and the device goes where those distances fit best, starting from where it was (the same majorization as the
   nodes). Each reading is weighted by amplitude (10^(dBm/20)): a loud one only happens close by, so it pins the
   device near that node; a weak one could be far or blocked, so it counts for little, but still keeps the device

@@ -194,8 +194,12 @@ const map = (() => {
       else if (lockAt.has(id)) lockAt.set(id, { x: q.x, y: q.y });
     }
     for (const [id, q] of lockAt) sol.set(id, { ...q });
+    // A mobile node is placed from the others, but doesn't move them: it's expected to move, and its ranges (taken
+    // while it moves, often with someone carrying it in the way) mustn't make the rest wander after it.
+    const mob = id => (pl.get(id) || {}).mode === PLACE_MOBILE;
+    const still = es.filter(e => !mob(e.i) && !mob(e.j));
     const now = performance.now(), missing = ids.some(id => !sol.has(id));
-    if ((missing || (stress(es) > 3 && now - lastInit > 10000)) && es.length) {
+    if ((missing || (stress(still) > 3 && now - lastInit > 10000)) && es.length) {
       lastInit = now;
       const m = mds(ids, es);
       const target = lockAt.size >= 2 ? lockAt : new Map([...sol, ...lockAt]);
@@ -207,7 +211,10 @@ const map = (() => {
     });
     for (const [id, q] of lockAt) sol.set(id, { ...q });
     const nb = new Map(ids.map(id => [id, []]));
-    for (const e of es) { nb.get(e.i).push([e.j, e]); nb.get(e.j).push([e.i, e]); }
+    for (const e of es) {
+      if (mob(e.i) || !mob(e.j)) nb.get(e.i).push([e.j, e]);
+      if (mob(e.j) || !mob(e.i)) nb.get(e.j).push([e.i, e]);
+    }
     for (let it = 0; it < 30; it++) {
       for (const id of ids) {
         if (lockAt.has(id) || !nb.get(id).length) continue;
@@ -251,7 +258,7 @@ const map = (() => {
   // fresh (a button resends a value at least every 10 s while it hears the device; older than that, it has missed
   // adverts, and the reading fades out over a few seconds until "gone" at 15 s).
   // Shown easing towards that: in about half a second when the loudest reading is strong, a few seconds when weak.
-  const DEV_1M_DBM = -60, DEV_EXP = 2.5;          // path loss: dBm at 1 m, exponent
+  const DEV_1M_DBM = -70, DEV_EXP = 2.5;          // path loss: dBm at 1 m, exponent
   const DEV_FRESH_MS = 12000, DEV_FADE_MS = 6000;  // full weight while resent on time; then fading
   const devShow = new Map();  // key -> {x, y, t (shown, as of t), sx, sy (solved)}
   const devDist = dbm => Math.min(80, Math.max(0.5, Math.pow(10, (DEV_1M_DBM - dbm) / (10 * DEV_EXP))));
