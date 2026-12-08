@@ -28,18 +28,21 @@ time and a list of nodes every node works out the same way.
   out buttons from an old log that nobody's linked to any more. In node-id order.
 - **A full round** every 3 minutes of network time (on each multiple of 180 s), and when a page asks ("Range now",
   3 s ahead): every pair once. Node j (in list order) is the responder for a slot in which nodes 0..j−1 each range it
-  in a 200 ms turn of their own, one after another. So a round is n(n−1)/2 turns: 10 nodes about 9 s, 15 about 21 s.
+  in a turn of their own, one after another. So a round is n(n−1)/2 turns. A turn is 2 s for now (debugging; the
+  aim was 200 ms, 10 nodes in about 9 s), until sessions are seen to work and how long they really take is known.
 - **A mobile round** every 15 s (half-way between multiples of 15 s): each mobile node in turn is the responder,
   and each of the others ranges it, if it has heard that node's BLE advert in the last 30 s (otherwise its turn goes
-  unused). One mobile node and 10 others is 2 s.
+  unused). One mobile node and 10 others is 2 s with 200 ms turns (20 s with the debugging 2 s turns, which then
+  run past the next mobile round: test without mobile nodes until the turn is short again).
 - **Per node:** Wi-Fi is started 300 ms before its first turn in a round and stopped after its last; as a responder
   its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
   150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and
   no Coded scan starts then). Channel 11 keeps clear of BLE's advertising channels.
-- **Each turn:** one FTM session (16 frames) to the responder's MAC, on channel 11 while the station's own channel
-  is 1: IDF runs a session away from the station's channel as one burst at once (ASAP), but on it, negotiates a start
-  about a second later with two bursts 100 ms apart (seen on the first hardware test: every session missed its turn), ended if there's no result 300 ms after the
-  turn. The result (distance, and the spread of the round trips as a guide to trust) goes out at once as a range
+- **Each turn:** one FTM session (16 frames) to the responder's MAC on channel 11 (the station's own channel too),
+  ended if there's no result 300 ms after the turn. On the first hardware test IDF negotiated every session as
+  non-ASAP, starting about a second after it was asked for, with two bursts 100 ms apart, so every 200 ms turn
+  missed; keeping the station on another channel made no difference. The result (distance, and the spread of the
+  round trips as a guide to trust) goes out at once as a range
   item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the device reports;
   a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that asks.
 - **To measure on hardware:** how long a session really takes (the turn length), how well the clocks agree

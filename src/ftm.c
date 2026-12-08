@@ -14,7 +14,8 @@ static const char *TAG = "ftm";
 // so it needs no messages: the list is every node whose place event says it can range, not known to be off.
 #define FTM_ROUND_MS 180000   // a full round (every pair) on each multiple of this network time
 #define FTM_MOBILE_MS 15000   // a mobile round half-way between multiples of this
-#define SESSION_MS 200        // one initiator's turn with one responder
+#define SESSION_MS 2000       // one initiator's turn with one responder. For debugging: IDF starts a session about
+                              // 1 s after asking (non-ASAP), then two bursts 100 ms apart. Every node must agree.
 #define AP_LEAD_MS 150        // a responder's AP is up this long before its slot (clocks agree only so well)
 #define AP_LAG_MS 150         // and after
 #define WIFI_LEAD_MS 300      // Wi-Fi is started this long before this node's first turn in a round
@@ -82,9 +83,8 @@ static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] <<
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (id == WIFI_EVENT_STA_START) {
-        // The station's home channel is kept off FTM_CHANNEL: IDF runs a session on another channel than home as a
-        // single burst at once (ASAP). On the home channel it negotiates a start about a second later and two
-        // bursts 100 ms apart, which doesn't fit a turn (the responder's AP is down by then).
+        // The station sits on FTM_CHANNEL, so a session needs no channel change. (Keeping it on another channel
+        // made no difference on hardware: IDF still negotiated a non-ASAP session starting about a second later.)
         esp_err_t err = esp_wifi_set_channel(FTM_HOME_CHANNEL, WIFI_SECOND_CHAN_NONE);
         if (err != ESP_OK) ESP_LOGW(TAG, "channel: %s", esp_err_to_name(err));
         s_ready = true;
