@@ -316,7 +316,7 @@ const map = (() => {
   }
   function renderSel(pl) {
     const box = el("map-sel");
-    if (sel === null) { box.innerHTML = '<span class="note">Tap a node for its place. Drag on the satellite view to lock one where it is.</span>'; return; }
+    if (sel === null) { box.innerHTML = '<span class="note">Tap a node for its place. Drag one to move it: the layout carries on from there.</span>'; return; }
     const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
     const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
       .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m"}`; });
@@ -378,6 +378,10 @@ const map = (() => {
     if (!confirm(`Save where the map has ${ids.length} unlocked node(s), as where they start next time (they still move to fit)?`)) return;
     for (const id of ids) setPlace(id, (pl.get(id) || {}).mode || PLACE_FREE, placeLL(id));
   }
+  function freeAll() {
+    const pl = places();
+    for (const [id, p] of pl) if (p.mode === PLACE_LOCKED) setPlace(id, PLACE_FREE, placeLL(id));
+  }
   function rangeNow() {
     if (net.now() === null) return alert("Not connected to any button.");
     net.command(ALL, CMD_KIND_OP, cmd(OP.RANGE_AT, ["u32", (net.now() + 3000) >>> 0]));
@@ -413,11 +417,7 @@ const map = (() => {
     drag = null;
     if (!d || d.id === undefined) return;
     if (!d.moved) { sel = sel === d.id ? null : d.id; render(); return; }
-    // Dropped where it is: on the satellite view that's a lock; otherwise it just starts from there.
-    if (sat && (geo || gpsAt)) {
-      geo = true;
-      setPlace(d.id, PLACE_LOCKED, placeLL(d.id));
-    }
+    // Dropped: the layout carries on from there (to pop a folded part the right way round). Only the Lock buttons lock.
   }
   function wheel(e) {
     e.preventDefault();
@@ -442,6 +442,7 @@ const map = (() => {
     el("map-flip").addEventListener("click", () => transform((x, y) => ({ x: -x, y })));
     el("map-save").addEventListener("click", saveLayout);
     el("map-range").addEventListener("click", rangeNow);
+    el("map-free").addEventListener("click", freeAll);
     el("map-dev").addEventListener("change", render);
     const off = el("map-offset");
     off.value = offsetM;
