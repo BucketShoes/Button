@@ -46,7 +46,7 @@
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
   .map-svg { width: 100%; height: 60vh; display: block; background: #1a2a1a; touch-action: none; border-radius: 6px; }
   .map-svg .mnode circle, .map-svg .mnode rect, .map-svg .mnode path { fill: #fd4; stroke: #000; stroke-width: 1.5; }
-  .map-svg .mnode.noftm circle, .map-svg .mnode.noftm rect, .map-svg .mnode.noftm path { fill: #888; }
+  .map-svg .mnode.noftm circle, .map-svg .mnode.noftm rect, .map-svg .mnode.noftm path { stroke-dasharray: 3 2; }
   .map-svg .mnode.sel circle, .map-svg .mnode.sel rect, .map-svg .mnode.sel path { stroke: #fff; stroke-width: 3; }
   .map-svg text { fill: #fff; font-size: 12px; paint-order: stroke; stroke: #000; stroke-width: 3px; }
   .map-svg .mnode { cursor: grab; }
@@ -55,6 +55,10 @@
   .map-svg .mdev { stroke: #000; stroke-width: 1; opacity: .85; }
   .map-svg .mdevl { font-size: 10px; }
   .map-svg .mbar line { stroke: #fff; stroke-width: 2; }
+  .map-svg .mnode circle.mring { fill: none; stroke: #0008; stroke-width: 4; }
+  .map-svg .mme .mdot { fill: #39f; stroke: #fff; stroke-width: 2; }
+  .map-svg .mme .macc { fill: #39f2; stroke: #39f6; stroke-width: 1; }
+  .map-svg .mme .mcone { fill: #39f8; }
   .dev-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
   .dev-list .dv { padding: 3px 0; border-bottom: 1px solid rgba(128, 128, 128, .2); }
   .dev-list .dk { font-weight: 600; }
@@ -256,7 +260,9 @@
         so turn and flip it until it matches, or drag a node that's folded the wrong way across and the layout carries on
         from there. To fix the layout to the ground, lock two or three nodes from a node's buttons: where it is on the map,
         or at your position while you stand by it. Devices are drawn at the average of the nodes that hear them, the
-        loudest counting most: rough, and only as good as the nodes' places. Satellite imagery: Esri (needs internet).</p>
+        loudest counting most: rough, and only as good as the nodes' places. Nodes are filled with their owner's colour (light grey uncaptured), with a ring filling round one that's being
+        taken. The blue dot is you, with the way you face, when the browser allows the location (it's only asked for
+        by Satellite, before anything is placed, and Lock at my position). Satellite imagery: Esri (needs internet).</p>
     </details>
     <details id="dev-d">
       <summary>Devices heard <span id="dev-count" class="note"></span></summary>
