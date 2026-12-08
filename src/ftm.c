@@ -335,6 +335,20 @@ static void plan(bool full, int64_t t0)
     s_nact = 0;
     for (int k = 0; k < n; k++)
         if (ids[k] == s_me) me = k;
+    if (full) {
+        // Who's in the round and why the others aren't: every node has to work out the same list.
+        char why[160];
+        int w = 0;
+        for (int k = 0; k < MAX_NODES && w < (int)sizeof why - 16; k++) {
+            const peer_t *p = &s_peer[k];
+            if (!p->used || p->id == s_me) continue;
+            const char *r = !p->place ? "no place event" : !(p->flags & PLACE_FTM) ? "doesn't range" : p->off ? "off"
+                          : !linked_by_other(p->id) ? "nobody links it" : "in";
+            w += snprintf(why + w, sizeof why - w, " %04X %s;", p->id, r);
+        }
+        why[w < (int)sizeof why ? w : (int)sizeof why - 1] = 0;
+        ESP_LOGI(TAG, "full round: %d in the list%s,%s", n, me < 0 ? " (not this node: ranging off)" : "", w ? why : " no others known");
+    }
     if (me < 0 || n < 2) return;
     int64_t end = t0;
     if (full) {
