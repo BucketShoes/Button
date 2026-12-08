@@ -10,14 +10,14 @@
   // fav: the team that mostly owns this button. steal: how often the other team's hold succeeds
   // (their other holds give up part way), so each button is mostly one colour over time.
   // Shrine starts near zero and its owner never loses it, so a win shows up within a minute.
-  // Well is in one-timer mode: one shared clock, shown in the owner's box.
-  // links: which other buttons each one hears directly (Well is out at the edge).
+  // Catapult is in one-timer mode: one shared clock, shown in the owner's box.
+  // links: which other buttons each one hears directly (Catapult is out at the edge).
   const DEMOS = [
     { id: 0xB001, name: "Bridge", owner: 0, running: true, time: [512000, 431000], batt: 87, fav: 0, steal: 0.25, direct: true },
     { id: 0xB002, name: "Shrine", owner: 1, running: true, time: [598000, 40000], batt: 64, fav: 1, steal: 0 },
     { id: 0xB003, name: "Gate", owner: -1, running: true, time: [600000, 600000], batt: 92, fav: 1, steal: 0.3, direct: true },
     { id: 0xB004, name: "Tower", owner: 0, running: false, time: [377000, 489000], batt: 41, fav: 0, steal: 0.2 },
-    { id: 0xB005, name: "Well", owner: 1, running: true, time: [375000, 375000], batt: 18, fav: 1, steal: 0.35, mode: MODE_ONE, mobile: true },
+    { id: 0xB005, name: "Catapult", owner: 1, running: true, time: [375000, 375000], batt: 18, fav: 1, steal: 0.35, mode: MODE_ONE, mobile: true },
   ];
   const LINKS = { 0xB001: [0xB002, 0xB003, 0xB004], 0xB002: [0xB001, 0xB003, 0xB004], 0xB003: [0xB001, 0xB002, 0xB004, 0xB005],
                   0xB004: [0xB001, 0xB002, 0xB003, 0xB005], 0xB005: [0xB003, 0xB004] };
@@ -346,7 +346,7 @@
     while (scanQ.length && now - scanQ[0].at > 10000) scanQ.shift();
   }, 1000);
 
-  // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Well, walking up and down beside the
+  // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Catapult, walking up and down beside the
   // others) from each fixed one every 5 s, as range items from the initiator; the true distance with a little noise.
   let rangeSoon = false, lastFull = -1e9, lastMob = -1e9;
   const rangesKept = new Map();  // "a>b" -> {a, b, cm, at}

@@ -415,8 +415,8 @@ const map = (() => {
     if (!d.moved) { sel = sel === d.id ? null : d.id; render(); return; }
     // Dropped where it is: on the satellite view that's a lock; otherwise it just starts from there.
     if (sat && (geo || gpsAt)) {
-      if (!geo && gpsAt) { geo = true; }
-      if (confirm("Lock it here?")) setPlace(d.id, PLACE_LOCKED, placeLL(d.id));
+      geo = true;
+      setPlace(d.id, PLACE_LOCKED, placeLL(d.id));
     }
   }
   function wheel(e) {
