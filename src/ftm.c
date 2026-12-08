@@ -82,7 +82,10 @@ static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] <<
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (id == WIFI_EVENT_STA_START) {
-        esp_err_t err = esp_wifi_set_channel(FTM_CHANNEL, WIFI_SECOND_CHAN_NONE);
+        // The station's home channel is kept off FTM_CHANNEL: IDF runs a session on another channel than home as a
+        // single burst at once (ASAP). On the home channel it negotiates a start about a second later and two
+        // bursts 100 ms apart, which doesn't fit a turn (the responder's AP is down by then).
+        esp_err_t err = esp_wifi_set_channel(FTM_HOME_CHANNEL, WIFI_SECOND_CHAN_NONE);
         if (err != ESP_OK) ESP_LOGW(TAG, "channel: %s", esp_err_to_name(err));
         s_ready = true;
     } else if (id == WIFI_EVENT_STA_STOP) {
@@ -188,6 +191,7 @@ static void ap_set(bool on)
         if (err != ESP_OK) ESP_LOGW(TAG, "ap config: %s", esp_err_to_name(err));
     } else {
         esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_wifi_set_channel(FTM_HOME_CHANNEL, WIFI_SECOND_CHAN_NONE);  // (the AP had it on FTM_CHANNEL)
     }
     s_ap = on;
 }

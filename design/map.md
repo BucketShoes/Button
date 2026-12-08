@@ -36,7 +36,9 @@ time and a list of nodes every node works out the same way.
   its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
   150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and
   no Coded scan starts then). Channel 11 keeps clear of BLE's advertising channels.
-- **Each turn:** one FTM session (16 frames) to the responder's MAC, ended if there's no result 300 ms after the
+- **Each turn:** one FTM session (16 frames) to the responder's MAC, on channel 11 while the station's own channel
+  is 1: IDF runs a session away from the station's channel as one burst at once (ASAP), but on it, negotiates a start
+  about a second later with two bursts 100 ms apart (seen on the first hardware test: every session missed its turn), ended if there's no result 300 ms after the
   turn. The result (distance, and the spread of the round trips as a guide to trust) goes out at once as a range
   item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the device reports;
   a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that asks.
