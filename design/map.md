@@ -73,6 +73,13 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
   unlocked nodes are, as where they start next time.
 - **Satellite view:** Esri World Imagery tiles (needs internet), shown once a node is locked to a real place, or
   centred on the phone's location when turned on before that.
+- **Nodes are drawn** in their owner's colour (light grey uncaptured, dark not heard from), with a ring filling
+  round one being taken (the target team's colour, as the overview's timers), and Identify in a selected node's
+  buttons, to tell which is which on the ground.
+- **This phone:** a dot, its accuracy and the way it faces (Chrome on Android's absolute orientation, or Safari's
+  compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
+  location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
+  Satellite (with nothing on the map placed on the earth yet) or Lock at my position.
 - **Devices:** each one at the average of the positions of the nodes that hear it, weighted by signal power
   (10^(dBm/10)), so the loudest reading dominates: a loud reading only happens close by, a weak one can be far or
   blocked. Rough by design; ESPs with FTM are for anything that needs better.
