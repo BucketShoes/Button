@@ -246,12 +246,13 @@
         <button id="map-rot" title="Turn the unlocked nodes 15° (distances alone can't tell which way round it is)">Turn</button>
         <button id="map-flip" title="Mirror the unlocked nodes (distances alone can't tell a layout from its mirror image)">Flip</button>
         <button id="map-save" title="Save where the unlocked nodes are now, as where they start next time">Save layout</button>
+        <button id="map-cal" title="Put all the nodes in a pile (within about a metre of each other), then press: they range each other, and each one's own FTM offset (often tens of metres) is worked out and kept on it">Calibrate</button>
         <button id="map-free" title="Unlock every locked node (they keep where they are as a start, and move to fit again)">Free all</button>
       </div>
       <svg id="map-svg" class="map-svg"></svg>
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
-        <label title="Taken off every FTM range before it's used: a measured offset, to calibrate (try it with two nodes a known distance apart)">Range offset <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
+        <label title="Taken off every FTM range, after each node's own offset (Calibrate): for a last adjustment by hand">Range offset <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
       </div>
       <div id="map-sel"></div>
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
@@ -259,8 +260,9 @@
         ones (a chest, a flag) follow quickly. Distances can't tell a layout from its mirror image, or which way is north,
         so turn and flip it until it matches, or drag a node that's folded the wrong way across and the layout carries on
         from there. To fix the layout to the ground, lock two or three nodes from a node's buttons: where it is on the map,
-        or at your position while you stand by it. Devices are drawn at the average of the nodes that hear them, the
-        loudest counting most: rough, and only as good as the nodes' places. Nodes are filled with their owner's colour (light grey uncaptured), with a ring filling round one that's being
+        or at your position while you stand by it. Devices are drawn near the nodes that hear them loudly and kept
+        away from those that hear them weakly: rough, and only as good as the nodes' places. Calibrate takes out each
+        node's own FTM offset: put them all in a pile first. Nodes are filled with their owner's colour (light grey uncaptured), with a ring filling round one that's being
         taken. The blue dot is you, with the way you face, when the browser allows the location (it's only asked for
         by Satellite, before anything is placed, and Lock at my position). Satellite imagery: Esri (needs internet).</p>
     </details>
@@ -426,7 +428,7 @@ const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 4, CONFIG_VERSION = 6, CONFIG_LEN = 48, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
-             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23 };
+             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24 };
 const POWER = ["on", "peek", "off", "auto-off"];  // state byte: 3 = auto-off (dark, still in the game and the network)
 const RESET_REASON = { 1: "power-on", 2: "reset pin", 3: "software", 4: "crash", 5: "watchdog", 6: "watchdog", 7: "watchdog",
                        8: "woke from off", 9: "BROWN-OUT", 11: "USB", 12: "JTAG", 14: "power glitch", 15: "CPU lockup" };
@@ -731,7 +733,7 @@ function encodeConfig(c) {
 function cmd(op, ...parts) {  // parts: [type, value]
   const bytes = [op];
   for (const [t, v] of parts) {
-    const n = { u8: 1, i8: 1, u16: 2, i32: 4, u32: 4 }[t];
+    const n = { u8: 1, i8: 1, u16: 2, i16: 2, i32: 4, u32: 4 }[t];
     for (let i = 0; i < n; i++) bytes.push((v >> (8 * i)) & 0xff);
   }
   return new Uint8Array(bytes);

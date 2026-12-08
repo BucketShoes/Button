@@ -5,7 +5,10 @@
 //  - the layout: springs, one per pair, pulled to the measured distance; locked nodes don't move, free ones
 //    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
 //    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
-//  - devices: each one at the average of the nodes that hear it, weighted by signal power, so the loudest wins.
+//  - each node's own FTM offset (its radio's delays, often tens of metres), kept on it and in its place event, taken
+//    off every range it's in; worked out by Calibrate, with the nodes in a pile;
+//  - devices: placed from the nodes that hear them, loud readings pulling them close, weak ones pushing them away,
+//    stale ones counting less, and eased on the map, quickly when loud.
 // The phone's location: shown (with which way it faces) whenever the browser already allows it, checked without
 // asking; asked for only when a control that needs it is used (Satellite with nothing placed yet, Lock at my position).
 "use strict";
@@ -37,7 +40,8 @@ const map = (() => {
         const e = list[i];
         if (e.type !== EV.PLACE || e.d.length < 16) continue;
         const d = new DataView(e.d.buffer, e.d.byteOffset, e.d.byteLength);
-        out.set(o, { mode: d.getUint8(0), flags: d.getUint8(1), lat: d.getInt32(2, true) / 1e7, lon: d.getInt32(6, true) / 1e7 });
+        out.set(o, { mode: d.getUint8(0), flags: d.getUint8(1), lat: d.getInt32(2, true) / 1e7, lon: d.getInt32(6, true) / 1e7,
+          off: e.d.length >= 18 ? d.getInt16(16, true) / 100 : 0 });
         break;
       }
     }
@@ -107,7 +111,8 @@ const map = (() => {
       e.sum += r.cm / 100; e.n++; e.spread = Math.max(e.spread, r.spread);
       by.set(k, e);
     }
-    return [...by.values()].map(e => ({ ...e, d: Math.max(0.5, e.sum / e.n - offsetM) }));
+    const off = id => (pl.get(id) || {}).off || 0;
+    return [...by.values()].map(e => ({ ...e, d: Math.max(0.5, e.sum / e.n - off(e.i) - off(e.j) - offsetM) }));
   }
   // The layout is solved in `sol` (each node where its measured distances say), and shown in `pos`, which follows
   // it: free nodes slowly (they're mostly stationary: one odd round shouldn't throw them about), mobile ones fast.
@@ -232,22 +237,114 @@ const map = (() => {
   }
 
   // ---- devices -------------------------------------------------------------------------------
+  // Where each device is, from the nodes that hear it: each reading says roughly how far (a path-loss guess), and
+  // the device goes where those distances fit best (as the nodes' own layout, starting from where it was), each
+  // weighted by how loud (amplitude: a loud reading only happens close by, so it pins the device near that node,
+  // while a weak one, which could be far or blocked, mostly just keeps it from sitting on top of that node) and how
+  // fresh (a button resends a value at least every 10 s while it hears the device; older than that, it has missed
+  // adverts, and the reading fades out over a few seconds until "gone" at 15 s).
+  // Shown easing towards that: in about half a second when the loudest reading is strong, a few seconds when weak.
+  const DEV_1M_DBM = -60, DEV_EXP = 2.5;          // path loss: dBm at 1 m, exponent
+  const DEV_FRESH_MS = 12000, DEV_FADE_MS = 6000;  // full weight while resent on time; then fading
+  const devShow = new Map();  // key -> {x, y, t (shown, as of t), sx, sy (solved)}
+  const devDist = dbm => Math.min(80, Math.max(0.5, Math.pow(10, (DEV_1M_DBM - dbm) / (10 * DEV_EXP))));
+  const devFresh = age => age < DEV_FRESH_MS ? 1 : Math.exp(-(age - DEV_FRESH_MS) / DEV_FADE_MS);
   function devicePlaces() {
-    const out = [];
+    const out = [], now = performance.now(), keep = new Set();
     for (const r of devices.rows()) {
       if (!r.live) continue;
-      let sw = 0, x = 0, y = 0, best = null;
+      const rd = [];
+      let best = null;
       for (const s of r.seen) {
         const p = pos.get(s.origin);
         if (!p || s.dbm === null || s.age > 60e3) continue;
-        const w = Math.pow(10, s.dbm / 10);
-        sw += w; x += w * p.x; y += w * p.y;
+        const f = devFresh(s.age);
+        rd.push({ p, r: devDist(s.dbm), w: Math.pow(10, s.dbm / 20) * f, f, dbm: s.dbm });
         if (!best || s.dbm > best.dbm) best = s;
       }
-      if (!sw) continue;
-      out.push({ key: r.key, kind: r.info === null ? 0 : r.info >> 2, x: x / sw, y: y / sw, best });
+      if (!rd.length) continue;
+      keep.add(r.key);
+      const ws = rd.reduce((a, q) => a + q.w, 0);
+      const had = devShow.get(r.key);
+      let x, y;
+      if (had) { x = had.sx; y = had.sy; }
+      else {  // new: the weighted middle, nudged off the node (a direction from its key) so it has one to move in
+        x = rd.reduce((a, q) => a + q.w * q.p.x, 0) / ws; y = rd.reduce((a, q) => a + q.w * q.p.y, 0) / ws;
+        let h = 0; for (const c of r.key) h = (h * 31 + c.charCodeAt(0)) | 0;
+        x += Math.cos(h) * 0.5; y += Math.sin(h) * 0.5;
+      }
+      for (let it = 0; it < 10; it++) {
+        let nx = 0, ny = 0;
+        for (const q of rd) {
+          const dx = x - q.p.x, dy = y - q.p.y, len = Math.hypot(dx, dy) || 0.01;
+          nx += q.w * (q.p.x + q.r * dx / len); ny += q.w * (q.p.y + q.r * dy / len);
+        }
+        x = nx / ws; y = ny / ws;
+      }
+      const lead = rd.reduce((a, q) => q.w > a.w ? q : a);
+      const tau = (0.4 + 2.1 * Math.min(1, Math.max(0, (-60 - lead.dbm) / 30))) / Math.max(0.1, lead.f);  // s
+      let show;
+      if (!had) show = { x, y };
+      else {
+        const k = 1 - Math.exp(-Math.min(2000, now - had.t) / 1000 / tau);
+        show = { x: had.x + (x - had.x) * k, y: had.y + (y - had.y) * k };
+      }
+      devShow.set(r.key, { ...show, t: now, sx: x, sy: y });
+      out.push({ key: r.key, kind: r.info === null ? 0 : r.info >> 2, x: show.x, y: show.y, best });
     }
+    for (const k of [...devShow.keys()]) if (!keep.has(k)) devShow.delete(k);
     return out;
+  }
+
+  // ---- calibrating: all the nodes in a pile --------------------------------------------------------
+  // Every node's radio adds its own delay to every range it's in, so a pair reads about (true distance + its offset
+  // + the other's). With every node in a pile, the true distances are all about the same (PILE_M), and each pair
+  // gives a sum of two offsets: least squares over all the pairs gives each node's (3 or more nodes; two just
+  // split it evenly). Ranges are raw from the nodes; the offsets are kept on each node, so every page uses them.
+  const PILE_M = 0.5, TURN_MS = 2000;  // (TURN_MS: the firmware's turn, src/ftm.c SESSION_MS)
+  let cal = null;  // {since, until}
+  function calibrate() {
+    if (net.now() === null) return alert("Not connected to any button.");
+    const pl = places(), n = nodes(pl).filter(id => (pl.get(id) || {}).flags & CAN_FTM).length;
+    if (n < 2) return alert("Calibrating needs at least two nodes that range (three or more to tell their offsets apart).");
+    if (!confirm(`Calibrate the ${n} nodes: are they all in a pile, within about a metre of each other? ` +
+      `They'll range each other (about ${Math.round((3000 + n * (n - 1) / 2 * TURN_MS) / 1000)} s), and then each one's offset is set.`)) return;
+    rangeNow();
+    cal = { since: performance.now(), until: performance.now() + 3000 + n * (n - 1) / 2 * TURN_MS + 4000 };
+  }
+  function calFinish() {
+    const by = new Map();
+    for (const r of ranges.values()) {
+      if (r.cm === null || r.t < cal.since) continue;
+      const k = r.a < r.b ? `${r.a}-${r.b}` : `${r.b}-${r.a}`, e = by.get(k) || { i: Math.min(r.a, r.b), j: Math.max(r.a, r.b), sum: 0, n: 0 };
+      e.sum += r.cm / 100; e.n++; by.set(k, e);
+    }
+    cal = null;
+    const es = [...by.values()].map(e => ({ i: e.i, j: e.j, y: e.sum / e.n - PILE_M }));
+    if (!es.length) return alert("No ranges came back: nothing set. Are they on, with ranging on in their settings?");
+    const ids = [...new Set(es.flatMap(e => [e.i, e.j]))].sort((a, b) => a - b), ix = new Map(ids.map((id, k) => [id, k])), n = ids.length;
+    // Normal equations (each pair: b_i + b_j = y), with a little ridge so two nodes (or a split pile) still solve.
+    const M = ids.map(() => ids.map(() => 0)), v = ids.map(() => 0);
+    for (const e of es) {
+      const i = ix.get(e.i), j = ix.get(e.j);
+      M[i][i]++; M[j][j]++; M[i][j]++; M[j][i]++; v[i] += e.y; v[j] += e.y;
+    }
+    for (let i = 0; i < n; i++) M[i][i] += 0.01;
+    for (let c = 0; c < n; c++) {  // Gaussian elimination (symmetric positive definite: no pivoting needed)
+      for (let r = c + 1; r < n; r++) {
+        const f = M[r][c] / M[c][c];
+        for (let k = c; k < n; k++) M[r][k] -= f * M[c][k];
+        v[r] -= f * v[c];
+      }
+    }
+    const b = ids.map(() => 0);
+    for (let r = n - 1; r >= 0; r--) { let s = v[r]; for (let k = r + 1; k < n; k++) s -= M[r][k] * b[k]; b[r] = s / M[r][r]; }
+    const resid = es.map(e => Math.abs(b[ix.get(e.i)] + b[ix.get(e.j)] - e.y)), worst = Math.max(...resid);
+    const name = id => { const bb = buttons.get(id); return bb ? bb.label() : hex4(id); };
+    const list = ids.map((id, k) => `${name(id)} ${b[k].toFixed(1)} m`).join(", ");
+    if (!confirm(`From ${es.length} pair(s): ${list}. ` + (n < 3 ? "Two nodes: split evenly between them. " : "") +
+      `Worst pair off by ${worst.toFixed(1)} m after this${worst > 2 ? " (one may not have been in the pile)" : ""}. Set them?`)) return;
+    ids.forEach((id, k) => net.command(id, CMD_KIND_OP, cmd(OP.FTM_OFFSET, ["i16", Math.round(Math.max(-327, Math.min(327, b[k])) * 100)])));
   }
 
   // ---- drawing ---------------------------------------------------------------------------------
@@ -333,7 +430,9 @@ const map = (() => {
       out += `<circle class="mdot" cx="${x}" cy="${y}" r="6"><title>You (to about ${Math.round(me.acc)} m)</title></circle></g>`;
     }
     s.innerHTML = out;
-    el("map-count").textContent = ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
+    if (cal && performance.now() > cal.until) calFinish();
+    el("map-count").textContent = cal ? `calibrating: ${Math.max(0, Math.ceil((cal.until - performance.now()) / 1000))} s`
+      : ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
     el("map-sat").textContent = !sat ? "Satellite: off" : geo || gpsAt ? "Satellite: on" : "Satellite: on (tap: needs your location)";
     renderSel(pl);
   }
@@ -343,10 +442,10 @@ const map = (() => {
     const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
     const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
       .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m"}`; });
-    const key = `${q.mode}|${sel}|${rs.join()}`;
+    const key = `${q.mode}|${q.off}|${sel}|${rs.join()}`;
     if (box.dataset.key === key) return;
     box.dataset.key = key;
-    box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? "" : " (doesn't range)"}
+    box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? `, FTM offset ${(q.off || 0).toFixed(1)} m` : " (doesn't range)"}
       <div class="row"><button data-place="identify">Identify</button><button data-place="free">Free</button><button data-place="mobile">Mobile</button>
       <button data-place="here">Lock here</button><button data-place="gps">Lock at my position</button></div>
       <div class="note">${rs.join(" · ") || "No ranges yet."}</div>`;
@@ -515,6 +614,7 @@ const map = (() => {
     el("map-save").addEventListener("click", saveLayout);
     el("map-range").addEventListener("click", rangeNow);
     el("map-free").addEventListener("click", freeAll);
+    el("map-cal").addEventListener("click", calibrate);
     el("map-dev").addEventListener("change", render);
     const off = el("map-offset");
     off.value = offsetM;

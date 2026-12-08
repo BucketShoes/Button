@@ -34,6 +34,10 @@ time and a list of nodes every node works out the same way.
   and each of the others ranges it, if it has heard that node's BLE advert in the last 30 s (otherwise its turn goes
   unused). One mobile node and 10 others is 2 s with 200 ms turns (20 s with the debugging 2 s turns, which then
   run past the next mobile round: test without mobile nodes until the turn is short again).
+- **Not straight after starting:** the rounds are at network times, which a node only has once it has a button
+  link (the low-power timer drifts while it's off), and nodes are usually still being put in place then. So a node
+  ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
+  it has 3 links and isn't still searching for more (the Coded scan or a connect attempt), or 60 s.
 - **Per node:** Wi-Fi is started 300 ms before its first turn in a round and stopped after its last; as a responder
   its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
   150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and
@@ -59,7 +63,8 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
 
 - **Frame:** metres east and north of a reference point: the middle of the locked nodes, or of the saved places, or
   (0, 0) until there are any. Positions are kept as lat/lon in the place events.
-- **Distances:** per pair, the latest range each way, averaged, less the offset set in the page. Ranges older than
+- **Distances:** per pair, the latest range each way, averaged, less both nodes' own offsets (below) and the
+  offset set in the page (one for every pair, a last adjustment by hand). Ranges older than
   20 minutes are dropped (a minute for a pair with a mobile node).
 - **Solving:** each node in turn moves to where its neighbours, at their measured distances, put it on average
   (stress majorization one node at a time, which only ever lowers the total error), many times a second. Locked
@@ -80,9 +85,29 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
   Satellite (with nothing on the map placed on the earth yet) or Lock at my position.
-- **Devices:** each one at the average of the positions of the nodes that hear it, weighted by signal power
-  (10^(dBm/10)), so the loudest reading dominates: a loud reading only happens close by, a weak one can be far or
-  blocked. Rough by design; ESPs with FTM are for anything that needs better.
+- **Devices:** each reading gives a rough distance from that node (path loss: −60 dBm at 1 m, exponent 2.5, 0.5–80 m),
+  and the device goes where those distances fit best, starting from where it was (the same majorization as the
+  nodes). Each reading is weighted by amplitude (10^(dBm/20)): a loud one only happens close by, so it pins the
+  device near that node; a weak one could be far or blocked, so it counts for little, but still keeps the device
+  from sitting on that node. And by freshness: a button resends a value at least every 10 s while it hears the
+  device, so a value older than 12 s means adverts are being missed, and it fades out (over about 6 s) until the
+  button says "gone" at 15 s. A device heard by one node only sits on a circle round it, the side it was on.
+  Shown easing towards that place, with a time constant of about 0.4 s when its loudest reading is −60 dBm or
+  stronger, up to 2.5 s at −90 dBm, longer as that reading goes stale. Rough by design; ESPs with FTM are for
+  anything that needs better.
+- **The firmware's peak** is the loudest advert in 3 s, but an iTag advertises every 3.5 s, so each value is
+  usually a single advert (scattered ±5–10 dB). The weighting and easing above are what smooth it.
+
+## Calibrating (Calibrate, in the map)
+
+Each radio adds its own delay to every range it's in, often tens of metres' worth, so a pair reads about the true
+distance plus both nodes' offsets. Scale (the crystals, tens of ppm) doesn't matter. With all the nodes in a pile
+(within about a metre), every pair's true distance is about the same (taken as 0.5 m), so each pair gives the sum
+of two offsets, and least squares over all the pairs gives each node's own (three or more nodes; two just split
+it evenly). The page asks for a full round, waits for it, shows the offsets and the worst pair's misfit (large:
+one wasn't in the pile), and on OK sends each node its offset (command 24). Each node keeps it and puts it in its
+place event, so every page takes the same offsets off; ranges stay raw in the reports (and in a log, later).
+Calibrating again replaces them.
 
 ## Later
 

@@ -797,10 +797,31 @@ static void scan_link_down(int li)
     }
 }
 
+// Ranging needs the network's time (the rounds are at network times everyone works out alike), which comes over
+// button links: none, no ranging. After starting (or coming back on) it waits for the network to form, which is
+// also when nodes are still being put in place: until 3 links and the search for more is over, or 60 s.
+#define FTM_WAIT_MS 60000
+#define FTM_WAIT_LINKS 3
+static bool ftm_ready(void)
+{
+    static bool go, was_off = true;
+    static uint32_t from;
+    if (s_off) { was_off = true; go = false; return false; }
+    if (was_off) { was_off = false; from = s_now; }
+    int n = 0;
+    for (int i = 0; i < MAX_LINKS; i++) n += link_fresh(&s_l[i]);
+    if (!n) return false;
+    if (!go && ((n >= FTM_WAIT_LINKS && !ble_finding()) || s_now - from >= FTM_WAIT_MS)) {
+        go = true;
+        ESP_LOGI(TAG, "ranging from now: %d links, %lu s after starting", n, (unsigned long)((s_now - from) / 1000));
+    }
+    return go;
+}
+
 static void scan_tick_links(void)
 {
     scan_tick(s_now, mesh_net_ms(), s_me, !s_off, own_report);
-    ftm_tick(s_now, mesh_net_ms64(), s_me, !s_off, own_report);
+    ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready(), own_report);
     for (int k = 0; k < SO_N; k++) {
         so_t *o = &s_so[k];
         if (!o->used || !o->muted) continue;
