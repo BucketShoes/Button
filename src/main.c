@@ -58,6 +58,7 @@
 #include "ble.h"
 #include "board.h"
 #include "mesh.h"
+#include "scan.h"
 #include "stats.h"
 #include "tlog.h"
 #include "config.h"
@@ -1298,6 +1299,17 @@ static void apply_name(void)
 static void awake_led_set(bool on);
 static void volume_apply(void);  // the volume setting, capped while BOOT is held
 
+static bool s_radio;  // BLE and the network started (see radio_start)
+
+// The scan settings (design/trackers.md): scanning for devices runs while the radio is on and not slow
+// (on, auto-off), and the reports go out from mesh.c.
+static void scan_apply(void)
+{
+    bool on = s_cfg.scan_flags & CONFIG_SCAN;
+    scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
+    if (s_radio) ble_set_scan(on);
+}
+
 static void apply_config(const config_t *in, uint32_t now)
 {
     config_t old = s_cfg;
@@ -1312,6 +1324,7 @@ static void apply_config(const config_t *in, uint32_t now)
     volume_apply();
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
     awake_led_set(s_cfg.awake_led);
+    scan_apply();
     ble_publish_config(&s_cfg, sizeof s_cfg);
     tl_snapshot(SNAP_SETTINGS);  // (and the settings after it)
     ESP_LOGI(TAG, "settings: mode %d, hold %u ms, %s, numbers %s, durations %lu/%lu s, volume %d, leds %d",
@@ -1631,7 +1644,6 @@ static void game_flash_clear(void);
 static uint8_t s_last_frame_valid;
 
 static bool s_usb;  // USB power, from the VBUS pin's digital level (updated every loop pass)
-static bool s_radio;  // BLE and the network started (see radio_start)
 static bool on_usb(void) { return s_usb; }
 
 // Radio-start faults. The guard (diag.c) catches a radio start that hasn't finished in 6 s (libphy polling
@@ -3694,6 +3706,7 @@ static void radio_start(void)
     ESP_LOGI(TAG, "radio on (%s)", PWR_NAME[s_pwr]);
     diag_radio(DIAG_RADIO_START);  // (arms the guard: see diag.h)
     ble_init(name);
+    scan_apply();
     diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
     mesh_init(on_mesh_ev);

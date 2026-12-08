@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CONFIG_VERSION 5
+#define CONFIG_VERSION 6
 // Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
 #define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 
@@ -35,9 +35,16 @@ typedef struct __attribute__((packed)) {
     uint16_t dim_min;             // 40 10 % brightness (31)
     uint16_t auto_off_min;        // 42 auto-off: dark, still in the game and the network; a tap is back (61)
     uint16_t switch_off_min;      // 44 auto-off becomes off, out of the network (121); not with a countdown running
-} config_t;                       // 46 bytes
+    // Version 6: BLE devices heard (trackers, phones; design/trackers.md). Scanning runs while on or auto-off.
+    uint8_t scan_flags;           // 46 bit0: scan for devices (1), bit1: send what it hears to the network (1)
+    uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100)
+} config_t;                       // 48 bytes
 
-_Static_assert(sizeof(config_t) == 46, "config_t layout is part of the BLE protocol");
+#define CONFIG_SCAN 1
+#define CONFIG_REPORT 2
+#define CONFIG_V5_LEN 46
+
+_Static_assert(sizeof(config_t) == 48, "config_t layout is part of the BLE protocol");
 _Static_assert(__builtin_offsetof(config_t, volume) == 4, "the flags must share byte 3");
 _Static_assert(__builtin_offsetof(config_t, sparse_min) == 38, "config_t layout is part of the BLE protocol");
 #define CONFIG_VOLUME_MAX 125

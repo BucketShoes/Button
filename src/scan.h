@@ -1,0 +1,52 @@
+// BLE devices heard by this button (trackers, phones, headphones, other buttons' legacy adverts), and the
+// scan reports that spread them through the network (design/trackers.md).
+// Each device this button hears gets a slot, 0-255: its index in this button's reports. The index stands for
+// the address until the slot is reused, so a report entry is 2 bytes (index, RSSI), and the address goes in a
+// name record (8 bytes) only when the slot is taken, and now and then after (for anyone who missed it).
+// Each report period the button sends what changed: a device heard for the first time, its peak RSSI moved by
+// 3 dB or more, 10 s without an update while still heard, or gone (not heard for 15 s). However fast a device
+// advertises, it's one entry per period at most.
+// ble.c calls scan_seen from the host task for every advert heard; the game loop (mesh.c) calls the rest.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// What kind of device, from its advert (best effort; 0 until something says).
+enum {
+    SK_UNKNOWN = 0,
+    SK_ITAG = 1,       // name "iTAG..." or service 0xFFE0
+    SK_BUTTON = 2,     // a button's legacy advert (our service UUID)
+    SK_APPLE = 3,      // manufacturer data, company 0x004C
+    SK_SAMSUNG = 4,    // 0x0075
+    SK_MICROSOFT = 5,  // 0x0006
+    SK_GOOGLE = 6,     // 0x00E0, or Fast Pair / Nearby services (0xFE2C, 0xFE9F)
+    SK_NAMED = 7,      // something else that gives a name
+};
+
+// Report item, as carried in a scan frame (and as kept in the relay ring):
+//   u8 len (the bytes after it), u16 origin, u8 seq, u16 time (network ms / 100, low 16 bits: the end of the
+//   window), u8 names, names x (u8 index, u8 info: bits 0-1 address type, 2-7 kind; u8[6] address),
+//   then entries to the end: u8 index, u8 value (bits 0-6: -RSSI dBm, peak over the last 3 s; bit 7: more
+//   than one advert this period; 0: gone).
+#define SCAN_ITEM_MAX 100   // a whole item, len byte included
+#define SCAN_ITEM_HDR 7     // len, origin, seq, time, names
+#define SCAN_NAME_LEN 8
+
+// From ble.c's host task: an advert. button: it carries our service UUID.
+void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint8_t *data, uint8_t len, bool button);
+
+// The settings: scanning at all (ble.c is told separately), sending reports, how often.
+void scan_config(bool scanning, bool report, uint32_t period_ms);
+
+// Game loop: when a report period ends, builds this button's report items and hands each to emit.
+typedef void (*scan_emit_fn)(const uint8_t *item, uint8_t n);
+void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
+
+// Another button's report item went through here: keep its names (for a page that asks for them).
+void scan_take(const uint8_t *item, uint8_t n);
+
+// Names known for list k (0: this button's own; 1 on: other buttons' that have been heard), from index
+// *idx on: up to max records (8 bytes each) into out. Returns the count, and moves *idx past the last one
+// looked at (256: done); -1 when there's no list k.
+int scan_names(int k, uint16_t me, uint16_t *origin, int *idx, uint8_t *out, int max);

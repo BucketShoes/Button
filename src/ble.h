@@ -12,6 +12,9 @@
 
 #define BLE_MSG_MAX 64
 #define BLE_FRAME_MAX 244  // ATT payload with a 247 MTU
+// The network frame type (byte 1) of scan reports (mesh.c): lossy by design, so with the frame queue nearly
+// full they're dropped on arrival, leaving the room for frames that mustn't be (events).
+#define BLE_FRAME_TYPE_SCAN 7
 
 typedef enum { BLE_MSG_COMMAND, BLE_MSG_CONFIG } ble_msg_kind_t;
 
@@ -47,6 +50,10 @@ void ble_publish_config(const void *p, size_t n);  // read value + notify subscr
 int ble_connections(void);
 // This task gets a notification (xTaskNotifyGive) whenever a network event is queued.
 void ble_set_notify_task(void *task);
+// Scanning for BLE devices (trackers, phones; scan.c): a passive scan on 1M that runs whenever nothing
+// else is using the scanner, while not slow (off). The Coded scans for buttons still come every 15 s or
+// so, and take in 1M adverts too while scanning is on.
+void ble_set_scan(bool on);
 void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s, +6 dBm; no Coded adverts or scanning,
                                // so no button links; phone links asked for 400-500 ms. false: legacy 100 ms +
                                // Coded 500 ms, +9 dBm, phone links 30-50 ms (1M) or 80-100 ms (Coded)

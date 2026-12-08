@@ -44,6 +44,10 @@
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .dev-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .dev-list .dv { padding: 3px 0; border-bottom: 1px solid rgba(128, 128, 128, .2); }
+  .dev-list .dk { font-weight: 600; }
+  .dev-list .near { font-weight: 600; }
   .tl-grid { display: grid; grid-template-columns: 84px 1fr; margin: 6px 0; }
   .tl-names { overflow: hidden; }
   .tl-nm { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
@@ -218,6 +222,23 @@
         (about 13 s) and they become a line, numbered in the order shown here; a button held to the reset alone leaves its
         line. Four taps on a button shows its line and place.</p>
     </details>
+    <details id="dev-d">
+      <summary>Devices heard <span id="dev-count" class="note"></span></summary>
+      <div class="row">
+        <select id="dev-kind">
+          <option value="">All kinds</option><option value="1">iTags</option><option value="2">Buttons</option>
+          <option value="3,4,5,6">Phones and the like</option><option value="0,7">Others</option>
+        </select>
+        <label><input type="checkbox" id="dev-gone"> Show gone</label>
+      </div>
+      <div id="dev-list" class="dev-list"></div>
+      <p class="note">What each button hears over Bluetooth (trackers, phones, headphones, other buttons), live: each
+        device's strongest signal on each button that hears it, in dBm (closer to 0 is nearer), strongest first, with how
+        long ago where it's more than a few seconds. "×" means it advertised more than once in a period (an iTag does
+        for a while after its button is pressed). A device not heard for 15 s is gone from that button; its last reading is
+        kept. Phones change their address every 15 minutes or so, so one phone shows up as a new device each time.
+        Scanning is set in each button's settings.</p>
+    </details>
     <details id="tl-d">
       <summary>Timeline <span id="tl-count" class="note"></span></summary>
       <div class="row">
@@ -316,6 +337,9 @@
         <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
         <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
+        <label title="Listens for Bluetooth devices (trackers, phones, headphones, other buttons) while on or auto-off. Uses more battery: the radio receives nearly all the time.">Scan for devices</label><input type="checkbox" class="f-scan">
+        <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
+        <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
         that doesn't capture flips the team for the next press. Durations take effect at
@@ -356,7 +380,7 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 5, CONFIG_LEN = 46, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 6, CONFIG_LEN = 48, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
              GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21 };
@@ -625,7 +649,9 @@ const lines = {
     this.render();
   },
 };
-// Version 5; version 4 (still in older logs, and from buttons not yet updated) is read too.
+// Version 6 (5 with the scan settings on the end); 4 and 5 (still in older logs, and from buttons not yet
+// updated) are read too.
+const configOk = d => d.length >= ({ 4: 46, 5: 46, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
 function parseConfig(dv) {
   const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
@@ -642,6 +668,8 @@ function parseConfig(dv) {
     name: new TextDecoder().decode(new Uint8Array(name)),
     // minutes: half the LEDs, dim, auto-off, off (0 = never)
     idle: [0, 1, 2, 3].map(i => v4 ? dv.getUint8(o[3] + i) : dv.getUint16(o[3] + 2 * i, true)),
+    // bit0 scan for devices, bit1 send them to the network; how often, in 100 ms (before version 6: the defaults)
+    scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 3, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
   };
 }
 function encodeConfig(c) {
@@ -654,6 +682,7 @@ function encodeConfig(c) {
   const name = new TextEncoder().encode(c.name).slice(0, 15);
   new Uint8Array(b, 22, 16).set(name);
   (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
+  dv.setUint8(46, c.scan ?? 3); dv.setUint8(47, c.reportDs || 10);
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -692,6 +721,7 @@ const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 // walking out of its range. What an admin does is an event too, from this page's own origin: sent through the
 // active link and passed on like any other, so it can't be lost or happen twice.
 const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6;
+const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10;  // devices heard (design/trackers.md); 8 (mute) is between buttons
 const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
 const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
@@ -767,6 +797,7 @@ const net = {
   sendSummary(link) {
     timeline.sendSummary(link);
     admin.send(true);
+    devices.askNames(link);
   },
 
   onItems(dv) {
@@ -1026,7 +1057,7 @@ const timeline = {
       case EV.BOOT: return `started (${RESET_REASON[u8(0)] || "reset " + u8(0)})`;
       case EV.JUMP: return `network time jumped ${(d.getUint32(0, true) / 1000).toFixed(1)} s`;
       case EV.SETTINGS: {
-        if (n < CONFIG_LEN || (u8(0) !== CONFIG_VERSION && u8(0) !== 4)) return "settings";
+        if (!configOk(e.d)) return "settings";
         const c = parseConfig(d);
         return `settings: ${["teams only", "one timer", "two timers"][c.mode] || "mode " + c.mode}, hold ${(c.holdMs / 1000).toFixed(1)} s`;
       }
@@ -1159,7 +1190,7 @@ const TL = (() => {
           }
           break;
         case EV.SETTINGS:
-          if (d.length >= CONFIG_LEN && (d[0] === CONFIG_VERSION || d[0] === 4)) {
+          if (configOk(d)) {
             cfg = parseConfig(new DataView(d.buffer, d.byteOffset, d.byteLength));
             if (s) { s.mode = cfg.mode; s.up = !!cfg.countUp; }
           }
@@ -1211,6 +1242,104 @@ const reach = {
   },
   has(id) { return this.set.has(id); },
 };
+
+// ---- devices heard (design/trackers.md) ----------------------------------------------------
+// Every scanning button gives each device it hears an index of its own (0-255) and reports index and RSSI; the
+// address comes in a name record when the index is taken, and now and then after. Reports aren't events: they
+// come in live on the active link and aren't kept. A device is matched across buttons by its address.
+const DEV_KIND = ["", "iTag", "button", "Apple", "Samsung", "Microsoft", "Google", "named"];
+const DEV_GONE_MS = 60000;  // a device none of the buttons has heard for this long is hidden (unless "Show gone")
+const devices = {
+  origins: new Map(),  // origin -> { names: Map(idx -> {key, info}), vals: Map(idx -> {dbm (null: gone), multi, t}) }
+  askedAt: 0,
+  // An address as people write it: on the air (and in the records) it's the other way round.
+  key: (b, o) => [5, 4, 3, 2, 1, 0].map(k => b.getUint8(o + k).toString(16).toUpperCase().padStart(2, "0")).join(":"),
+  org(origin) {
+    let r = this.origins.get(origin);
+    if (!r) this.origins.set(origin, r = { names: new Map(), vals: new Map() });
+    return r;
+  },
+  name(r, dv, o) {  // a name record: u8 index, u8 info, u8[6] address
+    const idx = dv.getUint8(o), info = dv.getUint8(o + 1), key = this.key(dv, o + 2), had = r.names.get(idx);
+    if (had && had.key !== key) r.vals.delete(idx);  // the index went to another device
+    r.names.set(idx, { key, info });
+  },
+  onScan(dv) {
+    const nowDs = net.now() === null ? null : Math.floor(net.now() / 100) & 0xffff, t0 = performance.now();
+    let unknown = false;
+    for (let o = 6; o < dv.byteLength;) {
+      const n = 1 + dv.getUint8(o);
+      if (n < 7 || o + n > dv.byteLength) break;
+      const r = this.org(dv.getUint16(o + 1, true)), names = dv.getUint8(o + 6);
+      let age = nowDs === null ? 0 : ((nowDs - dv.getUint16(o + 4, true)) & 0xffff) * 100;
+      if (age > 60000) age = 0;  // (clocks not agreed yet)
+      let p = o + 7;
+      for (let k = 0; k < names && p + 8 <= o + n; k++, p += 8) this.name(r, dv, p);
+      for (; p + 2 <= o + n; p += 2) {
+        const idx = dv.getUint8(p), v = dv.getUint8(p + 1);
+        r.vals.set(idx, { dbm: v ? -(v & 127) : null, multi: !!(v & 128), t: t0 - age });
+        if (!r.names.has(idx)) unknown = true;
+      }
+      o += n;
+    }
+    // Indexes from before this page came: the button it's linked to has the names it's seen (its own, and those in
+    // the others' reports).
+    if (unknown && t0 - this.askedAt > 15000 && net.active) this.askNames(net.active);
+  },
+  onNames(dv) {
+    if (dv.byteLength < 8) return;
+    const r = this.org(dv.getUint16(6, true));
+    for (let o = 8; o + 8 <= dv.byteLength; o += 8) this.name(r, dv, o);
+  },
+  askNames(link) {
+    this.askedAt = performance.now();
+    const [f] = frame(F_NAMEREQ, 0);
+    link.write(f).catch(() => {});
+  },
+  // Rows: one per address, with what each button last had of it.
+  rows() {
+    const by = new Map(), now = performance.now();
+    for (const [origin, r] of this.origins) {
+      for (const [idx, v] of r.vals) {
+        const nm = r.names.get(idx), key = nm ? nm.key : `${hex4(origin)}#${idx}`;
+        let row = by.get(key);
+        if (!row) by.set(key, row = { key, info: nm ? nm.info : null, seen: [] });
+        if (nm && row.info === null) row.info = nm.info;
+        row.seen.push({ origin, ...v, age: now - v.t });
+      }
+    }
+    for (const row of by.values()) {
+      row.seen.sort((a, b) => (b.dbm ?? -999) - (a.dbm ?? -999) || a.age - b.age);
+      row.best = row.seen.find(s => s.dbm !== null);
+      row.live = row.seen.some(s => s.dbm !== null && s.age < DEV_GONE_MS);
+    }
+    return [...by.values()];
+  },
+  render() {
+    const rows = this.rows(), live = rows.filter(r => r.live);
+    const kinds = live.reduce((m, r) => (m[r.info >> 2] = (m[r.info >> 2] || 0) + 1, m), {});
+    document.getElementById("dev-count").textContent = rows.length
+      ? `${live.length} now${kinds[1] ? `, ${kinds[1]} iTag${kinds[1] > 1 ? "s" : ""}` : ""}` : "";
+    if (!document.getElementById("dev-d").open) return;
+    const want = document.getElementById("dev-kind").value, gone = document.getElementById("dev-gone").checked;
+    const show = rows.filter(r => (gone || r.live) && (!want || want.split(",").includes(String(r.info === null ? 0 : r.info >> 2))))
+      .sort((a, b) => b.live - a.live || (b.best ? b.best.dbm : -999) - (a.best ? a.best.dbm : -999));
+    const bname = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
+    const ago = ms => ms < 3000 ? "" : ms < 120000 ? ` ${Math.round(ms / 1000)} s` : ` ${Math.round(ms / 60000)} min`;
+    const html = show.slice(0, 300).map(r => {
+      const kind = r.info === null ? "?" : DEV_KIND[r.info >> 2] || "", kb = r.info !== null && r.info >> 2 === 2;
+      // A button's own advert: its node id is the address's last two bytes.
+      const label = kb ? `button ${escHtml(bname(parseInt(r.key.slice(12, 14) + r.key.slice(15), 16)))}` : escHtml(kind);
+      const seen = r.seen.map(s => `<span class="${s === r.best ? "near" : ""}">${escHtml(bname(s.origin))} ${s.dbm === null ? "gone" : s.dbm}${s.multi ? "×" : ""}<span class="note">${ago(s.age)}</span></span>`).join(" · ");
+      return `<div class="dv${r.live ? "" : " muted"}"><span class="dk">${label}</span> <code>${escHtml(r.key)}</code><br>${seen}</div>`;
+    }).join("") || `<p class="note">${net.up().length ? "Nothing heard yet." : "Not connected."}</p>`;
+    const el = document.getElementById("dev-list");
+    if (el.innerHTML !== html) el.innerHTML = html;
+  },
+};
+setInterval(() => devices.render(), 1000);
+for (const id of ["dev-d", "dev-kind", "dev-gone"])
+  document.getElementById(id).addEventListener(id === "dev-d" ? "toggle" : "change", () => devices.render());
 
 const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -1294,6 +1423,12 @@ class Link {
         break;
       case F_ITEMS:
         if (this === net.active) net.onItems(dv);
+        break;
+      case F_SCAN:
+        if (this === net.active) devices.onScan(dv);
+        break;
+      case F_NAMES:
+        if (this === net.active) devices.onNames(dv);
         break;
     }
   }
@@ -1580,6 +1715,9 @@ class Btn {
     $(e, ".f-sounds").value = c.soundSet;
     $(e, ".f-led").value = Math.round(c.ledLevel / 2.55);
     $(e, ".f-awake").checked = c.awake;
+    $(e, ".f-scan").checked = !!(c.scan & 1);
+    $(e, ".f-report").checked = !!(c.scan & 2);
+    $(e, ".f-period").value = c.reportDs / 10;
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -1608,6 +1746,8 @@ class Btn {
       dur: [d0, d1], colour: [$(e, ".f-col0").value, $(e, ".f-col1").value], name: $(e, ".f-name").value.trim(),
       volume: Math.round(+$(e, ".f-vol").value), ledLevel: Math.round(+$(e, ".f-led").value * 2.55),
       awake: $(e, ".f-awake").checked,
+      scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0),
+      reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }

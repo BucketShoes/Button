@@ -72,6 +72,8 @@ void config_defaults(config_t *c)
     c->dim_min = 31;
     c->auto_off_min = 61;
     c->switch_off_min = 121;
+    c->scan_flags = CONFIG_SCAN | CONFIG_REPORT;
+    c->report_ds = 10;
 }
 
 void config_sanitise(config_t *c)
@@ -83,6 +85,9 @@ void config_sanitise(config_t *c)
     if (c->initial_owner > 2) c->initial_owner = 0;
     if (c->default_capture > 2) c->default_capture = 0;
     c->spare = 0;
+    c->scan_flags &= CONFIG_SCAN | CONFIG_REPORT;
+    if (c->report_ds < 1) c->report_ds = 10;
+    if (c->report_ds > 100) c->report_ds = 100;
 #define IDLE_CLAMP(f)     if (c->f > CONFIG_IDLE_MAX_MIN) c->f = CONFIG_IDLE_MAX_MIN
     IDLE_CLAMP(sparse_min);
     IDLE_CLAMP(dim_min);
@@ -126,6 +131,10 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
+    } else if (ver == 5 && len == CONFIG_V5_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V5_LEN);  // version 6 added the scan settings at the end: they keep their defaults
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 5, scan settings defaulted)");
     } else if ((ver == 3 || ver == 4) && len == sizeof(config_v4_t)) {
         config_from_v4(c, &tmp.v4, true);
         if (ver == 3) c->volume = (uint8_t)((c->volume * 100 + 127) / 255);  // 0..255 -> percent, the same loudness

@@ -2,10 +2,15 @@
 
 This is a running log of what's planned, what's an idea, and what we've decided. Newest decisions go at the
 top of their section. The detailed designs are in `design/`: `ble-network.md`, `lines-timeline.md`,
-`power-lifecycle.md`, `audio.md` and `wifi.md`.
+`power-lifecycle.md`, `audio.md`, `wifi.md` and `trackers.md`.
 
 ## Done
 
+- **Devices heard, first stage** (`design/trackers.md`): every button scans 1M continuously (on and auto-off) for
+  BLE devices (iTags, phones, other buttons), reports what changed each second as slot and RSSI (the address once,
+  in a name record), and the reports reach every button over one link each (copies muted, unmuted when the way
+  changes); a live "Devices heard" table in the page. Settings per button: scan, send, how often. Not yet: the map,
+  the flash log, FTM, firmware use.
 - **Lines (tug-of-war, forge-a-path):** a team can take a button only next to one it owns or at its end, with
   retake and advance times on the network clock; formed from the page or by holding several buttons to the reset.
   See `design/lines-timeline.md`.

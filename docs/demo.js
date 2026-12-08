@@ -273,6 +273,72 @@
     }
   }
 
+  // Devices heard (design/trackers.md): a field 100 m across with the buttons on it, and devices walking about:
+  // iTags (every 3.5 s, fixed addresses), phones (often, with addresses that change every few minutes) and the
+  // buttons' own adverts. Each button reports every second what changed, as the firmware does: its own index per
+  // device, a name record when an index is taken, the peak RSSI (from the distance, with fading). The page gets
+  // every button's reports over its active link, as the network would bring them.
+  const POS = { 0xB001: [15, 50], 0xB002: [50, 15], 0xB003: [85, 50], 0xB004: [50, 85], 0xB005: [95, 95] };
+  const rnd = n => Math.floor(Math.random() * n);
+  const addrOf = random => { const a = Array.from({ length: 6 }, () => rnd(256)); if (random) a[5] = a[5] & 0x3f | 0x40; return a; };
+  const field = [];
+  for (let i = 0; i < 12; i++) field.push({ addr: addrOf(false), info: 1 << 2, x: rnd(100), y: rnd(100), every: 3500 });
+  for (let i = 0; i < 25; i++)
+    field.push({ addr: addrOf(true), info: 1 | (i % 3 ? 3 : 6) << 2, x: rnd(100), y: rnd(100), every: 300, rot: 120000 + rnd(180000), born: performance.now() });
+  for (const d of DEMOS) field.push({ addr: [d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40], info: 2 << 2, x: POS[d.id][0], y: POS[d.id][1], every: 125, id: d.id });
+  const scanQ = [];  // report items, as on the air, for the page: {at, n (a running count), bytes}
+  let scanN = 0;
+  const reporters = new Map(DEMOS.map(d => [d.id, { idx: new Map(), names: [], devs: [], seq: rnd(256) }]));
+  setInterval(() => {
+    const now = performance.now();
+    for (const f of field) {
+      if (f.id) continue;
+      f.dir = (f.dir ?? Math.random() * 6.3) + (Math.random() - 0.5) * 0.8;
+      f.x = Math.min(100, Math.max(0, f.x + Math.cos(f.dir) * 1.5)); f.y = Math.min(100, Math.max(0, f.y + Math.sin(f.dir) * 1.5));
+      if (f.rot && now - f.born > f.rot) { f.addr = addrOf(true); f.born = now; }  // a phone's new address: a new device
+    }
+    for (const d of DEMOS) {
+      const r = reporters.get(d.id), [bx, by] = POS[d.id], names = [], entries = [];
+      for (const f of field) {
+        if (f.id === d.id) continue;
+        const key = f.addr.join(",");
+        let i = r.idx.get(key);
+        const dist = Math.max(1, Math.hypot(f.x - bx, f.y - by)), rssi = Math.round(-45 - 25 * Math.log10(dist) - Math.random() * 10);
+        const heard = rssi > -97 && Math.random() < Math.min(1, 1000 / f.every);
+        if (heard && i === undefined) {
+          i = r.devs.length < 256 ? r.devs.length : r.devs.findIndex(x => now - x.last > 60000);
+          if (i < 0) continue;
+          for (const [k, v] of r.idx) if (v === i) r.idx.delete(k);
+          r.idx.set(key, i);
+          r.devs[i] = { addr: f.addr.slice(), info: f.info, last: now, sent: 0, sentAt: 0 };
+          names.push(i);
+        }
+        if (i === undefined) continue;
+        const dv = r.devs[i];
+        if (heard) {
+          dv.last = now;
+          const v = Math.min(127, -rssi);
+          if (!dv.sent || Math.abs(v - (dv.sent & 127)) >= 3 || now - dv.sentAt > 10000) {
+            dv.sent = v | (f.every < 500 ? 128 : 0); dv.sentAt = now; entries.push([i, dv.sent]);
+          }
+        } else if (dv.sent && now - dv.last > 15000) { dv.sent = 0; entries.push([i, 0]); }
+      }
+      // Items of 100 bytes at most: header, names, entries (as src/scan.c).
+      const t16 = Math.floor(netMs() / 100) & 0xffff;
+      let body = [], nn = 0;
+      const flush = () => {
+        const b = [0, ...u16(d.id), r.seq++ & 255, ...u16(t16), nn, ...body];
+        b[0] = b.length - 1;
+        scanQ.push({ at: now, n: ++scanN, bytes: Uint8Array.from(b) });
+        body = []; nn = 0;
+      };
+      for (const i of names) { if (7 + body.length + 8 > 100) flush(); body.push(i, r.devs[i].info, ...r.devs[i].addr); nn++; }
+      for (const [i, v] of entries) { if (7 + body.length + 2 > 100) flush(); body.push(i, v); }
+      flush();
+    }
+    while (scanQ.length && now - scanQ[0].at > 10000) scanQ.shift();
+  }, 1000);
+
   // A simulated direct connection to one of the buttons: its network characteristic sends the network's
   // events to an active page, heartbeats to a passive one.
   function makeDevice(sim) {
@@ -316,6 +382,12 @@
             for (const [o] of log) evPos.set(o, evHave.get(o) || 0);
             evReady = true;
           }
+        } else if (type === F_NAMEREQ) {
+          // Every button's names, as the button the page is linked to has them from the reports.
+          for (const [id, r] of reporters) {
+            const recs = r.devs.flatMap((x, i) => x ? [i, x.info, ...x.addr] : []);
+            for (let k = 0; k < recs.length; k += 8 * 20) namesQ.push(Uint8Array.from([...u16(id), ...recs.slice(k, k + 8 * 20)]));
+          }
         } else if (type === F_LOGREQ) {
           const from = v.getUint32(6, true);
           for (const [o, list] of log) evPos.set(o, from === 1 ? 0 : snapBefore(list, from || Infinity));
@@ -327,6 +399,8 @@
     // inside 32 bits, so the low bits are the whole time).
     const evHave = new Map(), evPos = new Map();
     let evReady = false;
+    const namesQ = [];
+    let scanAt = 0;  // the last report item sent (by its running count)
     const snapBefore = (list, t) => {  // just before the latest snapshot at or before t (or the first)
       const snaps = list.filter(e => e.type === EV.SNAP);
       const s = snaps.filter(e => e.t <= t).pop() || snaps[0];
@@ -389,6 +463,23 @@
           }
           net.notify(f);
         }
+        const send = (type, parts) => {
+          const [f, dv] = frame(type, parts.reduce((n, p) => n + p.length, 0));
+          dv.setUint32(2, netMs() >>> 0, true);
+          let o = 6;
+          for (const p of parts) { f.set(p, o); o += p.length; }
+          net.notify(f);
+        };
+        while (namesQ.length) send(F_NAMES, [namesQ.shift()]);
+        let parts = [], n = 0;
+        for (const q of scanQ) {
+          if (q.n <= scanAt) continue;
+          if (n + q.bytes.length > 238) { send(F_SCAN, parts); parts = []; n = 0; }
+          parts.push(q.bytes); n += q.bytes.length; scanAt = q.n;
+        }
+        if (parts.length) send(F_SCAN, parts);
+      } else {
+        scanAt = scanN;  // (a passive link gets none; made active, it starts from now)
       }
       if (now - lastHb > 1000) {
         lastHb = now;

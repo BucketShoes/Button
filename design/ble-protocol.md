@@ -26,7 +26,7 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 |---|---|---|
 | 1 | service | |
 | 2 | state (36 bytes) | read, notify (5 Hz on, 1 Hz off) |
-| 3 | config (46 bytes) | read, write, notify (on change) |
+| 3 | config (48 bytes) | read, write, notify (on change) |
 | 4 | command | write |
 | 5 | link (9 bytes) | read |
 | 6 | network frames | write, write without response, notify |
@@ -121,7 +121,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | config version (5); writes with a different version are ignored. A saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
+| 0 | u8 | config version (6); writes with a different version are ignored. A saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
@@ -135,10 +135,12 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 40 | u16 | idle minutes to 10 % brightness (31) |
 | 42 | u16 | idle minutes to auto-off (61; 11 at most with a low battery) |
 | 44 | u16 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
+| 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on) |
+| 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
 
-Version 4 (the page still reads it, from older logs and buttons not yet updated) had a byte each for count up (3), show numbers (4), owner after reset (5) and first capture (6), then volume (7), hold ms (8), LED brightness (10), debug options (11, bit0 awake LED), durations (12), colours (20), name (26), and a byte each for the idle times (42–45).
+Version 5 was version 6 without bytes 46–47. Version 4 (the page still reads it, from older logs and buttons not yet updated) had a byte each for count up (3), show numbers (4), owner after reset (5) and first capture (6), then volume (7), hold ms (8), LED brightness (10), debug options (11, bit0 awake LED), durations (12), colours (20), name (26), and a byte each for the idle times (42–45).
 
 - **Mode or direction changes:** the game resets.
 - **Other changes:** they take effect at once only if nothing has happened since the last reset.
@@ -212,7 +214,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request (4 was the summary, no longer used) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
@@ -230,6 +232,17 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   whenever it makes a link active, and gets events only after that. From then on each side sends the other whatever
   it has that's newer, oldest first.
 - **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
+- **Scan reports:** report items, each starting with its own length, as many as fit: `u8 len` (the bytes after it),
+  `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8 names`, that many name
+  records (`u8 index, u8 info` (bits 0–1 the address type, 2–7 the kind: 0 unknown, 1 iTag, 2 button, 3 Apple,
+  4 Samsung, 5 Microsoft, 6 Google, 7 something else with a name), `u8[6] address` as on air, least significant
+  byte first), then entries to the end: `u8 index, u8 value` (bits 0–6 −RSSI in dBm, the peak over the last 3 s;
+  bit 7 more than one advert this period; 0: gone). An item is 100 bytes at most. Not events: kept in RAM and passed
+  on live (`design/trackers.md`, "Spreading"). Phones get them on the active link.
+- **Mute** (buttons only): entries of `u16 origin, u8 seconds`: "don't send me this origin's reports for that long"
+  (0: send them again). A button sends it when a link brings it a report it already has.
+- **Names request** (phones only): the button sends every device name it knows, its own and those from the others'
+  reports, as **names** frames: `u16 origin`, then name records (as in a report) to the end.
   before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
 
 ### Events
@@ -257,10 +270,10 @@ it's a whole place to start reading from.
 | 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
 | 11 | network time jumped | u32 ms (to take out of a running clock's time) |
 | 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
-| 13 | settings | `config_t` (46 bytes, as characteristic 3) |
+| 13 | settings | `config_t` (48 bytes, as characteristic 3; 46 before version 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
 | 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most) |
-| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 46 bytes), then the data |
+| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
 
