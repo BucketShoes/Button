@@ -142,7 +142,8 @@ From a terminal: `pio run -t upload --upload-port <port>`, then `pio device moni
 `~\.platformio\penv\Scripts\pio.exe`.
 
 Chip options are in `sdkconfig.defaults`; delete the generated `sdkconfig.button` after editing it.
-The flash layout is in `partitions.csv`: a 3 MB app and a 4 MB `audio` partition.
+The flash layout is in `partitions.csv`: two 2 MB app slots (for OTA later; only the first is used), a 1 MB
+`audio` partition, and logs (the timeline, and the tracker sighting log).
 
 <details>
 <summary>Optional: a music clip</summary>

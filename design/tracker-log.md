@@ -164,6 +164,9 @@ Byte fields little-endian; bitstream fields MSB first, packed with no alignment 
   - Write `[2, u32 from sequence]`: the same, then keep streaming as it's written (the start of the realtime form;
     a sync process happens on the realtime version of sending the sightings stream) until `[0]`.
   - Write `[0]` to stop.
+  - From sequence 0: op 1, the oldest there is; op 2, the newest minus N (the lookback window, so the definitions
+    are there). One readout per link at a time; a new request replaces it.
+  - Saved by the page as a file: the sectors in sequence order, 4096 bytes each (what wasn't sent, as erased: 0xFF).
 - **The check (page):** a "Tracker log" button with the wake log and radio stats: it reads the log, saves it as a
   file, decodes it (in JS, the decoder the later views will use) and shows a text summary in the same place: sectors
   and runs, time covered, frames, nodes defined (fixed and rotating), the set's size, how many heard per frame, adds
@@ -172,7 +175,8 @@ Byte fields little-endian; bitstream fields MSB first, packed with no alignment 
   by the same JS decoder as they arrive. Ideally a map; a graph over time first, since it's simpler (a map needs the
   buttons' positions): one chart per tracker, a line per button hearing it, with gaps where it isn't heard. Nothing
   else on the page.
-- **Format tests:** a Python decoder written from this spec, checking logs from the firmware: the structure, and
+- **Format tests:** a Python decoder written from this spec (`tools/tracker_log.py`, which also writes every
+  sighting as CSV), checking logs from the firmware: the structure, and
   cases covering more than 16 new in a frame, dropout and re-adding within and beyond the window, a refresh at the
   window's edge, re-listing in a header, a full sector, a run cut by a reboot, the ring wrapping.
 

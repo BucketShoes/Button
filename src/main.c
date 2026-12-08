@@ -60,6 +60,7 @@
 #include "mesh.h"
 #include "stats.h"
 #include "tlog.h"
+#include "track.h"
 #include "config.h"
 #include "display.h"
 #include "leds.h"
@@ -3780,6 +3781,7 @@ void app_main(void)
     // starts from 0: on from the newest logged event instead, so this button's events stay in order.
     int64_t newest_logged = tlog_init();
     if (newest_logged) mesh_time_floor(newest_logged + 1);
+    track_init();
     over_restore();  // (before the first reading)
     bool new_firmware = config_firmware_changed();
     if (new_firmware) {
@@ -4052,7 +4054,11 @@ void app_main(void)
         if (!s_radio && !s_radio_block && s_pwr != PWR_PEEK && batt_level() < BATT_DEAD &&
             (int32_t)(now - s_radio_not_before) >= 0)
             radio_start();
+        // Tracker scanning and its log: while on or in auto-off, with the radio up.
+        bool tracking = s_radio && (s_pwr == PWR_ON || s_pwr == PWR_AUTO);
+        track_set_on(tracking);
         if (s_radio) {
+            ble_set_tracking(tracking);
             ble_service(now);
             mesh_tick(now);
             stats_power(s_pwr == PWR_AUTO ? STATS_AUTO : s_pwr == PWR_OFF ? STATS_OFF : STATS_ON, s_usb_lock_held);

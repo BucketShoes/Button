@@ -26,6 +26,7 @@ void mesh_flush(void);
 void mesh_set_off(bool off);
 uint32_t mesh_net_ms(void);  // the low 32 bits, as on air (as of the last mesh_tick)
 int64_t mesh_net_ms64(void);  // the whole thing, now
+int64_t mesh_net_off(void);   // network time - local ms (esp_timer)
 // At every start, before anything else uses network time. keep: carry it on (not after a power-on).
 void mesh_time_init(bool keep);
 // Moves network time forward to t if it's behind (after a power-on: to just after the newest logged

@@ -123,6 +123,9 @@
   .l-vol.boost output { color: var(--warn); font-weight: 600; }
   input.f-vol.boost { accent-color: var(--warn); }
   .wlog { font: 10px/1.4 ui-monospace, Consolas, monospace; white-space: pre; overflow-x: auto; margin: 4px 0 0; color: var(--muted); }
+  .trk-chart svg { display: block; width: 100%; height: 70px; }
+  .trk-grid { stroke: var(--muted); stroke-opacity: .25; }
+  .trk-ax { font-size: 8px; fill: var(--muted); }
   .card .net { font-size: 13px; margin: 2px 0 6px; }
   .card .row.head { flex-wrap: nowrap; }
   .card .head .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -239,6 +242,16 @@
         ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
+  <section id="trk" class="card" hidden>
+    <h3>Trackers</h3>
+    <div class="row"><button id="trk-live">Live RSSI</button><button id="trk-open">Open saved log</button>
+      <input type="file" id="trk-file" accept=".bin" hidden><span id="trk-st" class="note"></span></div>
+    <div id="trk-key" class="note"></div>
+    <div id="trk-charts"></div>
+    <pre id="trk-sum" class="wlog" hidden></pre>
+    <p class="note">Live RSSI: every device the directly connected buttons hear, the 16 strongest over the last 5 minutes,
+      a line per button (gaps where it wasn't heard). A button's whole log: "Tracker log" in its Advanced section.</p>
+  </section>
   <h3 class="sect" id="det-title" hidden>Each button</h3>
   <div id="cards"></div>
   <div class="pageopts">
@@ -286,7 +299,7 @@
       <div class="net muted"></div>
       <div class="fw muted"></div>
       <div class="diag muted"></div>
-      <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="stats" title="Wakes, awake time, network traffic and an airtime estimate since the start, by power state (on, auto-off, off: with no phone or USB host connected) and the time with a phone or USB host. Read over a direct link.">Radio stats</button><button data-op="wlogcopy" class="wlog-copy" hidden title="Copy this, with the links, firmware and battery lines above it">Copy</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
+      <div class="row"><button data-op="wakes" title="Every start of this button (resets and deep-sleep wakes) since it was last powered up, newest first: what started it, what it found, what it did. Read over a direct link.">Wake log</button><button data-op="stats" title="Wakes, awake time, network traffic and an airtime estimate since the start, by power state (on, auto-off, off: with no phone or USB host connected) and the time with a phone or USB host. Read over a direct link.">Radio stats</button><button data-op="trklog" title="This button's tracker sighting log (every device it heard): read over a direct link, saved as a file, and summarised here.">Tracker log</button><button data-op="wlogcopy" class="wlog-copy" hidden title="Copy this, with the links, firmware and battery lines above it">Copy</button><button data-op="wakeshide" class="wlog-hide" hidden>Hide</button><span class="wstat note"></span></div>
       <pre class="wlog" hidden></pre>
       <div class="grid">
         <label>Name</label><input class="f-name" maxlength="15" placeholder="(default)">
@@ -354,7 +367,7 @@
 "use strict";
 // ---- protocol (see design/ble-protocol.md) --------------------------------
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
-const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
+const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a"), CHR_TRACK = uuid("b");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 4, CONFIG_VERSION = 5, CONFIG_LEN = 46, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
@@ -1506,6 +1519,7 @@ class Btn {
         case "reconnect": return reconnect(this);
         case "wakes": return this.showWakes();
         case "stats": return this.showWakes(true);
+        case "trklog": return trkDownload(this);
         case "wakeshide": $(e, ".wlog").hidden = $(e, ".wlog-hide").hidden = $(e, ".wlog-copy").hidden = true; return;
         case "wlogcopy": return this.copyLog();
       }
@@ -1915,6 +1929,7 @@ function tick() {
   reach.update();
   const all = [...buttons.values()], live = all.filter(x => x.live());
   document.getElementById("game").hidden = document.getElementById("det-title").hidden = !net.links.size && !all.length;
+  document.getElementById("trk").hidden = !net.links.size && !new URLSearchParams(location.search).has("trackers");
   document.getElementById("all-count").textContent = `(${live.length} in network)`;
   renderLinks();
   const gp = live.filter(x => x.state.gamePaused).length;
@@ -1995,5 +2010,6 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 </script>
 <script src="timeline.js"></script>
 <script src="battery.js"></script>
+<script src="trackerlog.js"></script>
 </body>
 </html>

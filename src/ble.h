@@ -63,3 +63,10 @@ void ble_drop(uint16_t conn);
 // run differently (parameters, and later PHY), so nothing is decided from who connected to whom.
 enum { LINK_UNKNOWN = 0, LINK_BUTTON = 1, LINK_PHONE = 2 };
 void ble_set_link_kind(uint16_t conn, int kind);
+
+// The tracker scan (track.h): on while logging is on. From the game loop.
+void ble_set_tracking(bool on);
+// The tracker log's readout (from the logging task): a notification on characteristic 11 (0, or BLE_HS_ENOMEM:
+// later), and the most one can carry on this link.
+int ble_track_notify(uint16_t conn, const uint8_t *p, size_t n);
+size_t ble_track_chunk(uint16_t conn);

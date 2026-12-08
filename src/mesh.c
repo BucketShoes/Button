@@ -107,6 +107,7 @@ static inline void wr32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] 
 
 uint32_t mesh_net_ms(void) { return (uint32_t)((int64_t)s_now + s_net_off); }
 int64_t mesh_net_ms64(void) { return esp_timer_get_time() / 1000 + s_net_off; }
+int64_t mesh_net_off(void) { return s_net_off; }
 
 void mesh_time_init(bool keep)
 {
