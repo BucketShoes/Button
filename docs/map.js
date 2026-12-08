@@ -258,7 +258,7 @@ const map = (() => {
   // fresh (a button resends a value at least every 10 s while it hears the device; older than that, it has missed
   // adverts, and the reading fades out over a few seconds until "gone" at 15 s).
   // Shown easing towards that: in about half a second when the loudest reading is strong, a few seconds when weak.
-  const DEV_1M_DBM = -70, DEV_EXP = 2.5;          // path loss: dBm at 1 m, exponent
+  const DEV_1M_DBM = -65, DEV_EXP = 2.5;          // path loss: dBm at 1 m, exponent
   const DEV_FRESH_MS = 12000, DEV_FADE_MS = 6000;  // full weight while resent on time; then fading
   const devShow = new Map();  // key -> {x, y, t (shown, as of t), sx, sy (solved)}
   const devDist = dbm => Math.min(80, Math.max(0.5, Math.pow(10, (DEV_1M_DBM - dbm) / (10 * DEV_EXP))));
