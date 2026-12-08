@@ -14,6 +14,7 @@
 #include "scan.h"
 
 #define FTM_CHANNEL 11  // clear of BLE's advertising channels (37 at 2402, 38 at 2426, 39 at 2480 MHz)
+#define FTM_HOME_CHANNEL 1  // the station's own channel between sessions: not FTM_CHANNEL (see ftm.c, on_wifi)
 
 // Place modes (the place event, design/ble-protocol.md): where a node is, as the page set it.
 enum { PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2 };
