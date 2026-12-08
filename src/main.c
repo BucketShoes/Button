@@ -1242,6 +1242,7 @@ enum {
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
     OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (bit0: lat/lon given), i32 lat, i32 lon (1e-7 degrees): kept, and logged
     OP_RANGE_AT = 23,    // u32 network ms: a full FTM round at that time (every node, so it goes to all)
+    OP_FTM_OFFSET = 24,  // i16 cm: this node's own share of every FTM range it's in (calibrated in a pile): kept, logged
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -2394,7 +2395,8 @@ enum {
     EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
     EV_CONFIRM = 18,  // u16 id, u8 n, n x u16: its proposal won, and this is the line, final (latecomers included)
     EV_PLACE = 19,    // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_FTM), i32 lat, i32 lon (1e-7 degrees),
-                      // u8[6] its Wi-Fi SoftAP MAC (the FTM responder's): where the map has it (design/map.md)
+                      // u8[6] its Wi-Fi SoftAP MAC (the FTM responder's), i16 its FTM offset (cm, taken off every
+                      // range it's in, by the page): where the map has it (design/map.md)
 };
 enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define ADMIN_DIRECT 0xFFFF  // a command from a page connected straight to the characteristic
@@ -2451,14 +2453,16 @@ typedef struct __attribute__((packed)) {
     int32_t lat, lon;
 } place_t;
 static place_t s_place;
+static int16_t s_ftm_offset;  // cm (NVS "ftmcal"): ranges are reported raw; the page takes this off
 static void tl_place(void)
 {
-    uint8_t b[16];
+    uint8_t b[18];
     b[0] = s_place.mode;
     b[1] = (uint8_t)((s_place.flags & PLACE_HAS_POS) | (s_cfg.scan_flags & CONFIG_FTM ? PLACE_FTM : 0));
     wr32le(b + 2, (uint32_t)s_place.lat);
     wr32le(b + 6, (uint32_t)s_place.lon);
     ftm_softap_mac(b + 10);
+    wr16le(b + 16, (uint16_t)s_ftm_offset);
     tl_put(EV_PLACE, b, sizeof b);
 }
 static void tl_line(void)
@@ -3017,6 +3021,14 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             s_place.lon = (int32_t)rd_u32(d + 7);
             config_blob_save("place", &s_place, sizeof s_place);
             ftm_self_mode(s_place.mode);
+            tl_place();
+        }
+        break;
+    case OP_FTM_OFFSET:
+        if (n >= 3) {
+            s_ftm_offset = (int16_t)(d[1] | d[2] << 8);
+            config_blob_save("ftmcal", &s_ftm_offset, sizeof s_ftm_offset);
+            ESP_LOGI(TAG, "FTM offset %d cm", s_ftm_offset);
             tl_place();
         }
         break;
@@ -3873,6 +3885,7 @@ void app_main(void)
     }
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     if (!config_blob_load("place", &s_place, sizeof s_place) || s_place.mode > PLACE_MOBILE) memset(&s_place, 0, sizeof s_place);
+    if (!config_blob_load("ftmcal", &s_ftm_offset, sizeof s_ftm_offset)) s_ftm_offset = 0;
     ftm_self_mode(s_place.mode);
     s_intent = (intent_t)config_load_power();
     awake_led_set(s_cfg.awake_led);

@@ -56,6 +56,8 @@ void ble_set_notify_task(void *task);
 void ble_set_scan(bool on);
 // Held (FTM ranging, ftm.c): the device scan stops, and no Coded scan starts, until released.
 void ble_scan_hold(bool hold);
+// Looking for buttons or connecting to one (the Coded scan, or a connect attempt, is under way).
+bool ble_finding(void);
 void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s, +6 dBm; no Coded adverts or scanning,
                                // so no button links; phone links asked for 400-500 ms. false: legacy 100 ms +
                                // Coded 500 ms, +9 dBm, phone links 30-50 ms (1M) or 80-100 ms (Coded)

@@ -1244,6 +1244,8 @@ void ble_set_slow(bool slow)
 
 // ---- network transport, for mesh.c --------------------------------------------
 
+bool ble_finding(void) { return s_connecting || s_scan_kind == SCAN_CODED; }
+
 uint16_t ble_node_id(void) { return s_synced ? s_node_id : 0; }
 
 bool ble_poll_event(ble_ev_t *e) { return s_evq && xQueueReceive(s_evq, e, 0) == pdTRUE; }

@@ -174,6 +174,7 @@ The first byte is the opcode.
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 | 22 | u8 mode, u8 flags, i32 lat, i32 lon | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 lat/lon given (in 1e-7 degrees: a lock, or a free node's saved place). Kept, and logged as a place event |
 | 23 | u32 network ms | a full FTM round at that time (to every node: each works out its own turns) |
+| 24 | i16 cm | this node's FTM offset (its own share of every range it's in, from Calibrate with the nodes in a pile). Kept (NVS), and in its place event; ranges are still reported raw, and the page takes the offsets off |
 
 Sound ids:
 
@@ -283,7 +284,7 @@ it's a whole place to start reading from.
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
-| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 lat/lon given, bit1 can range with FTM), i32 lat, i32 lon (1e-7 degrees), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
+| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 lat/lon given, bit1 can range with FTM), i32 lat, i32 lon (1e-7 degrees), u8[6] its Wi-Fi SoftAP MAC (the FTM responder), i16 its FTM offset in cm (command 24; absent before it, as 0): logged at each start, on change and after every snapshot |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.
