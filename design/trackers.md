@@ -102,6 +102,38 @@ and "Show gone" for devices no button has heard for a minute. Rows come from the
 the page has no name for shows as `origin#slot` until the names arrive. The demo has iTags, phones (whose addresses
 change every few minutes) and the five buttons, walking about a 100 m field.
 
+## Next: the Trackers section (as specified 2026-12-09; not built)
+
+"Devices heard" becomes "Trackers".
+
+- **A choice of tracker type:** tags, phones, etc.
+- **Two lists:** enrolled, and seen but not enrolled; a filter shows or hides gone ones (not seen recently). Enrol /
+  unenrol buttons move them between the lists.
+- **A table:** nodes in columns, trackers in rows, each cell the RSSI and age; a merged row per tracker for its name,
+  MAC and actions. Fixed height per tracker row, so it doesn't jump about as values change.
+- **Actions, per tracker:**
+  - **Link** (if seen in the next minute): connect and stay connected. If it has a link-loss service, set it to
+    alert on link loss. (The iTags we have always beep for about 30 s on link loss, softly, and have no link-loss
+    setting; the UI should still plan for tags that do.)
+  - When linked: **Unlink** (only with a link-loss setting: turn it off, then disconnect quietly) and **Break**
+    (either way: disconnect with the link-loss alert, turning it on first if there's a setting).
+  - **Beep** (if seen in the next 10 minutes): connect, Immediate Alert (0x1802, louder than the link-loss beep),
+    then break. Works for an enrolled tracker no node hears right now: it's done as soon as one does.
+  - After a successful beep or break in the last hour, the button becomes **Reset**, which clears that.
+- **Beep all:** every node beeps every enrolled tracker it hears, for a limited time (about 10 minutes), skipping
+  those already beeped or broken (their Reset buttons show which haven't yet). **Reset all** re-includes them.
+  Hearing a tracker advertise every 100 ms afterwards only says it got the command, not that it's collected.
+- **Collecting at the end of a game:** link every tag at the setup area; while they stay there they don't beep, and
+  one somebody walks off with beeps on link loss as a reminder. Beep the ones still missing. Once all are in, break
+  every link and switch the tags off by hand. This needs many connections at once: the C6 allows up to 70 (NimBLE
+  is set to 9 now); whether many links mid-game crowd out other connections and scanning is still to check.
+- **Battery** can be read over a connection, but any connection ends in a link-loss beep on these tags.
+- **Names (labels for trackers that look alike)** are kept on the nodes as configuration that spreads through the
+  network (newest by network time wins when nodes resync, checked when a node joins), not only as timeline events:
+  the event ring wraps and loses them, and only a page remembers long. The same goes for other per-node
+  configuration built as events so far (a node's place, its FTM offset).
+- **Phones by IRK:** later (`design/plans.md`).
+
 ## Later
 
 - **The map:** built, in `design/map.md`.
