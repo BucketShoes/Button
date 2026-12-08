@@ -36,12 +36,14 @@ typedef struct __attribute__((packed)) {
     uint16_t auto_off_min;        // 42 auto-off: dark, still in the game and the network; a tap is back (61)
     uint16_t switch_off_min;      // 44 auto-off becomes off, out of the network (121); not with a countdown running
     // Version 6: BLE devices heard (trackers, phones; design/trackers.md). Scanning runs while on or auto-off.
-    uint8_t scan_flags;           // 46 bit0: scan for devices (1), bit1: send what it hears to the network (1)
+    uint8_t scan_flags;           // 46 bit0: scan for devices (1), bit1: send what it hears to the network (1),
+                                  //    bit2: range other nodes with Wi-Fi FTM, for the map (1; design/map.md)
     uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100)
 } config_t;                       // 48 bytes
 
 #define CONFIG_SCAN 1
 #define CONFIG_REPORT 2
+#define CONFIG_FTM 4
 #define CONFIG_V5_LEN 46
 
 _Static_assert(sizeof(config_t) == 48, "config_t layout is part of the BLE protocol");

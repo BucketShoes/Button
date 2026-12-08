@@ -115,6 +115,7 @@ static volatile int s_conns;
 static volatile bool s_slow;  // "off": slow adverts at lower power, no scanning
 static bool s_adv_ready;      // both sets configured with the current speed and name (host task only)
 static volatile bool s_track; // scanning for devices is wanted (the setting)
+static volatile bool s_hold;  // scanning held (FTM ranging)
 static uint8_t s_scan_kind;   // SCAN_*: what the running scan is (host task only)
 static struct ble_npl_event s_track_ev;
 static bool s_connecting;     // an outgoing connection is being set up
@@ -581,7 +582,7 @@ static const struct ble_gap_ext_disc_params TRACK_PARAMS = {
 // The device scan, if it's wanted and the scanner is free (host task).
 static void track_start(void)
 {
-    if (!s_synced || !s_track || s_slow || s_connecting || ble_gap_disc_active()) return;
+    if (!s_synced || !s_track || s_slow || s_hold || s_connecting || ble_gap_disc_active()) return;
     int rc = ble_gap_ext_disc(s_own_addr_type, 0, 0, 0, BLE_HCI_SCAN_FILT_NO_WL, 0, &TRACK_PARAMS, NULL, gap_event, NULL);
     if (rc) {
         ESP_LOGW(TAG, "device scan start: %d", rc);
@@ -600,8 +601,15 @@ static void track_stop(void)
 
 static void track_ev_fn(struct ble_npl_event *ev)
 {
-    if (s_track && !s_slow) track_start();
+    if (s_track && !s_slow && !s_hold) track_start();
     else track_stop();
+}
+
+void ble_scan_hold(bool hold)
+{
+    if (hold == s_hold) return;
+    s_hold = hold;
+    if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
 void ble_set_scan(bool on)
@@ -617,7 +625,7 @@ static void scan_start(struct ble_npl_event *ev)
     int skip = s_slow ? SKIP_SLOW
                : s_connecting ? SKIP_CONNECTING
                : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
-               : ble_gap_disc_active() && s_scan_kind != SCAN_TRACK ? SKIP_ACTIVE
+               : (ble_gap_disc_active() && s_scan_kind != SCAN_TRACK) || s_hold ? SKIP_ACTIVE
                                                                      : -1;
     if (skip >= 0) {
         stats_scan_skip(skip);
@@ -828,7 +836,7 @@ static void scan_chain_check(void)
     }
     // The device scan isn't counted with these: it has no end of its own, and nothing chains from it. Just
     // started again if it should be running and the scanner is free.
-    if (s_track && !s_slow && !s_connecting && !ble_gap_disc_active()) {
+    if (s_track && !s_slow && !s_hold && !s_connecting && !ble_gap_disc_active()) {
         if (s_scan_kind == SCAN_TRACK) ESP_LOGW(TAG, "device scan: stopped by itself, starting it again");
         s_scan_kind = SCAN_NONE;
         track_start();

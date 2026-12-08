@@ -1,0 +1,454 @@
+// The map (design/map.md): where the nodes are, from their FTM ranges to each other, and roughly where the
+// devices they hear are. Everything is worked out here, in metres east and north of a reference point:
+//  - places: each node's place event (the latest): free, locked (at a lat/lon set from here), or mobile;
+//  - ranges: the latest FTM distance each node measured to each other one (live, and asked for on connecting);
+//  - the layout: springs, one per pair, pulled to the measured distance; locked nodes don't move, free ones
+//    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
+//    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
+//  - devices: each one at the average of the nodes that hear it, weighted by signal power, so the loudest wins.
+// The phone's location is asked for only when a control that needs it is used.
+"use strict";
+const map = (() => {
+  const PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2, HAS_POS = 1, CAN_FTM = 2;
+  const M_PER_DEG = 111320;
+  const RANGE_FRESH_MS = 20 * 60e3, MOBILE_FRESH_MS = 60e3;
+  const HINT_FAR_M = 50e3;  // a saved place this far from the others is from another frame: not used
+  const TILE = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
+  const KIND_COL = ["#999", "#e33", "#fff", "#4af", "#4af", "#4af", "#4af", "#bbb"];
+  const ls = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+  const ranges = new Map();  // "a>b" -> {a, b, cm (null: no answer), spread (m), t}
+  const pos = new Map();     // node id -> {x, y} (the layout, metres)
+  let ref = null;            // {lat, lon}: the layout's origin (null: none yet, the frame is (0, 0))
+  let geo = false;           // ref is a real place (a node was locked there): the satellite view can show
+  let view = { cx: 0, cy: 0, scale: 4, fit: true };  // scale: pixels per metre
+  let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null, gpsAt = null;
+  const el = id => document.getElementById(id);
+  const svg = () => el("map-svg");
+
+  // ---- data in ----------------------------------------------------------------------------
+  function places() {
+    const out = new Map();
+    for (const [o, list] of timeline.ev) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i];
+        if (e.type !== EV.PLACE || e.d.length < 16) continue;
+        const d = new DataView(e.d.buffer, e.d.byteOffset, e.d.byteLength);
+        out.set(o, { mode: d.getUint8(0), flags: d.getUint8(1), lat: d.getInt32(2, true) / 1e7, lon: d.getInt32(6, true) / 1e7 });
+        break;
+      }
+    }
+    return out;
+  }
+  function putRange(a, b, cm, spread, t) {
+    ranges.set(`${a}>${b}`, { a, b, cm: cm === 0xffff ? null : cm, spread: spread * 0.05, t });
+  }
+  // A range item (scan.h, SCAN_KIND_RANGES) in a scan frame: u16 node, u16 cm, u8 spread (5 cm), from the origin.
+  function onRangeItem(origin, dv, o, end, age) {
+    const t = performance.now() - age;
+    for (let p = o; p + 5 <= end; p += 5) putRange(origin, dv.getUint16(p, true), dv.getUint16(p + 2, true), dv.getUint8(p + 4), t);
+  }
+  // The ranges a button has kept (asked for on connecting): u16 from, u16 to, u16 cm, u8 spread, u16 age s.
+  function onRanges(dv) {
+    const now = performance.now();
+    for (let p = 6; p + 9 <= dv.byteLength; p += 9) {
+      const a = dv.getUint16(p, true), b = dv.getUint16(p + 2, true), t = now - dv.getUint16(p + 7, true) * 1000;
+      const had = ranges.get(`${a}>${b}`);
+      if (!had || had.t < t) putRange(a, b, dv.getUint16(p + 4, true), dv.getUint8(p + 6), t);
+    }
+  }
+  function askRanges(link) {
+    const [f] = frame(F_RANGEREQ, 0);
+    link.write(f).catch(() => {});
+  }
+
+  // ---- frames: metres <-> lat/lon -----------------------------------------------------------
+  const frameRef = () => ref || { lat: 0, lon: 0 };
+  const toXY = (lat, lon) => {
+    const r = frameRef();
+    return { x: (lon - r.lon) * M_PER_DEG * Math.cos(r.lat * Math.PI / 180), y: (lat - r.lat) * M_PER_DEG };
+  };
+  const toLL = (x, y) => {
+    const r = frameRef();
+    return { lat: r.lat + y / M_PER_DEG, lon: r.lon + x / (M_PER_DEG * Math.cos(r.lat * Math.PI / 180)) };
+  };
+
+  // ---- the layout ---------------------------------------------------------------------------
+  function nodes(pl) {
+    const ids = new Set();
+    for (const b of buttons.values()) if (b.live()) ids.add(b.id);
+    for (const [id, p] of pl) if (p.mode === PLACE_LOCKED && p.flags & HAS_POS) ids.add(id);
+    return [...ids].sort((a, b) => a - b);
+  }
+  function updateRef(pl) {
+    const locked = [...pl.values()].filter(p => p.mode === PLACE_LOCKED && p.flags & HAS_POS);
+    const hinted = [...pl.values()].filter(p => p.flags & HAS_POS);
+    const use = locked.length ? locked : hinted;
+    const realPlace = locked.some(p => Math.abs(p.lat) > 0.01 || Math.abs(p.lon) > 0.01);
+    if (!ref && use.length) {
+      ref = { lat: use.reduce((s, p) => s + p.lat, 0) / use.length, lon: use.reduce((s, p) => s + p.lon, 0) / use.length };
+      pos.clear();
+      sol.clear();
+    }
+    if (realPlace) geo = true;
+  }
+  // Pairs with a measured distance (both ways averaged), metres.
+  function edges(ids, pl) {
+    const now = performance.now(), have = new Set(ids), by = new Map();
+    for (const r of ranges.values()) {
+      if (r.cm === null || !have.has(r.a) || !have.has(r.b)) continue;
+      const mobile = [r.a, r.b].some(id => (pl.get(id) || {}).mode === PLACE_MOBILE);
+      if (now - r.t > (mobile ? MOBILE_FRESH_MS : RANGE_FRESH_MS)) continue;
+      const k = r.a < r.b ? `${r.a}-${r.b}` : `${r.b}-${r.a}`;
+      const e = by.get(k) || { i: Math.min(r.a, r.b), j: Math.max(r.a, r.b), sum: 0, n: 0, spread: 0 };
+      e.sum += r.cm / 100; e.n++; e.spread = Math.max(e.spread, r.spread);
+      by.set(k, e);
+    }
+    return [...by.values()].map(e => ({ ...e, d: Math.max(0.5, e.sum / e.n - offsetM) }));
+  }
+  // The layout is solved in `sol` (each node where its measured distances say), and shown in `pos`, which follows
+  // it: free nodes slowly (they're mostly stationary: one odd round shouldn't throw them about), mobile ones fast.
+  // Solving: each node in turn moves to where its neighbours, at their measured distances, put it on average
+  // (stress majorization, one node at a time: it only ever lowers the total error). It can fold into a wrong
+  // shape from a bad start, so new nodes, or a layout that's well off, start again from classical MDS (the shape
+  // that best fits all the distances at once, missing pairs filled in by the shortest way round), turned and
+  // mirrored to match what's shown (or the locked nodes), so turns and flips by hand stay.
+  const sol = new Map();
+  let lastInit = 0;
+  function mds(ids, es) {
+    const n = ids.length, ix = new Map(ids.map((id, k) => [id, k])), D = ids.map(() => ids.map(() => Infinity));
+    ids.forEach((_, k) => D[k][k] = 0);
+    for (const e of es) { const i = ix.get(e.i), j = ix.get(e.j); D[i][j] = D[j][i] = e.d; }
+    for (let k = 0; k < n; k++) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++)
+      if (D[i][k] + D[k][j] < D[i][j]) D[i][j] = D[i][k] + D[k][j];
+    const far = Math.max(10, ...D.flat().filter(isFinite)) * 1.5;
+    const D2 = D.map(r => r.map(v => (isFinite(v) ? v : far) ** 2));
+    const rm = D2.map(r => r.reduce((s, v) => s + v, 0) / n), am = rm.reduce((s, v) => s + v, 0) / n;
+    const B = D2.map((r, i) => r.map((v, j) => -0.5 * (v - rm[i] - rm[j] + am)));
+    const eig = skip => {  // power iteration, the largest eigenvector orthogonal to skip
+      let v = ids.map(() => Math.random() - 0.5), l = 0;
+      for (let it = 0; it < 100; it++) {
+        if (skip) { const d = v.reduce((s, x, i) => s + x * skip[i], 0); v = v.map((x, i) => x - d * skip[i]); }
+        const w = B.map(r => r.reduce((s, x, j) => s + x * v[j], 0));
+        l = Math.hypot(...w) || 1;
+        v = w.map(x => x / l);
+      }
+      return { v, l };
+    };
+    const a = eig(null), b = eig(a.v);
+    return new Map(ids.map((id, k) => [id, { x: a.v[k] * Math.sqrt(a.l), y: b.v[k] * Math.sqrt(b.l) }]));
+  }
+  // Moves (turn, mirror, shift) the points p to best match the targets t, over the ids both have.
+  function align(p, t, ids) {
+    const both = ids.filter(id => p.has(id) && t.has(id));
+    if (!both.length) return;
+    const c = (m) => both.reduce((s, id) => ({ x: s.x + m.get(id).x / both.length, y: s.y + m.get(id).y / both.length }), { x: 0, y: 0 });
+    const cp = c(p), ct = c(t);
+    let best = null;
+    for (const mir of [1, -1]) {
+      let sxx = 0, sxy = 0;
+      for (const id of both) {
+        const a = p.get(id), b = t.get(id), ax = (a.x - cp.x) * mir, ay = a.y - cp.y, bx = b.x - ct.x, by = b.y - ct.y;
+        sxx += ax * bx + ay * by; sxy += ax * by - ay * bx;
+      }
+      const th = both.length > 1 ? Math.atan2(sxy, sxx) : 0, co = Math.cos(th), si = Math.sin(th);
+      let err = 0;
+      const out = new Map();
+      for (const [id, a] of p) {
+        const ax = (a.x - cp.x) * mir, ay = a.y - cp.y;
+        out.set(id, { x: ct.x + ax * co - ay * si, y: ct.y + ax * si + ay * co });
+      }
+      for (const id of both) err += Math.hypot(out.get(id).x - t.get(id).x, out.get(id).y - t.get(id).y);
+      if (!best || err < best.err) best = { err, out };
+    }
+    for (const [id, q] of best.out) p.set(id, q);
+  }
+  function stress(es) {
+    let e = 0;
+    for (const r of es) { const a = sol.get(r.i), b = sol.get(r.j); e += Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - r.d); }
+    return es.length ? e / es.length : 0;
+  }
+  function solve(ids, pl, es) {
+    const lockAt = new Map();
+    for (const id of ids) {
+      const p = pl.get(id), hint = p && p.flags & HAS_POS ? toXY(p.lat, p.lon) : null;
+      if (hint && Math.hypot(hint.x, hint.y) < HINT_FAR_M) {
+        if (p.mode === PLACE_LOCKED) lockAt.set(id, hint);
+        else if (!sol.has(id)) sol.set(id, { ...hint });
+      }
+    }
+    for (const id of [...sol.keys()]) if (!ids.includes(id)) sol.delete(id);
+    for (const [id, q] of lockAt) sol.set(id, { ...q });
+    const now = performance.now(), missing = ids.some(id => !sol.has(id));
+    if ((missing || (stress(es) > 3 && now - lastInit > 10000)) && es.length) {
+      lastInit = now;
+      const m = mds(ids, es);
+      const target = lockAt.size >= 2 ? lockAt : new Map([...sol, ...lockAt]);
+      align(m, target, ids);
+      for (const id of ids) if (!lockAt.has(id)) sol.set(id, m.get(id));
+    }
+    ids.forEach((id, k) => {
+      if (!sol.has(id)) sol.set(id, { x: Math.cos(k * 2.4) * (10 + 3 * k), y: Math.sin(k * 2.4) * (10 + 3 * k) });
+    });
+    for (const [id, q] of lockAt) sol.set(id, { ...q });
+    const nb = new Map(ids.map(id => [id, []]));
+    for (const e of es) { nb.get(e.i).push([e.j, e]); nb.get(e.j).push([e.i, e]); }
+    for (let it = 0; it < 30; it++) {
+      for (const id of ids) {
+        if (lockAt.has(id) || !nb.get(id).length) continue;
+        const p = sol.get(id);
+        let x = 0, y = 0, ws = 0;
+        for (const [o, e] of nb.get(id)) {
+          const q = sol.get(o), dx = p.x - q.x, dy = p.y - q.y, len = Math.hypot(dx, dy) || 0.01, w = 1 / (1 + e.spread * e.spread);
+          x += w * (q.x + e.d * dx / len); y += w * (q.y + e.d * dy / len); ws += w;
+        }
+        sol.set(id, { x: x / ws, y: y / ws });
+      }
+    }
+    for (const id of ids) {
+      const t = sol.get(id), m = (pl.get(id) || {}).mode, k = m === PLACE_LOCKED || !pos.has(id) ? 1 : m === PLACE_MOBILE ? 0.8 : 0.25;
+      const p = pos.get(id) || t;
+      pos.set(id, { x: p.x + (t.x - p.x) * k, y: p.y + (t.y - p.y) * k });
+    }
+  }
+  // Turn or mirror what isn't locked, about the middle of the locked nodes (or of everything).
+  function transform(fn) {
+    const pl = places(), ids = nodes(pl), fixed = ids.filter(id => (pl.get(id) || {}).mode === PLACE_LOCKED && pos.has(id));
+    const about = (fixed.length ? fixed : ids).filter(id => pos.has(id)).map(id => pos.get(id));
+    if (!about.length) return;
+    const c = { x: about.reduce((s, p) => s + p.x, 0) / about.length, y: about.reduce((s, p) => s + p.y, 0) / about.length };
+    for (const id of ids) {
+      if (fixed.includes(id) || !pos.has(id)) continue;
+      for (const m of [pos, sol]) {
+        if (!m.has(id)) continue;
+        const p = m.get(id), q = fn(p.x - c.x, p.y - c.y);
+        m.set(id, { x: c.x + q.x, y: c.y + q.y });
+      }
+    }
+    render();
+  }
+
+  // ---- devices -------------------------------------------------------------------------------
+  function devicePlaces() {
+    const out = [];
+    for (const r of devices.rows()) {
+      if (!r.live) continue;
+      let sw = 0, x = 0, y = 0, best = null;
+      for (const s of r.seen) {
+        const p = pos.get(s.origin);
+        if (!p || s.dbm === null || s.age > 60e3) continue;
+        const w = Math.pow(10, s.dbm / 10);
+        sw += w; x += w * p.x; y += w * p.y;
+        if (!best || s.dbm > best.dbm) best = s;
+      }
+      if (!sw) continue;
+      out.push({ key: r.key, kind: r.info === null ? 0 : r.info >> 2, x: x / sw, y: y / sw, best });
+    }
+    return out;
+  }
+
+  // ---- drawing ---------------------------------------------------------------------------------
+  let W = 300, H = 300;
+  const sx = x => (x - view.cx) * view.scale + W / 2, sy = y => (view.cy - y) * view.scale + H / 2;
+  const mx = px => (px - W / 2) / view.scale + view.cx, my = py => view.cy - (py - H / 2) / view.scale;
+  function fit(ids) {
+    const ps = ids.map(id => pos.get(id)).filter(Boolean);
+    if (!ps.length) return;
+    const xs = ps.map(p => p.x), ys = ps.map(p => p.y);
+    view.cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    view.cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const span = Math.max(20, Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    view.scale = Math.min(W, H) * 0.8 / span;
+  }
+  function tiles() {
+    if (!sat || !(geo || gpsAt)) return "";
+    const r = frameRef(), lat0 = r.lat * Math.PI / 180;
+    const z = Math.max(1, Math.min(19, Math.round(Math.log2(156543.03 * Math.cos(lat0) * view.scale))));
+    const n = 2 ** z, tx = lon => (lon + 180) / 360 * n;
+    const ty = lat => (1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * n;
+    const lonOf = x => x / n * 360 - 180, latOf = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
+    const a = toLL(mx(0), my(0)), b = toLL(mx(W), my(H));
+    const x0 = Math.floor(tx(a.lon)), x1 = Math.floor(tx(b.lon)), y0 = Math.floor(ty(a.lat)), y1 = Math.floor(ty(b.lat));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 60) return "";
+    let s = "";
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const p = toXY(latOf(y), lonOf(x)), q = toXY(latOf(y + 1), lonOf(x + 1));
+      s += `<image href="${TILE}${z}/${y}/${x}" x="${sx(p.x)}" y="${sy(p.y)}" width="${sx(q.x) - sx(p.x) + 0.5}" height="${sy(q.y) - sy(p.y) + 0.5}" preserveAspectRatio="none"/>`;
+    }
+    return s;
+  }
+  function render() {
+    const s = svg();
+    if (!s || !el("map-d").open) return;
+    W = s.clientWidth || 300; H = s.clientHeight || 300;
+    const pl = places();
+    updateRef(pl);
+    const ids = nodes(pl), es = edges(ids, pl);
+    solve(ids, pl, es);
+    if (view.fit) fit(ids);
+    const name = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
+    let out = tiles();
+    // Scale bar: 10, 20, 50 or 100 m, whichever is about 80 px.
+    const bar = [5, 10, 20, 50, 100, 200, 500].find(m => m * view.scale > 60) || 500;
+    out += `<g class="mbar"><line x1="10" y1="${H - 12}" x2="${10 + bar * view.scale}" y2="${H - 12}"/><text x="10" y="${H - 18}">${bar} m</text></g>`;
+    for (const e of es) {
+      const a = pos.get(e.i), b = pos.get(e.j), err = Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - e.d);
+      out += `<line class="mrange${err > 3 ? " bad" : ""}" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(b.x)}" y2="${sy(b.y)}"><title>${escHtml(name(e.i))}–${escHtml(name(e.j))}: ${e.d.toFixed(1)} m measured, ${err.toFixed(1)} m off</title></line>`;
+    }
+    const kinds = el("map-dev").value;
+    if (kinds !== "none") for (const d of devicePlaces()) {
+      if (kinds === "itag" && d.kind !== 1) continue;
+      const big = d.kind === 1;
+      out += `<circle class="mdev" cx="${sx(d.x)}" cy="${sy(d.y)}" r="${big ? 5 : 3}" fill="${KIND_COL[d.kind] || "#999"}"><title>${DEV_KIND[d.kind] || "?"} ${d.key}: ${d.best.dbm} dBm at ${escHtml(name(d.best.origin))}</title></circle>`;
+      if (big) out += `<text class="mdevl" x="${sx(d.x) + 7}" y="${sy(d.y) + 4}">${d.key.slice(-5)}</text>`;
+    }
+    for (const id of ids) {
+      const p = pos.get(id), q = pl.get(id) || { mode: PLACE_FREE, flags: 0 }, x = sx(p.x), y = sy(p.y);
+      const shape = q.mode === PLACE_LOCKED ? `<rect x="${x - 7}" y="${y - 7}" width="14" height="14"/>`
+        : q.mode === PLACE_MOBILE ? `<path d="M${x} ${y - 9}L${x + 9} ${y}L${x} ${y + 9}L${x - 9} ${y}Z"/>` : `<circle cx="${x}" cy="${y}" r="8"/>`;
+      out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}">${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
+    }
+    s.innerHTML = out;
+    el("map-count").textContent = ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
+    el("map-sat").textContent = sat ? "Satellite: on" : "Satellite: off";
+    renderSel(pl);
+  }
+  function renderSel(pl) {
+    const box = el("map-sel");
+    if (sel === null) { box.innerHTML = '<span class="note">Tap a node for its place. Drag on the satellite view to lock one where it is.</span>'; return; }
+    const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
+    const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
+      .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m"}`; });
+    const key = `${q.mode}|${sel}|${rs.join()}`;
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? "" : " (doesn't range)"}
+      <div class="row"><button data-place="free">Free</button><button data-place="mobile">Mobile</button>
+      <button data-place="here">Lock here</button><button data-place="gps">Lock at my position</button></div>
+      <div class="note">${rs.join(" · ") || "No ranges yet."}</div>`;
+  }
+
+  // ---- commands ------------------------------------------------------------------------------------
+  function setPlace(id, mode, ll) {
+    const lat = ll ? Math.round(ll.lat * 1e7) : 0, lon = ll ? Math.round(ll.lon * 1e7) : 0;
+    net.command(id, CMD_KIND_OP, cmd(OP.SET_PLACE, ["u8", mode], ["u8", ll ? 1 : 0], ["i32", lat], ["i32", lon]));
+  }
+  function placeLL(id) { const p = pos.get(id); return p ? toLL(p.x, p.y) : null; }
+  function gps() {
+    return new Promise((ok, no) => {
+      if (!navigator.geolocation) return no(new Error("This browser has no location."));
+      navigator.geolocation.getCurrentPosition(p => ok(p.coords), e => no(e), { enableHighAccuracy: true, timeout: 20000 });
+    });
+  }
+  async function onSelAction(what) {
+    if (sel === null) return;
+    const q = places().get(sel) || { mode: PLACE_FREE, flags: 0 }, ll = placeLL(sel);
+    if (what === "free") setPlace(sel, PLACE_FREE, ll);
+    else if (what === "mobile") setPlace(sel, PLACE_MOBILE, ll);
+    else if (what === "here") setPlace(sel, PLACE_LOCKED, ll);
+    else if (what === "gps") {
+      try {
+        const c = await gps();
+        if (!confirm(`Lock it at your position (to about ${Math.round(c.accuracy)} m)? Stand by it first.`)) return;
+        if (!ref || !geo) { ref = { lat: c.latitude, lon: c.longitude }; pos.clear(); sol.clear(); }
+        geo = true;
+        setPlace(sel, PLACE_LOCKED, { lat: c.latitude, lon: c.longitude });
+      } catch (e) { alert("No location: " + e.message); }
+    }
+    void q;
+  }
+  async function toggleSat() {
+    sat = !sat;
+    lsSet("mapSat", sat);
+    if (sat && !geo && !gpsAt) {
+      // Nothing is placed on the earth yet: centre on this phone, so the nodes can be dragged where they are.
+      try {
+        const c = await gps();
+        gpsAt = { lat: c.latitude, lon: c.longitude };
+        if (!ref || Math.hypot(ref.lat - gpsAt.lat, ref.lon - gpsAt.lon) > 0.5) { ref = { ...gpsAt }; pos.clear(); sol.clear(); }
+        view.fit = true;
+      } catch (e) { alert("No location, so no satellite view until a node is locked: " + e.message); sat = false; lsSet("mapSat", false); }
+    }
+    render();
+  }
+  function saveLayout() {
+    const pl = places(), ids = nodes(pl).filter(id => (pl.get(id) || {}).mode !== PLACE_LOCKED && pos.has(id));
+    if (!ids.length) return;
+    if (!confirm(`Save where the map has ${ids.length} unlocked node(s), as where they start next time (they still move to fit)?`)) return;
+    for (const id of ids) setPlace(id, (pl.get(id) || {}).mode || PLACE_FREE, placeLL(id));
+  }
+  function rangeNow() {
+    if (net.now() === null) return alert("Not connected to any button.");
+    net.command(ALL, CMD_KIND_OP, cmd(OP.RANGE_AT, ["u32", (net.now() + 3000) >>> 0]));
+  }
+
+  // ---- pointer: pan, pinch, drag a node ----------------------------------------------------------------
+  const ptrs = new Map();
+  let drag = null;  // {id, moved} or {pan}
+  function local(e) { const r = svg().getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  function down(e) {
+    const p = local(e);
+    ptrs.set(e.pointerId, p);
+    svg().setPointerCapture(e.pointerId);
+    const g = e.target.closest && e.target.closest(".mnode");
+    if (ptrs.size === 1) drag = g ? { id: +g.dataset.id, start: p, moved: false } : { pan: true, start: p, cx: view.cx, cy: view.cy };
+    else drag = { pinch: true, d: dist(), scale: view.scale };
+  }
+  const dist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
+  function move(e) {
+    if (!ptrs.has(e.pointerId) || !drag) return;
+    const p = local(e);
+    ptrs.set(e.pointerId, p);
+    if (drag.pinch && ptrs.size === 2) { view.scale = Math.max(0.05, Math.min(200, drag.scale * dist() / drag.d)); view.fit = false; render(); return; }
+    if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 6) drag.moved = true;
+    if (!drag.moved) return;
+    if (drag.pan) { view.cx = drag.cx - (p.x - drag.start.x) / view.scale; view.cy = drag.cy + (p.y - drag.start.y) / view.scale; view.fit = false; render(); }
+    else if (drag.id !== undefined) { const q = { x: mx(p.x), y: my(p.y) }; pos.set(drag.id, q); sol.set(drag.id, { ...q }); view.fit = false; render(); }
+  }
+  function up(e) {
+    ptrs.delete(e.pointerId);
+    const d = drag;
+    if (ptrs.size) return;
+    drag = null;
+    if (!d || d.id === undefined) return;
+    if (!d.moved) { sel = sel === d.id ? null : d.id; render(); return; }
+    // Dropped where it is: on the satellite view that's a lock; otherwise it just starts from there.
+    if (sat && (geo || gpsAt)) {
+      if (!geo && gpsAt) { geo = true; }
+      if (confirm("Lock it here?")) setPlace(d.id, PLACE_LOCKED, placeLL(d.id));
+    }
+  }
+  function wheel(e) {
+    e.preventDefault();
+    const p = local(e), x = mx(p.x), y = my(p.y);
+    view.scale = Math.max(0.05, Math.min(200, view.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    view.cx = x - (p.x - W / 2) / view.scale; view.cy = y + (p.y - H / 2) / view.scale;
+    view.fit = false;
+    render();
+  }
+
+  function init() {
+    const s = svg();
+    s.addEventListener("pointerdown", down);
+    s.addEventListener("pointermove", move);
+    s.addEventListener("pointerup", up);
+    s.addEventListener("pointercancel", up);
+    s.addEventListener("wheel", wheel, { passive: false });
+    el("map-sel").addEventListener("click", e => { const b = e.target.closest("button[data-place]"); if (b) onSelAction(b.dataset.place); });
+    el("map-sat").addEventListener("click", toggleSat);
+    el("map-fit").addEventListener("click", () => { view.fit = true; render(); });
+    el("map-rot").addEventListener("click", () => transform((x, y) => { const a = Math.PI / 12; return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) }; }));
+    el("map-flip").addEventListener("click", () => transform((x, y) => ({ x: -x, y })));
+    el("map-save").addEventListener("click", saveLayout);
+    el("map-range").addEventListener("click", rangeNow);
+    el("map-dev").addEventListener("change", render);
+    const off = el("map-offset");
+    off.value = offsetM;
+    off.addEventListener("change", () => { offsetM = +off.value || 0; lsSet("mapOffset", offsetM); render(); });
+    el("map-d").addEventListener("toggle", () => { view.fit = true; render(); });
+    setInterval(render, 500);
+  }
+  init();
+  return { onRangeItem, onRanges, askRanges, places, render };
+})();

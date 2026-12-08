@@ -104,9 +104,7 @@ change every few minutes) and the five buttons, walking about a 100 m field.
 
 ## Later
 
-- **The map** (next): button positions from FTM between buttons, the phone's GPS, or dragging them on a satellite
-  view (with flip and rotate, since distances alone can't tell a mirror image); then trackers and mobile nodes fitted
-  onto it in the page, which has the RAM to put every button's readings together.
+- **The map:** built, in `design/map.md`.
 - **Logging to flash** what each button hears (about 1 MB, once the partitions are rearranged for OTA).
 - **FTM** from ESPs on flags, bosses, chests and bombs (the C6's FTM errata don't apply from v0.2), reported the same
   way.

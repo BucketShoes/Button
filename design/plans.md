@@ -2,10 +2,14 @@
 
 This is a running log of what's planned, what's an idea, and what we've decided. Newest decisions go at the
 top of their section. The detailed designs are in `design/`: `ble-network.md`, `lines-timeline.md`,
-`power-lifecycle.md`, `audio.md`, `wifi.md` and `trackers.md`.
+`power-lifecycle.md`, `audio.md`, `wifi.md`, `trackers.md` and `map.md`.
 
 ## Done
 
+- **The map, first stage** (`design/map.md`): nodes range each other with Wi-Fi FTM in rounds on network time
+  (every pair every 3 min or on request; mobile nodes every 15 s), each AP up only for its own slot; a place event
+  per node (free, locked at a lat/lon, mobile); the page lays them out from the ranges, with locks, turn and flip,
+  GPS and satellite view, and draws the devices heard among them. Not tested on hardware yet.
 - **Devices heard, first stage** (`design/trackers.md`): every button scans 1M continuously (on and auto-off) for
   BLE devices (iTags, phones, other buttons), reports what changed each second as slot and RSSI (the address once,
   in a name record), and the reports reach every button over one link each (copies muted, unmuted when the way

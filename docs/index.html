@@ -44,6 +44,17 @@
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .map-svg { width: 100%; height: 60vh; display: block; background: #1a2a1a; touch-action: none; border-radius: 6px; }
+  .map-svg .mnode circle, .map-svg .mnode rect, .map-svg .mnode path { fill: #fd4; stroke: #000; stroke-width: 1.5; }
+  .map-svg .mnode.noftm circle, .map-svg .mnode.noftm rect, .map-svg .mnode.noftm path { fill: #888; }
+  .map-svg .mnode.sel circle, .map-svg .mnode.sel rect, .map-svg .mnode.sel path { stroke: #fff; stroke-width: 3; }
+  .map-svg text { fill: #fff; font-size: 12px; paint-order: stroke; stroke: #000; stroke-width: 3px; }
+  .map-svg .mnode { cursor: grab; }
+  .map-svg .mrange { stroke: rgba(255, 255, 255, .45); stroke-width: 1.5; }
+  .map-svg .mrange.bad { stroke: #f55; }
+  .map-svg .mdev { stroke: #000; stroke-width: 1; opacity: .85; }
+  .map-svg .mdevl { font-size: 10px; }
+  .map-svg .mbar line { stroke: #fff; stroke-width: 2; }
   .dev-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
   .dev-list .dv { padding: 3px 0; border-bottom: 1px solid rgba(128, 128, 128, .2); }
   .dev-list .dk { font-weight: 600; }
@@ -222,6 +233,29 @@
         (about 13 s) and they become a line, numbered in the order shown here; a button held to the reset alone leaves its
         line. Four taps on a button shows its line and place.</p>
     </details>
+    <details id="map-d">
+      <summary>Map <span id="map-count" class="note"></span></summary>
+      <div class="row">
+        <button id="map-range" title="Every node ranges every other one with Wi-Fi (FTM), starting in 3 s: takes a few seconds per pair. They also do it by themselves every 3 minutes.">Range now</button>
+        <button id="map-sat">Satellite: off</button>
+        <button id="map-fit">Fit</button>
+        <button id="map-rot" title="Turn the unlocked nodes 15° (distances alone can't tell which way round it is)">Turn</button>
+        <button id="map-flip" title="Mirror the unlocked nodes (distances alone can't tell a layout from its mirror image)">Flip</button>
+        <button id="map-save" title="Save where the unlocked nodes are now, as where they start next time">Save layout</button>
+      </div>
+      <svg id="map-svg" class="map-svg"></svg>
+      <div class="row">
+        <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
+        <label title="Taken off every FTM range before it's used: a measured offset, to calibrate (try it with two nodes a known distance apart)">Range offset <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
+      </div>
+      <div id="map-sel"></div>
+      <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
+        each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
+        ones (a chest, a flag) follow quickly. Distances can't tell a layout from its mirror image, or which way is north,
+        so turn and flip it until it matches, or lock two or three nodes: drag them on the satellite view to where they are,
+        or stand by one and lock it at your position. Devices are drawn at the average of the nodes that hear them, the
+        loudest counting most: rough, and only as good as the nodes' places. Satellite imagery: Esri (needs internet).</p>
+    </details>
     <details id="dev-d">
       <summary>Devices heard <span id="dev-count" class="note"></span></summary>
       <div class="row">
@@ -339,6 +373,7 @@
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
         <label title="Listens for Bluetooth devices (trackers, phones, headphones, other buttons) while on or auto-off. Uses more battery: the radio receives nearly all the time.">Scan for devices</label><input type="checkbox" class="f-scan">
         <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
+        <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
@@ -383,7 +418,7 @@ const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 4, CONFIG_VERSION = 6, CONFIG_LEN = 48, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
-             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21 };
+             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23 };
 const POWER = ["on", "peek", "off", "auto-off"];  // state byte: 3 = auto-off (dark, still in the game and the network)
 const RESET_REASON = { 1: "power-on", 2: "reset pin", 3: "software", 4: "crash", 5: "watchdog", 6: "watchdog", 7: "watchdog",
                        8: "woke from off", 9: "BROWN-OUT", 11: "USB", 12: "JTAG", 14: "power glitch", 15: "CPU lockup" };
@@ -668,8 +703,8 @@ function parseConfig(dv) {
     name: new TextDecoder().decode(new Uint8Array(name)),
     // minutes: half the LEDs, dim, auto-off, off (0 = never)
     idle: [0, 1, 2, 3].map(i => v4 ? dv.getUint8(o[3] + i) : dv.getUint16(o[3] + 2 * i, true)),
-    // bit0 scan for devices, bit1 send them to the network; how often, in 100 ms (before version 6: the defaults)
-    scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 3, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
+    // bit0 scan for devices, bit1 send them to the network, bit2 range (FTM); how often, in 100 ms (before version 6: the defaults)
+    scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 7, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
   };
 }
 function encodeConfig(c) {
@@ -682,7 +717,7 @@ function encodeConfig(c) {
   const name = new TextEncoder().encode(c.name).slice(0, 15);
   new Uint8Array(b, 22, 16).set(name);
   (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
-  dv.setUint8(46, c.scan ?? 3); dv.setUint8(47, c.reportDs || 10);
+  dv.setUint8(46, c.scan ?? 7); dv.setUint8(47, c.reportDs || 10);
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -721,11 +756,11 @@ const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 // walking out of its range. What an admin does is an event too, from this page's own origin: sent through the
 // active link and passed on like any other, so it can't be lost or happen twice.
 const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6;
-const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10;  // devices heard (design/trackers.md); 8 (mute) is between buttons
+const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12;  // devices heard (design/trackers.md); 8 (mute) is between buttons
 const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
 const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
-             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17, CONFIRM: 18 };
+             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17, CONFIRM: 18, PLACE: 19 };
 const SNAP_CAUSE = ["start", "every 30 min", "reset", "settings", "line", "hold to pause", "rewind", "page"];
 const SNAP_ADMIN = 7;
 const STAGE_NAME = ["", "capture point", "pause", "reset", "power off"];
@@ -798,6 +833,7 @@ const net = {
     timeline.sendSummary(link);
     admin.send(true);
     devices.askNames(link);
+    map.askRanges(link);
   },
 
   onItems(dv) {
@@ -1064,6 +1100,7 @@ const timeline = {
       case EV.LINE: { const l = parseLine(e.d, origin); return l.id ? `in line ${lineNo(l.id)}: #${l.index} of ${l.n}` : "not in a line"; }
       case EV.PROPOSE: return `forming a line: proposes line ${lineNo(u16(0))} of ${u8(2)}`;
       case EV.CONFIRM: return `line ${lineNo(u16(0))} confirmed: ${u8(2)} buttons, final`;
+      case EV.PLACE: return `map: ${["free", "locked", "mobile"][u8(0)] || "?"}${u8(1) & 1 ? ` at ${(d.getInt32(2, true) / 1e7).toFixed(6)}, ${(d.getInt32(6, true) / 1e7).toFixed(6)}` : ""}${u8(1) & 2 ? "" : ", doesn't range"}`;
       case EV.STATUS: {
         const s = TL.parseStatus(e.d);
         return `status: battery ${s.batt}%${s.usb ? ", USB" : ""}${s.battLow ? ", low" : ""}${s.dimmed ? ", dimmed" : ""}, ` +
@@ -1270,9 +1307,11 @@ const devices = {
     for (let o = 6; o < dv.byteLength;) {
       const n = 1 + dv.getUint8(o);
       if (n < 7 || o + n > dv.byteLength) break;
-      const r = this.org(dv.getUint16(o + 1, true)), names = dv.getUint8(o + 6);
+      const origin = dv.getUint16(o + 1, true), r = this.org(origin), names = dv.getUint8(o + 6) & 31, kind = dv.getUint8(o + 6) >> 5;
       let age = nowDs === null ? 0 : ((nowDs - dv.getUint16(o + 4, true)) & 0xffff) * 100;
       if (age > 60000) age = 0;  // (clocks not agreed yet)
+      if (kind === 1) { map.onRangeItem(origin, dv, o + 7, o + n, age); o += n; continue; }  // FTM ranges (map.js)
+      if (kind !== 0) { o += n; continue; }
       let p = o + 7;
       for (let k = 0; k < names && p + 8 <= o + n; k++, p += 8) this.name(r, dv, p);
       for (; p + 2 <= o + n; p += 2) {
@@ -1429,6 +1468,9 @@ class Link {
         break;
       case F_NAMES:
         if (this === net.active) devices.onNames(dv);
+        break;
+      case F_RANGES:
+        if (this === net.active) map.onRanges(dv);
         break;
     }
   }
@@ -1717,6 +1759,7 @@ class Btn {
     $(e, ".f-awake").checked = c.awake;
     $(e, ".f-scan").checked = !!(c.scan & 1);
     $(e, ".f-report").checked = !!(c.scan & 2);
+    $(e, ".f-ftm").checked = !!(c.scan & 4);
     $(e, ".f-period").value = c.reportDs / 10;
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
@@ -1746,7 +1789,7 @@ class Btn {
       dur: [d0, d1], colour: [$(e, ".f-col0").value, $(e, ".f-col1").value], name: $(e, ".f-name").value.trim(),
       volume: Math.round(+$(e, ".f-vol").value), ledLevel: Math.round(+$(e, ".f-led").value * 2.55),
       awake: $(e, ".f-awake").checked,
-      scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0),
+      scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0),
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
@@ -2135,5 +2178,6 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 </script>
 <script src="timeline.js"></script>
 <script src="battery.js"></script>
+<script src="map.js"></script>
 </body>
 </html>

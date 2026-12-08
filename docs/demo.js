@@ -17,7 +17,7 @@
     { id: 0xB002, name: "Shrine", owner: 1, running: true, time: [598000, 40000], batt: 64, fav: 1, steal: 0 },
     { id: 0xB003, name: "Gate", owner: -1, running: true, time: [600000, 600000], batt: 92, fav: 1, steal: 0.3, direct: true },
     { id: 0xB004, name: "Tower", owner: 0, running: false, time: [377000, 489000], batt: 41, fav: 0, steal: 0.2 },
-    { id: 0xB005, name: "Well", owner: 1, running: true, time: [375000, 375000], batt: 18, fav: 1, steal: 0.35, mode: MODE_ONE },
+    { id: 0xB005, name: "Well", owner: 1, running: true, time: [375000, 375000], batt: 18, fav: 1, steal: 0.35, mode: MODE_ONE, mobile: true },
   ];
   const LINKS = { 0xB001: [0xB002, 0xB003, 0xB004], 0xB002: [0xB001, 0xB003, 0xB004], 0xB003: [0xB001, 0xB002, 0xB004, 0xB005],
                   0xB004: [0xB001, 0xB002, 0xB003, 0xB005], 0xB005: [0xB003, 0xB004] };
@@ -50,7 +50,7 @@
       owner: d.owner, winner: -1, target: d.owner >= 0 ? 1 - d.owner : Math.round(Math.random()), heldMs: 0,
       holdFor: 0, stage: 0, time: d.time.slice(), batt: d.batt, power: 0, wonAt: 0,
     };
-    const sim = { id: d.id, d, cfg, s };
+    const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, lat: 0, lon: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
     const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
     const timed = () => cfg.mode !== MODE_TEAMS;
@@ -88,6 +88,11 @@
       putEv(EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
       lineEv();
       status();
+      placeEv();
+    }
+    // Where the map has it (the place event): u8 mode, u8 flags (bit0 lat/lon, bit1 can range), i32 lat, i32 lon, SoftAP MAC.
+    function placeEv() {
+      putEv(EV.PLACE, [sim.place.mode, sim.place.flags | 2, ...i32(sim.place.lat), ...i32(sim.place.lon), d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40]);
     }
     function watch(admin) {
       if (s.owner !== lg.owner) {
@@ -132,6 +137,8 @@
         case OP.GAME_RESUME: if (s.gamePaused) { s.running = s.wasRunning && s.winner < 0; s.gamePaused = false; } break;
         case OP.POWER_OFF: s.power = 2; s.running = false; break;
         case OP.POWER_ON: s.power = 0; break;
+        case OP.SET_PLACE: sim.place = { mode: v.getUint8(1), flags: v.getUint8(2) & 1, lat: v.getInt32(3, true), lon: v.getInt32(7, true) }; placeEv(); break;
+        case OP.RANGE_AT: rangeSoon = true; break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
         case OP.RESTORE: {  // a rewind: the state as it was, into a game pause
           const w = v.getInt8(2);
@@ -292,7 +299,7 @@
   setInterval(() => {
     const now = performance.now();
     for (const f of field) {
-      if (f.id) continue;
+      if (f.id) { [f.x, f.y] = POS[f.id]; continue; }
       f.dir = (f.dir ?? Math.random() * 6.3) + (Math.random() - 0.5) * 0.8;
       f.x = Math.min(100, Math.max(0, f.x + Math.cos(f.dir) * 1.5)); f.y = Math.min(100, Math.max(0, f.y + Math.sin(f.dir) * 1.5));
       if (f.rot && now - f.born > f.rot) { f.addr = addrOf(true); f.born = now; }  // a phone's new address: a new device
@@ -339,6 +346,36 @@
     while (scanQ.length && now - scanQ[0].at > 10000) scanQ.shift();
   }, 1000);
 
+  // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Well, walking up and down beside the
+  // others) from each fixed one every 5 s, as range items from the initiator; the true distance with a little noise.
+  let rangeSoon = false, lastFull = -1e9, lastMob = -1e9;
+  const rangesKept = new Map();  // "a>b" -> {a, b, cm, at}
+  setInterval(() => {
+    const now = performance.now(), w = POS[0xB005];
+    const k = (Math.sin(now / 20000) + 1) / 2;
+    w[0] = 15 + 70 * k; w[1] = 70;
+    const mob = sims.filter(x => x.place.mode === 2).map(x => x.id), fixed = sims.filter(x => x.place.mode !== 2).map(x => x.id);
+    const full = rangeSoon || now - lastFull > 20000, mobile = now - lastMob > 5000;
+    if (!full && !mobile) return;
+    if (full) { lastFull = now; rangeSoon = false; }
+    if (mobile) lastMob = now;
+    const out = new Map();
+    const pair = (a, b) => {
+      const cm = Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
+      if (!out.has(a)) out.set(a, []);
+      out.get(a).push(...u16(b), ...u16(cm), 6);
+      rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });
+    };
+    if (full) for (let i = 0; i < DEMOS.length; i++) for (let j = i + 1; j < DEMOS.length; j++) pair(DEMOS[i].id, DEMOS[j].id);
+    else for (const m of mob) for (const f of fixed) pair(f, m);
+    const t16 = Math.floor(netMs() / 100) & 0xffff;
+    for (const [a, body] of out) {
+      const r = reporters.get(a), b = [0, ...u16(a), r.seq++ & 255, ...u16(t16), 1 << 5, ...body];
+      b[0] = b.length - 1;
+      scanQ.push({ at: now, n: ++scanN, bytes: Uint8Array.from(b) });
+    }
+  }, 500);
+
   // A simulated direct connection to one of the buttons: its network characteristic sends the network's
   // events to an active page, heartbeats to a passive one.
   function makeDevice(sim) {
@@ -382,11 +419,14 @@
             for (const [o] of log) evPos.set(o, evHave.get(o) || 0);
             evReady = true;
           }
+        } else if (type === F_RANGEREQ) {
+          const now = performance.now(), e = [...rangesKept.values()].flatMap(r => [...u16(r.a), ...u16(r.b), ...u16(r.cm), 6, ...u16(Math.round((now - r.at) / 1000))]);
+          for (let k = 0; k < e.length; k += 9 * 20) namesQ.push({ type: F_RANGES, bytes: Uint8Array.from(e.slice(k, k + 9 * 20)) });
         } else if (type === F_NAMEREQ) {
           // Every button's names, as the button the page is linked to has them from the reports.
           for (const [id, r] of reporters) {
             const recs = r.devs.flatMap((x, i) => x ? [i, x.info, ...x.addr] : []);
-            for (let k = 0; k < recs.length; k += 8 * 20) namesQ.push(Uint8Array.from([...u16(id), ...recs.slice(k, k + 8 * 20)]));
+            for (let k = 0; k < recs.length; k += 8 * 20) namesQ.push({ type: F_NAMES, bytes: Uint8Array.from([...u16(id), ...recs.slice(k, k + 8 * 20)]) });
           }
         } else if (type === F_LOGREQ) {
           const from = v.getUint32(6, true);
@@ -470,7 +510,7 @@
           for (const p of parts) { f.set(p, o); o += p.length; }
           net.notify(f);
         };
-        while (namesQ.length) send(F_NAMES, [namesQ.shift()]);
+        while (namesQ.length) { const q = namesQ.shift(); send(q.type, [q.bytes]); }
         let parts = [], n = 0;
         for (const q of scanQ) {
           if (q.n <= scanAt) continue;

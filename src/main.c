@@ -58,6 +58,7 @@
 #include "ble.h"
 #include "board.h"
 #include "mesh.h"
+#include "ftm.h"
 #include "scan.h"
 #include "stats.h"
 #include "tlog.h"
@@ -1239,6 +1240,8 @@ enum {
     OP_SET_LINE = 20,    // (to every button) u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n x (u16 node, i8 owner:
                          // -1 as is, 0/1, 2 uncaptured): those listed are the line in that order; others in it leave
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
+    OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (bit0: lat/lon given), i32 lat, i32 lon (1e-7 degrees): kept, and logged
+    OP_RANGE_AT = 23,    // u32 network ms: a full FTM round at that time (every node, so it goes to all)
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -1307,6 +1310,7 @@ static void scan_apply(void)
 {
     bool on = s_cfg.scan_flags & CONFIG_SCAN;
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
+    ftm_config(s_cfg.scan_flags & CONFIG_FTM);
     if (s_radio) ble_set_scan(on);
 }
 
@@ -1964,7 +1968,7 @@ static void sleep_now(deep_t kind, bool back)
     bool press_wake = kind != DEEP_OVER;
     ESP_LOGW(TAG, "deep sleep: %s (battery %d mV%s)", DEEP_NAME[kind], s_batt_mv, on_usb() ? ", USB" : "");
     wake_log_went((back ? WENT_BACK : WENT_DEEP) + kind);
-    if (s_radio) ble_stop();  // IDF: host and controller down before sleeping
+    if (s_radio) ftm_stop(), ble_stop();  // IDF: Wi-Fi, BLE host and controller down before sleeping
     periph_power(false);
     for (int i = 0; i < 500 && press_wake && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Clear every wake source first. Auto light sleep arms a timer wake before each nap and leaves
@@ -2389,6 +2393,8 @@ enum {
     EV_ACTION = 16,   // (a page's) u16 target (MESH_ALL: every button), u8 ACT_*, then the command or the settings
     EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
     EV_CONFIRM = 18,  // u16 id, u8 n, n x u16: its proposal won, and this is the line, final (latecomers included)
+    EV_PLACE = 19,    // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_FTM), i32 lat, i32 lon (1e-7 degrees),
+                      // u8[6] its Wi-Fi SoftAP MAC (the FTM responder's): where the map has it (design/map.md)
 };
 enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define ADMIN_DIRECT 0xFFFF  // a command from a page connected straight to the characteristic
@@ -2438,6 +2444,23 @@ static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
 }
 
 static void tl_settings(void) { tl_put(EV_SETTINGS, (const uint8_t *)&s_cfg, sizeof s_cfg); }
+
+// Where the map has this node (set from the page, kept in NVS), and whether and how it can be ranged.
+typedef struct __attribute__((packed)) {
+    uint8_t mode, flags;
+    int32_t lat, lon;
+} place_t;
+static place_t s_place;
+static void tl_place(void)
+{
+    uint8_t b[16];
+    b[0] = s_place.mode;
+    b[1] = (uint8_t)((s_place.flags & PLACE_HAS_POS) | (s_cfg.scan_flags & CONFIG_FTM ? PLACE_FTM : 0));
+    wr32le(b + 2, (uint32_t)s_place.lat);
+    wr32le(b + 6, (uint32_t)s_place.lon);
+    ftm_softap_mac(b + 10);
+    tl_put(EV_PLACE, b, sizeof b);
+}
 static void tl_line(void)
 {
     uint8_t b[11 + 2 * LINE_MEMBERS];
@@ -2540,6 +2563,7 @@ static void tl_snapshot(uint8_t cause)
     tl_settings();
     tl_line();
     tl_status(true);
+    tl_place();
 }
 
 // The lid pressed (in the game, while on): a hold from here to its result.
@@ -2740,6 +2764,20 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         break;
     case EV_ACTION:
         p->admin = true;
+        break;
+    case EV_PLACE:
+        if (n >= 16) ftm_peer_place(origin, pl[0], pl[1], pl + 10);
+        break;
+    case EV_POWER:
+        if (n >= 1) ftm_peer_power(origin, pl[0] == 0 || pl[0] == 3);  // (on, or auto-off: still in the network)
+        break;
+    case EV_STATUS:
+        if (n >= 12) {
+            uint16_t ids[MESH_MAX_NEIGHBOURS];
+            int k = 0;
+            for (; k < pl[11] && k < MESH_MAX_NEIGHBOURS && 12 + 4 * k + 4 <= n; k++) ids[k] = rd_u16(pl + 12 + 4 * k);
+            ftm_peer_links(origin, ids, k);
+        }
         break;
     default:
         break;
@@ -2970,6 +3008,23 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
     case OP_POWER_OFF:
         power_set(PWR_OFF, now);
         intent_set(INTENT_OFF);  // (also out of shipping, from a shipping peek)
+        break;
+    case OP_SET_PLACE:
+        if (n >= 11 && d[1] <= PLACE_MOBILE) {
+            s_place.mode = d[1];
+            s_place.flags = d[2] & PLACE_HAS_POS;
+            s_place.lat = (int32_t)rd_u32(d + 3);
+            s_place.lon = (int32_t)rd_u32(d + 7);
+            config_blob_save("place", &s_place, sizeof s_place);
+            ftm_self_mode(s_place.mode);
+            tl_place();
+        }
+        break;
+    case OP_RANGE_AT:
+        if (n >= 5) {
+            int64_t net = mesh_net_ms64();
+            ftm_round_at(net + (int32_t)(rd_u32(d + 1) - (uint32_t)net));
+        }
         break;
     case OP_SET_LINE:
         // A line as the page has it: those listed in order; a button that's in it and not listed leaves.
@@ -3706,6 +3761,7 @@ static void radio_start(void)
     ESP_LOGI(TAG, "radio on (%s)", PWR_NAME[s_pwr]);
     diag_radio(DIAG_RADIO_START);  // (arms the guard: see diag.h)
     ble_init(name);
+    ftm_init();
     scan_apply();
     diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
@@ -3815,6 +3871,8 @@ void app_main(void)
         esp_deep_sleep_start();
     }
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
+    if (!config_blob_load("place", &s_place, sizeof s_place) || s_place.mode > PLACE_MOBILE) memset(&s_place, 0, sizeof s_place);
+    ftm_self_mode(s_place.mode);
     s_intent = (intent_t)config_load_power();
     awake_led_set(s_cfg.awake_led);
     if (s_reset_reason == ESP_RST_POWERON || s_reset_reason == ESP_RST_BROWNOUT) cell_set(CELL_UNKNOWN);  // (see usb_maybe_no_cell)

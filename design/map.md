@@ -1,0 +1,80 @@
+# The map: FTM ranging between nodes, and placing them
+
+Design and first build, 2026-12-08. Nodes (buttons, and ESPs running the same firmware) measure their distances to
+each other with Wi-Fi FTM; the page lays them out from those distances, lets them be locked to real places, and
+draws the devices they hear (`design/trackers.md`) among them. Not yet: game rules that use positions (a chest along
+a line, points by how close it is to each end, the gate blown when the bomb reaches it), the flash log.
+
+## What it's for
+
+- **Buttons need a rough idea of where they are** for RSSI proximity to mean much on the map: a device "near Gate"
+  is only useful if the map knows where Gate is.
+- **Mostly stationary nodes** that settle into place by themselves, so setting up doesn't need GPS every game.
+- **Locking** a node where it is, by dragging it on the satellite view or with the phone's location while standing
+  by it. The phone's location is asked for only when a control that needs it is used.
+- **Mobile nodes** (a chest, a flag, a boss carrying an ESP), placed from their ranges to the others and allowed to
+  move quickly.
+
+## Ranging (src/ftm.c)
+
+FTM measures the round trip of Wi-Fi frames between an initiator (a station) and a responder (an AP with the FTM
+responder on). An AP beacons and takes airtime, and the C6 has one radio for Wi-Fi and BLE, so no node runs its AP
+except for its own short turn, and every node knows when that is without any messages: the turns come from network
+time and a list of nodes every node works out the same way.
+
+- **The list:** every node whose place event says it can range (setting on, with its SoftAP MAC), that isn't known to
+  be off (its power events), and that another node lists among its links in its latest status. The last rule leaves
+  out buttons from an old log that nobody's linked to any more. In node-id order.
+- **A full round** every 3 minutes of network time (on each multiple of 180 s), and when a page asks ("Range now",
+  3 s ahead): every pair once. Node j (in list order) is the responder for a slot in which nodes 0..j−1 each range it
+  in a 200 ms turn of their own, one after another. So a round is n(n−1)/2 turns: 10 nodes about 9 s, 15 about 21 s.
+- **A mobile round** every 15 s (half-way between multiples of 15 s): each mobile node in turn is the responder,
+  and each of the others ranges it, if it has heard that node's BLE advert in the last 30 s (otherwise its turn goes
+  unused). One mobile node and 10 others is 2 s.
+- **Per node:** Wi-Fi is started 300 ms before its first turn in a round and stopped after its last; as a responder
+  its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
+  150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and
+  no Coded scan starts then). Channel 11 keeps clear of BLE's advertising channels.
+- **Each turn:** one FTM session (16 frames) to the responder's MAC, ended if there's no result 300 ms after the
+  turn. The result (distance, and the spread of the round trips as a guide to trust) goes out at once as a range
+  item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the device reports;
+  a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that asks.
+- **To measure on hardware:** how long a session really takes (the turn length), how well the clocks agree
+  (the AP's lead), the distance bias (the page has an offset to take off), and what the scan pause and Wi-Fi do to
+  the BLE links. The constants are at the top of `src/ftm.c`.
+
+## Where a node is (the place event)
+
+Set from the page (command 22), kept in NVS, and logged as event 19 at each start, on change and after every
+snapshot: free, locked or mobile, a lat/lon (for a lock, or a free node's saved place), whether it can range, and its
+SoftAP MAC. Being an event, every node and every page has it, and a page that opens later places the nodes the same.
+
+## The layout (docs/map.js)
+
+- **Frame:** metres east and north of a reference point: the middle of the locked nodes, or of the saved places, or
+  (0, 0) until there are any. Positions are kept as lat/lon in the place events.
+- **Distances:** per pair, the latest range each way, averaged, less the offset set in the page. Ranges older than
+  20 minutes are dropped (a minute for a pair with a mobile node).
+- **Solving:** each node in turn moves to where its neighbours, at their measured distances, put it on average
+  (stress majorization one node at a time, which only ever lowers the total error), many times a second. Locked
+  nodes don't move. A new node, or a layout more than 3 m off on average, starts again from classical MDS (the shape
+  that fits all the distances at once, missing pairs filled in by the shortest way round), turned and mirrored to
+  match the locked nodes or what's shown, so the solution doesn't jump to a mirror image.
+- **Shown:** free nodes move towards the solution slowly (a quarter of the way each half second) and mobile ones
+  quickly, so one odd round doesn't throw the stationary ones about.
+- **Mirror images and turns:** distances can't tell them apart, so until two or three locked nodes fix it, "Turn" and
+  "Flip" move the unlocked nodes by hand, and the solver carries on from there. "Save layout" stores where the
+  unlocked nodes are, as where they start next time.
+- **Satellite view:** Esri World Imagery tiles (needs internet), shown once a node is locked to a real place, or
+  centred on the phone's location when turned on before that. Dragging a node there locks it where it's dropped.
+- **Devices:** each one at the average of the positions of the nodes that hear it, weighted by signal power
+  (10^(dBm/10)), so the loudest reading dominates: a loud reading only happens close by, a weak one can be far or
+  blocked. Rough by design; ESPs with FTM are for anything that needs better.
+
+## Later
+
+- Game rules from positions: a mobile node's place along a line between two nodes (a chest pushed towards a gate),
+  points by how close it is to each end.
+- Better device placement: ranges from path loss with the near/far reasoning (a device loud at a far button isn't
+  near this one), fitted with the node positions.
+- The flash log, with the raw readings and ranges, to replay a game.

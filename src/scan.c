@@ -166,11 +166,32 @@ typedef struct {
     scan_emit_fn emit;
 } chunk_t;
 
+uint8_t scan_seq(void)
+{
+    if (!s_seq_set) {
+        s_seq = (uint8_t)esp_random();  // a restart doesn't look like old reports to the others
+        s_seq_set = true;
+    }
+    return s_seq++;
+}
+
+bool scan_heard_node(uint16_t id, uint32_t within_ms)
+{
+    if (!s_scanning) return true;  // (can't tell)
+    uint32_t now = ms_now();
+    for (int i = 0; i < DEVS; i++) {
+        const dev_t *d = &s_dev[i];
+        if (d->used && d->info >> 2 == SK_BUTTON && (d->addr[0] | d->addr[1] << 8) == id && now - d->last_ms < within_ms)
+            return true;
+    }
+    return false;
+}
+
 static void chunk_flush(chunk_t *c)
 {
     c->b[0] = (uint8_t)(c->n - 1);
     wr16(c->b + 1, c->me);
-    c->b[3] = s_seq++;
+    c->b[3] = scan_seq();
     wr16(c->b + 4, (uint16_t)(c->net_ms / 100));
     c->b[6] = (uint8_t)c->names;
     c->emit(c->b, (uint8_t)c->n);
@@ -209,10 +230,6 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, scan_em
     if (now - s_win_at < s_period) return;
     s_win_at += s_period;  // keeps the beat, unless it's fallen a whole period behind
     if (now - s_win_at >= s_period) s_win_at = now;
-    if (!s_seq_set) {
-        s_seq = (uint8_t)esp_random();  // a restart doesn't look like old reports to the others
-        s_seq_set = true;
-    }
     static chunk_t c;  // (static: the game loop is the only caller)
     c.n = SCAN_ITEM_HDR;
     c.names = c.sent = 0;
@@ -301,8 +318,8 @@ static cache_t *cache_for(uint16_t origin, uint32_t now)
 
 void scan_take(const uint8_t *item, uint8_t n)
 {
-    if (n < SCAN_ITEM_HDR || item[6] == 0) return;
-    int names = item[6];
+    if (n < SCAN_ITEM_HDR || SCAN_ITEM_KIND(item) != SCAN_KIND_DEVICES || !SCAN_ITEM_NAMES(item)) return;
+    int names = SCAN_ITEM_NAMES(item);
     if (SCAN_ITEM_HDR + names * SCAN_NAME_LEN > n) return;
     cache_t *c = cache_for(rd16(item + 1), ms_now());
     if (!c) return;

@@ -26,12 +26,17 @@ enum {
 
 // Report item, as carried in a scan frame (and as kept in the relay ring):
 //   u8 len (the bytes after it), u16 origin, u8 seq, u16 time (network ms / 100, low 16 bits: the end of the
-//   window), u8 names, names x (u8 index, u8 info: bits 0-1 address type, 2-7 kind; u8[6] address),
+//   window), u8 kind and names (bits 0-4 names, 5-7 the item's kind: SCAN_KIND_*), names x (u8 index, u8 info: bits 0-1 address type, 2-7 kind; u8[6] address),
 //   then entries to the end: u8 index, u8 value (bits 0-6: -RSSI dBm, peak over the last 3 s; bit 7: more
 //   than one advert this period; 0: gone).
 #define SCAN_ITEM_MAX 100   // a whole item, len byte included
 #define SCAN_ITEM_HDR 7     // len, origin, seq, time, names
 #define SCAN_NAME_LEN 8
+// Item kinds (byte 6, bits 5-7). Ranges (ftm.c) share the origin's sequence numbers, so they're passed on the same way.
+#define SCAN_KIND_DEVICES 0  // names and entries as above
+#define SCAN_KIND_RANGES 1   // no names; entries u16 node, u16 cm (0xFFFF: no answer), u8 spread (5 cm units)
+#define SCAN_ITEM_KIND(item) ((item)[6] >> 5)
+#define SCAN_ITEM_NAMES(item) ((item)[6] & 31)
 
 // From ble.c's host task: an advert. button: it carries our service UUID.
 void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint8_t *data, uint8_t len, bool button);
@@ -42,6 +47,12 @@ void scan_config(bool scanning, bool report, uint32_t period_ms);
 // Game loop: when a report period ends, builds this button's report items and hands each to emit.
 typedef void (*scan_emit_fn)(const uint8_t *item, uint8_t n);
 void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
+
+// The next sequence number for this button's items (any kind).
+uint8_t scan_seq(void);
+// Whether a button's legacy advert (node id: the address's low two bytes) has been heard within ms (true
+// when not scanning: it can't tell).
+bool scan_heard_node(uint16_t id, uint32_t within_ms);
 
 // Another button's report item went through here: keep its names (for a page that asks for them).
 void scan_take(const uint8_t *item, uint8_t n);

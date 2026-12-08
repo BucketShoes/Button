@@ -8,6 +8,7 @@
 #include "esp_rtc_time.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"  // error codes from ble_send_frame
+#include "ftm.h"
 #include "scan.h"
 #include "stats.h"
 #include "tlog.h"
@@ -31,8 +32,10 @@ static const char *TAG = "mesh";
 //   MUTE       entries: u16 origin, u8 seconds (0: unmute): "don't send me this origin's reports for now"
 //   NAMEREQ    (phones) send me every device name you know
 //   NAMES      u16 origin, name records (scan.h), as many as fit
+//   RANGEREQ   (phones) send me every FTM range you know
+//   RANGES     entries: u16 from, u16 to, u16 cm (0xFFFF: no answer), u8 spread (5 cm), u16 age s
 #define FRAME_VERSION 2
-enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10 };
+enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12 };
 enum { S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define HDR 6
@@ -106,6 +109,8 @@ typedef struct {
     uint32_t mute_until[MUTE_N];
     bool nm_on;      // a page asked for names: going through them
     int nm_k, nm_idx;
+    bool rg_on;      // ... for the ranges
+    int rg_pos;
 } sl_t;
 static sl_t s_sl[MAX_LINKS];
 
@@ -654,6 +659,7 @@ static void on_scan(link_t *l, const uint8_t *p, size_t n)
                     o->last_new = s_now;
                     sr_put((uint8_t)li, p, (uint8_t)in);
                     scan_take(p, (uint8_t)in);
+                    ftm_take(p, (uint8_t)in);
                 } else if (o->up < 0) {
                     o->up = (int8_t)li;
                 } else if (o->up != li && (!(o->muted & bit) || s_now - o->mute_at >= MUTE_AGAIN_MS)) {
@@ -758,6 +764,27 @@ static void send_names(link_t *l)
     }
 }
 
+// The ranges a page asked for (after the names).
+static void send_ranges(link_t *l)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (!S->rg_on || S->nm_on) return;
+    size_t max = ble_frame_max(l->conn);
+    for (int frames = 0; frames < NAMES_FRAMES; frames++) {
+        fb_t f;
+        fb_start(&f, F_RANGES, max);
+        int pos = S->rg_pos;
+        int got = ftm_ranges(&pos, f.b + HDR, (int)((f.max - HDR) / 9));
+        if (!got) {
+            S->rg_on = false;
+            return;
+        }
+        f.n = HDR + (size_t)got * 9;
+        if (!fb_send(l, &f)) return;
+        S->rg_pos = pos;
+    }
+}
+
 static void scan_link_down(int li)
 {
     uint16_t bit = (uint16_t)(1u << li);
@@ -773,6 +800,7 @@ static void scan_link_down(int li)
 static void scan_tick_links(void)
 {
     scan_tick(s_now, mesh_net_ms(), s_me, !s_off, own_report);
+    ftm_tick(s_now, mesh_net_ms64(), s_me, !s_off, own_report);
     for (int k = 0; k < SO_N; k++) {
         so_t *o = &s_so[k];
         if (!o->used || !o->muted) continue;
@@ -889,6 +917,12 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
             S->nm_k = S->nm_idx = 0;
         }
         break;
+    case F_RANGEREQ:
+        if (l->ready && l->kind == K_ADMIN) {
+            s_sl[l - s_l].rg_on = true;
+            s_sl[l - s_l].rg_pos = 0;
+        }
+        break;
     default:
         break;
     }
@@ -996,7 +1030,7 @@ void mesh_tick(uint32_t now)
         if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;
         if (now - l->last_data >= gap && link_has_data(l)) send_data(l);
         if (now - s_sl[k].last >= gap) send_scan(l);  // (events first: they're what the game runs on)
-        if (l->kind == K_ADMIN) send_names(l);
+        if (l->kind == K_ADMIN) send_names(l), send_ranges(l);
         if (now - l->last_hb >= HB_MS) send_heartbeat(l);
     }
 }

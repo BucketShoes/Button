@@ -66,3 +66,17 @@ CONFIG_ESP_PHY_MAC_BB_PD=y
 # Light sleep callbacks: count time asleep (awake_pm in the network status) and drive the
 # debug awake LED (a setting, config_t.awake_led).
 CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+
+# Wi-Fi, only for FTM ranging between nodes (src/ftm.c, design/map.md): the driver is set up at radio
+# start and started only around this node's ranging sessions. No netif, no connection. Small buffers:
+# FTM frames are few and short.
+CONFIG_ESP_WIFI_FTM_ENABLE=y
+CONFIG_ESP_WIFI_FTM_INITIATOR_SUPPORT=y
+CONFIG_ESP_WIFI_FTM_RESPONDER_SUPPORT=y
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
+CONFIG_ESP_WIFI_NVS_ENABLED=n

@@ -135,7 +135,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 40 | u16 | idle minutes to 10 % brightness (31) |
 | 42 | u16 | idle minutes to auto-off (61; 11 at most with a low battery) |
 | 44 | u16 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
-| 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on) |
+| 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on), bit2 range other nodes with Wi-Fi FTM for the map (default on; `design/map.md`) |
 | 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
@@ -172,6 +172,8 @@ The first byte is the opcode.
 | 19 | | (removed: was the awake LED switch, now config byte 3, bit6) |
 | 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
+| 22 | u8 mode, u8 flags, i32 lat, i32 lon | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 lat/lon given (in 1e-7 degrees: a lock, or a free node's saved place). Kept, and logged as a place event |
+| 23 | u32 network ms | a full FTM round at that time (to every node: each works out its own turns) |
 
 Sound ids:
 
@@ -214,7 +216,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names (4 was the summary, no longer used) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
@@ -233,16 +235,21 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   it has that's newer, oldest first.
 - **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
 - **Scan reports:** report items, each starting with its own length, as many as fit: `u8 len` (the bytes after it),
-  `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8 names`, that many name
+  `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8` kind and names (bits
+  0–4 the number of names, 5–7 the kind: 0 devices, 1 FTM ranges), that many name
   records (`u8 index, u8 info` (bits 0–1 the address type, 2–7 the kind: 0 unknown, 1 iTag, 2 button, 3 Apple,
   4 Samsung, 5 Microsoft, 6 Google, 7 something else with a name), `u8[6] address` as on air, least significant
   byte first), then entries to the end: `u8 index, u8 value` (bits 0–6 −RSSI in dBm, the peak over the last 3 s;
   bit 7 more than one advert this period; 0: gone). An item is 100 bytes at most. Not events: kept in RAM and passed
-  on live (`design/trackers.md`, "Spreading"). Phones get them on the active link.
+  on live (`design/trackers.md`, "Spreading"). Phones get them on the active link. A ranges item (kind 1) has no
+  names; its entries are `u16 node, u16 cm (0xFFFF: no answer), u8 spread (5 cm units)`, what the origin measured to
+  each node (`design/map.md`). Both kinds share the origin's sequence numbers.
 - **Mute** (buttons only): entries of `u16 origin, u8 seconds`: "don't send me this origin's reports for that long"
   (0: send them again). A button sends it when a link brings it a report it already has.
 - **Names request** (phones only): the button sends every device name it knows, its own and those from the others'
   reports, as **names** frames: `u16 origin`, then name records (as in a report) to the end.
+- **Ranges request** (phones only): the button sends every FTM range it has kept (the latest per pair, its own and from
+  the others' items), as **ranges** frames: entries of `u16 from, u16 to, u16 cm, u8 spread, u16 age in seconds`.
   before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
 
 ### Events
@@ -276,6 +283,7 @@ it's a whole place to start reading from.
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
+| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 lat/lon given, bit1 can range with FTM), i32 lat, i32 lon (1e-7 degrees), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.
