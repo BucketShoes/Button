@@ -10,8 +10,9 @@ a line, points by how close it is to each end, the gate blown when the bomb reac
 - **Buttons need a rough idea of where they are** for RSSI proximity to mean much on the map: a device "near Gate"
   is only useful if the map knows where Gate is.
 - **Mostly stationary nodes** that settle into place by themselves, so setting up doesn't need GPS every game.
-- **Locking** a node where it is, by dragging it on the satellite view or with the phone's location while standing
-  by it. The phone's location is asked for only when a control that needs it is used.
+- **Locking** a node where it is, from its buttons in the page: where the map has it, or the phone's location while
+  standing by it. Dragging only moves a node (to pop a folded part the right way round); "Free all" unlocks them all.
+  Locking too early forces a misshapen layout, so for now the point is to watch the nodes range themselves into shape. The phone's location is asked for only when a control that needs it is used.
 - **Mobile nodes** (a chest, a flag, a boss carrying an ESP), placed from their ranges to the others and allowed to
   move quickly.
 
@@ -66,7 +67,7 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
   "Flip" move the unlocked nodes by hand, and the solver carries on from there. "Save layout" stores where the
   unlocked nodes are, as where they start next time.
 - **Satellite view:** Esri World Imagery tiles (needs internet), shown once a node is locked to a real place, or
-  centred on the phone's location when turned on before that. Dragging a node there locks it where it's dropped.
+  centred on the phone's location when turned on before that.
 - **Devices:** each one at the average of the positions of the nodes that hear it, weighted by signal power
   (10^(dBm/10)), so the loudest reading dominates: a loud reading only happens close by, a weak one can be far or
   blocked. Rough by design; ESPs with FTM are for anything that needs better.

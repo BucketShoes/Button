@@ -242,6 +242,7 @@
         <button id="map-rot" title="Turn the unlocked nodes 15° (distances alone can't tell which way round it is)">Turn</button>
         <button id="map-flip" title="Mirror the unlocked nodes (distances alone can't tell a layout from its mirror image)">Flip</button>
         <button id="map-save" title="Save where the unlocked nodes are now, as where they start next time">Save layout</button>
+        <button id="map-free" title="Unlock every locked node (they keep where they are as a start, and move to fit again)">Free all</button>
       </div>
       <svg id="map-svg" class="map-svg"></svg>
       <div class="row">
@@ -252,8 +253,9 @@
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
         each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
         ones (a chest, a flag) follow quickly. Distances can't tell a layout from its mirror image, or which way is north,
-        so turn and flip it until it matches, or lock two or three nodes: drag them on the satellite view to where they are,
-        or stand by one and lock it at your position. Devices are drawn at the average of the nodes that hear them, the
+        so turn and flip it until it matches, or drag a node that's folded the wrong way across and the layout carries on
+        from there. To fix the layout to the ground, lock two or three nodes from a node's buttons: where it is on the map,
+        or at your position while you stand by it. Devices are drawn at the average of the nodes that hear them, the
         loudest counting most: rough, and only as good as the nodes' places. Satellite imagery: Esri (needs internet).</p>
     </details>
     <details id="dev-d">
