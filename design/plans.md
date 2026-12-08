@@ -305,3 +305,5 @@ tidy up text blocks/tips when needed, otherwise use less space
 reorganise page - tabs/panels? groups? fixed non scrollking block to find relevant block? goto top?
 fix get everything/ should get everything
 if auto off wont sleep with a timer running, what about infinite count up? "dont sleep with a finite timer running"?
+phone tracking by IRK (bluefy, chrome if android keeps advertising; or by being a ble hid if people want that)
+end-of-game tag collecting - connect to all, and they beep before taken away
