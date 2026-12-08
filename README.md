@@ -165,6 +165,8 @@ samples the button plays, for listening on a PC. The format is 4-bit ADPCM, mono
 
 ## What's in this repo
 
+See [Documatation index](INDEX.md) for more detailed list of documentation/markdown files to know whats worth reading.
+
 | Where | What |
 |---|---|
 | [`src/`](src) | Firmware (ESP-IDF via PlatformIO): see [Building the firmware](#building-the-firmware) |
