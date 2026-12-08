@@ -6,7 +6,8 @@
 //    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
 //    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
 //  - devices: each one at the average of the nodes that hear it, weighted by signal power, so the loudest wins.
-// The phone's location is asked for only when a control that needs it is used.
+// The phone's location: shown (with which way it faces) whenever the browser already allows it, checked without
+// asking; asked for only when a control that needs it is used (Satellite with nothing placed yet, Lock at my position).
 "use strict";
 const map = (() => {
   const PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2, HAS_POS = 1, CAN_FTM = 2;
@@ -24,6 +25,7 @@ const map = (() => {
   let geo = false;           // ref is a real place (a node was locked there): the satellite view can show
   let view = { cx: 0, cy: 0, scale: 4, fit: true };  // scale: pixels per metre
   let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null, gpsAt = null;
+  let me = null, heading = null, watchId = null, perm = "unknown";  // this phone: {lat, lon, acc}, degrees from north
   const el = id => document.getElementById(id);
   const svg = () => el("map-svg");
 
@@ -305,13 +307,34 @@ const map = (() => {
     }
     for (const id of ids) {
       const p = pos.get(id), q = pl.get(id) || { mode: PLACE_FREE, flags: 0 }, x = sx(p.x), y = sy(p.y);
-      const shape = q.mode === PLACE_LOCKED ? `<rect x="${x - 7}" y="${y - 7}" width="14" height="14"/>`
-        : q.mode === PLACE_MOBILE ? `<path d="M${x} ${y - 9}L${x + 9} ${y}L${x} ${y + 9}L${x - 9} ${y}Z"/>` : `<circle cx="${x}" cy="${y}" r="8"/>`;
-      out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}">${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
+      // Filled with its owner's colour (as its own settings have them), light grey uncaptured, dark not heard from.
+      const b = buttons.get(id), st = b && b.live() && b.cfg ? b.state : null;
+      const fill = !st ? "#555" : st.won ? b.cfg.colour[st.winner] : st.owner >= 0 ? b.cfg.colour[st.owner] : "#ddd";
+      const f = `style="fill:${fill}"`;
+      const shape = q.mode === PLACE_LOCKED ? `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" ${f}/>`
+        : q.mode === PLACE_MOBILE ? `<path d="M${x} ${y - 9}L${x + 9} ${y}L${x} ${y + 9}L${x - 9} ${y}Z" ${f}/>` : `<circle cx="${x}" cy="${y}" r="8" ${f}/>`;
+      // Being held (taking it): a ring filling clockwise in the colour of the team taking it, as in the overview.
+      let ring = "";
+      if (st && st.held && st.holdStage === 0 && !st.won && !st.gamePaused && st.target >= 0) {
+        const fr = Math.min(1, st.heldMs / b.cfg.holdMs), c = 2 * Math.PI * 13;
+        ring = `<circle class="mring" cx="${x}" cy="${y}" r="13"/><circle class="mring" cx="${x}" cy="${y}" r="13" transform="rotate(-90 ${x} ${y})"
+          style="stroke:${b.cfg.colour[st.target]}" stroke-dasharray="${(fr * c).toFixed(1)} ${c.toFixed(1)}"/>`;
+      }
+      out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}">${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
+    }
+    // This phone: a blue dot, its accuracy, and which way it faces.
+    if (me && (geo || gpsAt)) {
+      const p = toXY(me.lat, me.lon), x = sx(p.x), y = sy(p.y), acc = Math.max(0, me.acc * view.scale);
+      out += `<g class="mme">${acc > 10 ? `<circle class="macc" cx="${x}" cy="${y}" r="${acc}"/>` : ""}`;
+      if (heading !== null) {
+        const a = heading * Math.PI / 180, w = 0.45, r = 30, pt = t => `${x + r * Math.sin(t)} ${y - r * Math.cos(t)}`;
+        out += `<path class="mcone" d="M${x} ${y}L${pt(a - w)}A${r} ${r} 0 0 1 ${pt(a + w)}Z"/>`;
+      }
+      out += `<circle class="mdot" cx="${x}" cy="${y}" r="6"><title>You (to about ${Math.round(me.acc)} m)</title></circle></g>`;
     }
     s.innerHTML = out;
     el("map-count").textContent = ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
-    el("map-sat").textContent = sat ? "Satellite: on" : "Satellite: off";
+    el("map-sat").textContent = !sat ? "Satellite: off" : geo || gpsAt ? "Satellite: on" : "Satellite: on (tap: needs your location)";
     renderSel(pl);
   }
   function renderSel(pl) {
@@ -324,7 +347,7 @@ const map = (() => {
     if (box.dataset.key === key) return;
     box.dataset.key = key;
     box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? "" : " (doesn't range)"}
-      <div class="row"><button data-place="free">Free</button><button data-place="mobile">Mobile</button>
+      <div class="row"><button data-place="identify">Identify</button><button data-place="free">Free</button><button data-place="mobile">Mobile</button>
       <button data-place="here">Lock here</button><button data-place="gps">Lock at my position</button></div>
       <div class="note">${rs.join(" · ") || "No ranges yet."}</div>`;
   }
@@ -341,15 +364,56 @@ const map = (() => {
       navigator.geolocation.getCurrentPosition(p => ok(p.coords), e => no(e), { enableHighAccuracy: true, timeout: 20000 });
     });
   }
+  // A location fix. With nothing on the map placed on the earth yet, the frame starts from here, so the nodes can be
+  // dragged where they are on the satellite view.
+  function onFix(c) {
+    me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy };
+    if (c.heading !== null && c.heading !== undefined && !isNaN(c.heading) && c.speed > 1 && !compass) heading = c.heading;
+    if (!geo && !gpsAt) {
+      gpsAt = { lat: me.lat, lon: me.lon };
+      if (!ref || Math.hypot(ref.lat - gpsAt.lat, ref.lon - gpsAt.lon) > 0.5) { ref = { ...gpsAt }; pos.clear(); sol.clear(); }
+      view.fit = true;
+    }
+  }
+  // Following the location while the map is open (and the browser allows it).
+  function watch(on) {
+    if (!navigator.geolocation) return;
+    if (on && watchId === null) watchId = navigator.geolocation.watchPosition(p => { onFix(p.coords); render(); }, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
+    else if (!on && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  }
+  // Which way the phone faces: Chrome on Android gives an absolute (north-referenced) orientation without asking;
+  // Safari gives webkitCompassHeading after asking, which needs a tap (asked along with the location).
+  let compass = false;
+  function onOrient(e) {
+    let h = null;
+    if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;
+    else if (e.absolute && typeof e.alpha === "number") h = 360 - e.alpha;
+    if (h === null) return;
+    compass = true;
+    heading = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360;
+  }
+  function askCompass() {
+    const D = window.DeviceOrientationEvent;
+    if (D && typeof D.requestPermission === "function") D.requestPermission().then(r => { if (r === "granted") addEventListener("deviceorientation", onOrient); }).catch(() => {});
+  }
+  // Asked for by a control: the location (which the browser may ask the user about), then following it.
+  async function askLocation() {
+    askCompass();
+    const c = await gps();
+    onFix(c);
+    watch(el("map-d").open);
+    return c;
+  }
   async function onSelAction(what) {
     if (sel === null) return;
     const q = places().get(sel) || { mode: PLACE_FREE, flags: 0 }, ll = placeLL(sel);
     if (what === "free") setPlace(sel, PLACE_FREE, ll);
     else if (what === "mobile") setPlace(sel, PLACE_MOBILE, ll);
     else if (what === "here") setPlace(sel, PLACE_LOCKED, ll);
+    else if (what === "identify") { const b = buttons.get(sel); if (b) b.send(OP.IDENTIFY, ["u16", 3000]); }
     else if (what === "gps") {
       try {
-        const c = await gps();
+        const c = await askLocation();
         if (!confirm(`Lock it at your position (to about ${Math.round(c.accuracy)} m)? Stand by it first.`)) return;
         if (!ref || !geo) { ref = { lat: c.latitude, lon: c.longitude }; pos.clear(); sol.clear(); }
         geo = true;
@@ -358,19 +422,27 @@ const map = (() => {
     }
     void q;
   }
+  // Satellite on with nothing placed on the earth yet needs the phone's location (centred on it, so the nodes can be
+  // dragged where they are). On but still waiting for that (turned on before, and not allowed yet without asking):
+  // a tap asks, rather than turning it off.
   async function toggleSat() {
-    sat = !sat;
-    lsSet("mapSat", sat);
+    const waiting = sat && !geo && !gpsAt;
+    if (!waiting) { sat = !sat; lsSet("mapSat", sat); }
     if (sat && !geo && !gpsAt) {
-      // Nothing is placed on the earth yet: centre on this phone, so the nodes can be dragged where they are.
-      try {
-        const c = await gps();
-        gpsAt = { lat: c.latitude, lon: c.longitude };
-        if (!ref || Math.hypot(ref.lat - gpsAt.lat, ref.lon - gpsAt.lon) > 0.5) { ref = { ...gpsAt }; pos.clear(); sol.clear(); }
-        view.fit = true;
-      } catch (e) { alert("No location, so no satellite view until a node is locked: " + e.message); sat = false; lsSet("mapSat", false); }
+      try { await askLocation(); }
+      catch (e) { alert("No location, so no satellite view until a node is locked: " + e.message); sat = false; lsSet("mapSat", false); }
     }
     render();
+  }
+  // Whether the browser already allows the location, without asking (Permissions API): if so, it's followed while
+  // the map is open. Some browsers can't say ("unknown"): then only a control asks.
+  function checkPerm() {
+    if (!navigator.permissions || !navigator.permissions.query) return;
+    navigator.permissions.query({ name: "geolocation" }).then(st => {
+      const apply = () => { perm = st.state; watch(perm === "granted" && el("map-d").open); render(); };
+      st.onchange = apply;
+      apply();
+    }).catch(() => {});
   }
   function saveLayout() {
     const pl = places(), ids = nodes(pl).filter(id => (pl.get(id) || {}).mode !== PLACE_LOCKED && pos.has(id));
@@ -447,7 +519,9 @@ const map = (() => {
     const off = el("map-offset");
     off.value = offsetM;
     off.addEventListener("change", () => { offsetM = +off.value || 0; lsSet("mapOffset", offsetM); render(); });
-    el("map-d").addEventListener("toggle", () => { view.fit = true; render(); });
+    el("map-d").addEventListener("toggle", () => { view.fit = true; watch(perm === "granted" && el("map-d").open); render(); });
+    addEventListener("deviceorientationabsolute", onOrient);
+    checkPerm();
     setInterval(render, 500);
   }
   init();
