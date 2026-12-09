@@ -144,7 +144,8 @@ that many nodes heard it), weighted by how much that sighting counts.
 - **Names (labels for trackers that look alike)** are kept on the nodes as configuration that spreads through the
   network (newest by network time wins when nodes resync, checked when a node joins), not only as timeline events:
   the event ring wraps and loses them, and only a page remembers long. (A node's own place and FTM offset are
-  different: each button owns its own, kept in its NVS, and they don't spread.)
+  different: a page anywhere sets them over the network, but only that button stores them, in its NVS, and the
+  others hear them as its events; they aren't copies kept on every node.)
 - **Phones by IRK:** later (`design/plans.md`).
 
 ## Later
