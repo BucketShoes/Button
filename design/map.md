@@ -108,8 +108,11 @@ distance plus both nodes' offsets. Scale (the crystals, tens of ppm) doesn't mat
 (within about a metre), every pair's true distance is about the same (taken as 0.5 m), so each pair gives the sum
 of two offsets, and least squares over all the pairs gives each node's own (three or more nodes; two just split
 it evenly). The page asks for a full round, waits for it, shows the offsets and the worst pair's misfit (large:
-one wasn't in the pile), and on OK sends each node its offset (command 24). Each node keeps it and puts it in its
-place event, so every page takes the same offsets off; ranges stay raw in the reports (and in a log, later).
+one wasn't in the pile), and on OK sends each node its offset (command 24). It's one of the node's settings (config
+byte 48, in its NVS; also editable by hand in its settings), so every page takes the same offsets off; ranges stay
+raw in the reports (and in a log, later). Only the node itself holds its offset: nothing from another node changes
+it. FTM runs at +10 dBm (Wi-Fi's default is about +20), which also overloads a close pile less; a pile with
+the nodes about a metre apart is better than one with them touching.
 Calibrating again replaces them.
 
 ## Later

@@ -121,7 +121,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | config version (6); writes with a different version are ignored. A saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
+| 0 | u8 | config version (7); writes with a different version are ignored. A saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
@@ -137,6 +137,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 44 | u16 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
 | 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on), bit2 range other nodes with Wi-Fi FTM for the map (default on; `design/map.md`) |
 | 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
+| 48 | i16 | version 7: this node's own FTM offset in cm (its share of every range it's in; the page takes it off). Set by Calibrate (command 24) or by hand; kept through Defaults, not copied by "copy to all" |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
 
@@ -174,7 +175,7 @@ The first byte is the opcode.
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 | 22 | u8 mode, u8 flags, i32 lat, i32 lon | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 lat/lon given (in 1e-7 degrees: a lock, or a free node's saved place). Kept, and logged as a place event |
 | 23 | u32 network ms | a full FTM round at that time (to every node: each works out its own turns) |
-| 24 | i16 cm | this node's FTM offset (its own share of every range it's in, from Calibrate with the nodes in a pile). Kept (NVS), and in its place event; ranges are still reported raw, and the page takes the offsets off |
+| 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 
 Sound ids:
 
@@ -284,7 +285,7 @@ it's a whole place to start reading from.
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
-| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 lat/lon given, bit1 can range with FTM), i32 lat, i32 lon (1e-7 degrees), u8[6] its Wi-Fi SoftAP MAC (the FTM responder), i16 its FTM offset in cm (command 24; absent before it, as 0): logged at each start, on change and after every snapshot |
+| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 lat/lon given, bit1 can range with FTM), i32 lat, i32 lon (1e-7 degrees), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.

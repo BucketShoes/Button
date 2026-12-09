@@ -254,7 +254,7 @@
       <svg id="map-svg" class="map-svg"></svg>
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
-        <label title="Taken off every FTM range, after each node's own offset (Calibrate): for a last adjustment by hand">Range offset <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
+        <label title="Taken off every FTM range, for every pair alike, as well as each node's own offset (Calibrate, kept on each node). Kept only in this browser.">Range offset (all) <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
       </div>
       <div id="map-sel"></div>
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
@@ -387,6 +387,7 @@
         <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
         <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
+        <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
         that doesn't capture flips the team for the next press. Durations take effect at
@@ -427,7 +428,7 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 6, CONFIG_LEN = 48, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 7, CONFIG_LEN = 50, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
              GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24 };
@@ -696,9 +697,9 @@ const lines = {
     this.render();
   },
 };
-// Version 6 (5 with the scan settings on the end); 4 and 5 (still in older logs, and from buttons not yet
-// updated) are read too.
-const configOk = d => d.length >= ({ 4: 46, 5: 46, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
+// Version 7 (6 with the FTM offset on the end; 6 is 5 with the scan settings); 4 to 6 (still in older logs, and
+// from buttons not yet updated) are read too.
+const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
 function parseConfig(dv) {
   const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
@@ -717,6 +718,8 @@ function parseConfig(dv) {
     idle: [0, 1, 2, 3].map(i => v4 ? dv.getUint8(o[3] + i) : dv.getUint16(o[3] + 2 * i, true)),
     // bit0 scan for devices, bit1 send them to the network, bit2 range (FTM); how often, in 100 ms (before version 6: the defaults)
     scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 7, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
+    // this node's own FTM offset, metres (version 7; the page takes it off every range the node is in)
+    ftmOffset: dv.getUint8(0) >= 7 ? dv.getInt16(48, true) / 100 : 0,
   };
 }
 function encodeConfig(c) {
@@ -730,6 +733,7 @@ function encodeConfig(c) {
   new Uint8Array(b, 22, 16).set(name);
   (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
   dv.setUint8(46, c.scan ?? 7); dv.setUint8(47, c.reportDs || 10);
+  dv.setInt16(48, Math.round(Math.max(-327, Math.min(327, c.ftmOffset || 0)) * 100), true);
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -845,7 +849,7 @@ const net = {
     timeline.sendSummary(link);
     admin.send(true);
     devices.askNames(link);
-    map.askRanges(link);
+    if (typeof map !== "undefined") map.askRanges(link);  // (map.js may still be loading: a reconnect at start)
   },
 
   onItems(dv) {
@@ -1773,6 +1777,7 @@ class Btn {
     $(e, ".f-report").checked = !!(c.scan & 2);
     $(e, ".f-ftm").checked = !!(c.scan & 4);
     $(e, ".f-period").value = c.reportDs / 10;
+    $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -1803,6 +1808,7 @@ class Btn {
       awake: $(e, ".f-awake").checked,
       scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0),
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
+      ftmOffset: +$(e, ".f-ftmoff").value || 0,
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }
@@ -1814,9 +1820,9 @@ class Btn {
     const c = this.readSettings();
     if (!c) return;
     const others = [...buttons.values()].filter(b => b !== this && b.live() && b.cfg);
-    if (!confirm(`Save these settings here and on ${others.length} other button(s)? Names are kept.`)) return;
+    if (!confirm(`Save these settings here and on ${others.length} other button(s)? Names and FTM offsets are kept.`)) return;
     this.write("config", encodeConfig(c));
-    for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name }));
+    for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name, ftmOffset: b.cfg.ftmOffset }));
   }
 
   // Clock value now (the replay runs it on to now; a button not reachable is counted on as a guess, since a
