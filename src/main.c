@@ -3596,9 +3596,12 @@ static void startup_test(void)
     startup_lights();
 }
 // Displays: all segments + colon. LEDs: red, green, blue across the chain (checks the GRB order and every
-// LED). 750 ms.
+// LED). 750 ms; the first time after a USB reset (the end of a flash), 1.5 s, the displays held longer so it's
+// easy to see which button was just written.
+#define STARTUP_USB_HOLD_MS 750
 static void startup_lights(void)
 {
+    static bool shown;
     uint8_t all[4] = {0xFF, 0xFF, 0xFF, 0xFF};
     display_set(0, all, disp_level(DISP_FULL));
     display_set(1, all, disp_level(DISP_FULL));
@@ -3609,6 +3612,8 @@ static void startup_lights(void)
         leds_show(frame, LED_COUNT);
         vTaskDelay(pdMS_TO_TICKS(250));
     }
+    if (!shown && s_reset_reason == ESP_RST_USB) vTaskDelay(pdMS_TO_TICKS(STARTUP_USB_HOLD_MS));
+    shown = true;
     s_last_frame_valid = 0;
 }
 
