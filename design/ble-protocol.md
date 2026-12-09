@@ -173,7 +173,7 @@ The first byte is the opcode.
 | 19 | | (removed: was the awake LED switch, now config byte 3, bit6) |
 | 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
-| 22 | u8 mode, u8 flags, i32 lat, i32 lon | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 lat/lon given (in 1e-7 degrees: a lock, or a free node's saved place). Kept, and logged as a place event |
+| 22 | u8 mode, u8 flags, i32 x, i32 y | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 a position given (a lock, or a free node's saved place), bit2 it's x, y in cm east and north of the map's origin (which only the phones hold; without bit2 the position is dropped). Kept, and logged as a place event |
 | 23 | u32 network ms | a full FTM round at that time (to every node: each works out its own turns) |
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
@@ -286,7 +286,7 @@ it's a whole place to start reading from.
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
-| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 lat/lon given, bit1 can range with FTM), i32 lat, i32 lon (1e-7 degrees), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
+| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 a position given, bit1 can range with FTM, bit2 the position is x, y; before 2026-12-09 it was a latitude and longitude in 1e-7 degrees, now ignored), i32 x, i32 y (cm east and north of the map's origin), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.

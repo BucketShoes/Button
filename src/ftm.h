@@ -18,8 +18,11 @@
 
 // Place modes (the place event, design/ble-protocol.md): where a node is, as the page set it.
 enum { PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2 };
-#define PLACE_HAS_POS 1  // flags: lat/lon given (a lock, or a free node's last laid-out place)
+#define PLACE_HAS_POS 1  // flags: a position given (a lock, or a free node's last laid-out place)
 #define PLACE_FTM 2      //        the node can range (FTM), with this SoftAP MAC
+#define PLACE_XY 4       //        the position is x, y in cm east and north of the map's origin, which only the
+                         //        phones know (design/map.md, "Where the map is"); without it (before 2026-12-09):
+                         //        latitude and longitude, no longer used and dropped
 
 void ftm_init(void);  // at radio start: the Wi-Fi driver set up, not started
 void ftm_stop(void);  // before deep sleep

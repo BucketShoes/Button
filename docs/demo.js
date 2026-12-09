@@ -50,7 +50,7 @@
       owner: d.owner, winner: -1, target: d.owner >= 0 ? 1 - d.owner : Math.round(Math.random()), heldMs: 0,
       holdFor: 0, stage: 0, time: d.time.slice(), batt: d.batt, power: 0, wonAt: 0,
     };
-    const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, lat: 0, lon: 0 } };
+    const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, x: 0, y: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
     const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
     const timed = () => cfg.mode !== MODE_TEAMS;
@@ -90,9 +90,10 @@
       status();
       placeEv();
     }
-    // Where the map has it (the place event): u8 mode, u8 flags (bit0 lat/lon, bit1 can range), i32 lat, i32 lon, SoftAP MAC.
+    // Where the map has it (the place event): u8 mode, u8 flags (bit0 a position, bit1 can range, bit2 it's x, y), i32 x, i32 y
+    // (cm from the map's origin), SoftAP MAC.
     function placeEv() {
-      putEv(EV.PLACE, [sim.place.mode, sim.place.flags | 2, ...i32(sim.place.lat), ...i32(sim.place.lon), d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40]);
+      putEv(EV.PLACE, [sim.place.mode, sim.place.flags | 2, ...i32(sim.place.x), ...i32(sim.place.y), d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40]);
     }
     function watch(admin) {
       if (s.owner !== lg.owner) {
@@ -137,7 +138,7 @@
         case OP.GAME_RESUME: if (s.gamePaused) { s.running = s.wasRunning && s.winner < 0; s.gamePaused = false; } break;
         case OP.POWER_OFF: s.power = 2; s.running = false; break;
         case OP.POWER_ON: s.power = 0; break;
-        case OP.SET_PLACE: sim.place = { mode: v.getUint8(1), flags: v.getUint8(2) & 1, lat: v.getInt32(3, true), lon: v.getInt32(7, true) }; placeEv(); break;
+        case OP.SET_PLACE: { const f = v.getUint8(2) & 5; sim.place = { mode: v.getUint8(1), flags: f & 4 ? f : 0, x: f & 4 ? v.getInt32(3, true) : 0, y: f & 4 ? v.getInt32(7, true) : 0 }; placeEv(); break; }
         case OP.RANGE_AT: rangeSoon = true; break;
         case OP.FTM_OFFSET: cfg.ftmOffset = v.getInt16(1, true) / 100; snapshot(3, admin); break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
