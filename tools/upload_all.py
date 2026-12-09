@@ -6,8 +6,9 @@
 # devices are never touched.
 #
 # Boards can be plugged in one at a time: after each upload it looks again, and once nothing is left
-# it waits WAIT_S for one more to appear before finishing. A board is known by its USB serial number
-# (its MAC), so one that comes back after its reset isn't written twice. A port that has gone by the
+# it waits WAIT_S for one more to appear before finishing (any key in its terminal finishes at once).
+# A board is known by its USB serial number (its MAC), so one that comes back after its reset isn't
+# written twice. A port that has gone by the
 # time its turn comes is skipped and listed at the end, not counted as a failure.
 #
 #   pio run -e button -t upload_all            (or Project Tasks > Custom > Upload All in VS Code)
@@ -23,7 +24,7 @@ import subprocess
 import time
 
 ESPRESSIF_VID = 0x303A
-WAIT_S = 20.0  # after the last upload, how long to wait for another board to appear
+WAIT_S = 30.0  # after the last upload, how long to wait for another board to appear
 
 
 def ports(min_com):
@@ -37,6 +38,19 @@ def ports(min_com):
     return [p for _, p in sorted(out, key=lambda x: x[0])]
 
 
+def key_pressed():
+    # A key in the terminal (Windows console, which VS Code's task terminal is). Elsewhere: never.
+    try:
+        import msvcrt
+    except ImportError:
+        return False
+    hit = False
+    while msvcrt.kbhit():
+        msvcrt.getwch()
+        hit = True
+    return hit
+
+
 def upload_all(source, target, env):
     min_com = int(env.GetProjectOption("custom_upload_all_min", "12"))
     dry = os.environ.get("UPLOAD_ALL_DRY") == "1"
@@ -46,10 +60,14 @@ def upload_all(source, target, env):
     while True:
         todo = [p for p in ports(min_com) if key(p) not in done]
         if not todo:
-            # Nothing left: give a board being plugged in a moment to appear.
+            # Nothing left: give a board being plugged in a moment to appear (a key ends the wait).
+            print("\nWaiting %d s for another board (press any key to finish now)..." % WAIT_S, flush=True)
+            key_pressed()  # (keys pressed during the uploads don't count)
             t = time.time() + WAIT_S
             while not todo and time.time() < t:
                 time.sleep(0.2)
+                if key_pressed():
+                    break
                 todo = [p for p in ports(min_com) if key(p) not in done]
             if not todo:
                 break
