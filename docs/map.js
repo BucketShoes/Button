@@ -1,6 +1,8 @@
 // The map (design/map.md): where the nodes are, from their FTM ranges to each other, and roughly where the
-// devices they hear are. Everything is worked out here, in metres east and north of a reference point:
-//  - places: each node's place event (the latest): free, locked (at a lat/lon set from here), or mobile;
+// devices they hear are. Everything is worked out here, in metres east and north of the map's origin:
+//  - the origin: a point on the earth that only this phone keeps (design/map.md, "Where the map is"); the nodes
+//    hold their places as cm from it, so nothing in a button, the timeline or a log says where on earth they are;
+//  - places: each node's place event (the latest): free, locked (at a place set from here), or mobile;
 //  - ranges: the latest FTM distance each node measured to each other one (live, and asked for on connecting);
 //  - the layout: springs, one per pair, pulled to the measured distance; locked nodes don't move, free ones
 //    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
@@ -16,7 +18,12 @@ const map = (() => {
   const PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2, HAS_POS = 1, CAN_FTM = 2;
   const M_PER_DEG = 111320;
   const RANGE_FRESH_MS = 20 * 60e3, MOBILE_FRESH_MS = 60e3;
-  const HINT_FAR_M = 50e3;  // a saved place this far from the others is from another frame: not used
+  // The origin: a game field's point within FIELD_KM of it (the first field without a location), otherwise a point
+  // on a ORIGIN_STEP-degree grid (about 220 m) worked out from the phone's location and the nodes' places. Kept
+  // ORIGIN_KEEP_MS from when it was set, then worked out again on connecting to a button.
+  const FIELDS = [{ name: "the field", lat: -33.722, lon: 150.894 }];
+  const ORIGIN_STEP = 0.002, FIELD_KM = 5, ORIGIN_KEEP_MS = 4 * 3600e3;
+  const XY = 4;  // place flags: the position is cm from the origin (PLACE_XY, src/ftm.h)
   const TILE = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
   const KIND_COL = ["#999", "#e33", "#fff", "#4af", "#4af", "#4af", "#4af", "#bbb"];
   const ls = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
@@ -24,10 +31,9 @@ const map = (() => {
 
   const ranges = new Map();  // "a>b" -> {a, b, cm (null: no answer), spread (m), t}
   const pos = new Map();     // node id -> {x, y} (the layout, metres)
-  let ref = null;            // {lat, lon}: the layout's origin (null: none yet, the frame is (0, 0))
-  let geo = false;           // ref is a real place (a node was locked there): the satellite view can show
+  let origin = ls("mapOrigin", null);  // {lat, lon, at (Date.now() it was set), how}
   let view = { cx: 0, cy: 0, scale: 4, fit: true };  // scale: pixels per metre
-  let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null, gpsAt = null;
+  let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null;
   let me = null, heading = null, watchId = null, perm = "unknown";  // this phone: {lat, lon, acc}, degrees from north
   const el = id => document.getElementById(id);
   const svg = () => el("map-svg");
@@ -40,7 +46,9 @@ const map = (() => {
         const e = list[i];
         if (e.type !== EV.PLACE || e.d.length < 16) continue;
         const d = new DataView(e.d.buffer, e.d.byteOffset, e.d.byteLength);
-        out.set(o, { mode: d.getUint8(0), flags: d.getUint8(1), lat: d.getInt32(2, true) / 1e7, lon: d.getInt32(6, true) / 1e7 });
+        // (A position without the XY flag is a latitude and longitude from before the origin: not used.)
+        const f = d.getUint8(1), has = (f & HAS_POS) && (f & XY);
+        out.set(o, { mode: d.getUint8(0), flags: has ? f : f & ~HAS_POS, pos: has ? { x: d.getInt32(2, true) / 100, y: d.getInt32(6, true) / 100 } : null });
         break;
       }
     }
@@ -68,8 +76,8 @@ const map = (() => {
     link.write(f).catch(() => {});
   }
 
-  // ---- frames: metres <-> lat/lon -----------------------------------------------------------
-  const frameRef = () => ref || { lat: 0, lon: 0 };
+  // ---- the frame: metres east and north of the origin <-> lat/lon (only for the satellite view and this phone) ----
+  const frameRef = () => origin || FIELDS[0];
   const toXY = (lat, lon) => {
     const r = frameRef();
     return { x: (lon - r.lon) * M_PER_DEG * Math.cos(r.lat * Math.PI / 180), y: (lat - r.lat) * M_PER_DEG };
@@ -89,17 +97,50 @@ const map = (() => {
     for (const [id, p] of pl) if (p.mode === PLACE_LOCKED && p.flags & HAS_POS) ids.add(id);
     return [...ids].sort((a, b) => a - b);
   }
-  function updateRef(pl) {
-    const locked = [...pl.values()].filter(p => p.mode === PLACE_LOCKED && p.flags & HAS_POS);
-    const hinted = [...pl.values()].filter(p => p.flags & HAS_POS);
-    const use = locked.length ? locked : hinted;
-    const realPlace = locked.some(p => Math.abs(p.lat) > 0.01 || Math.abs(p.lon) > 0.01);
-    if (!ref && use.length) {
-      ref = { lat: use.reduce((s, p) => s + p.lat, 0) / use.length, lon: use.reduce((s, p) => s + p.lon, 0) / use.length };
-      pos.clear();
-      sol.clear();
-    }
-    if (realPlace) geo = true;
+  // The origin, worked out: a field's point if the phone is near one (or has no location); otherwise the grid point
+  // that puts the nodes' middle nearest the phone (so everyone near the nodes gets the same one, wherever the grid
+  // lines fall), or the phone's own grid point with no nodes placed.
+  const snap = v => Math.round(v / ORIGIN_STEP) * ORIGIN_STEP;
+  const kmBetween = (a, b) => Math.hypot((a.lat - b.lat) * 111.32, (a.lon - b.lon) * 111.32 * Math.cos(a.lat * Math.PI / 180));
+  function originFor(phone, pl) {
+    if (!phone) return { ...FIELDS[0], how: "field (no location)" };
+    const f = FIELDS.find(x => kmBetween(phone, x) < FIELD_KM);
+    if (f) return { lat: f.lat, lon: f.lon, how: f.name };
+    const ps = [...pl.values()].filter(p => p.pos).map(p => p.pos);
+    const c = ps.length ? { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length } : { x: 0, y: 0 };
+    const lat = phone.lat - c.y / M_PER_DEG, lon = phone.lon - c.x / (M_PER_DEG * Math.cos(phone.lat * Math.PI / 180));
+    return { lat: +snap(lat).toFixed(3), lon: +snap(lon).toFixed(3), how: ps.length ? "from your location and the nodes" : "from your location" };
+  }
+  function setOrigin(o) {
+    origin = { lat: o.lat, lon: o.lon, how: o.how, at: Date.now() };
+    lsSet("mapOrigin", origin);
+    view.fit = true;
+    render();
+  }
+  // Due (none yet, or older than ORIGIN_KEEP_MS): worked out again once connected to a button and its places are in
+  // (or 10 s on), with the location only if the browser already allows it (never asking).
+  let originBusy = false, connectedAt = 0;
+  function checkOrigin(pl) {
+    const up = typeof net !== "undefined" && net.up().length > 0;
+    if (!up) { connectedAt = 0; return; }
+    if (!connectedAt) connectedAt = performance.now();
+    if (originBusy || (origin && Date.now() - origin.at < ORIGIN_KEEP_MS)) return;
+    if (![...pl.values()].some(p => p.pos) && performance.now() - connectedAt < 10000) return;
+    originBusy = true;
+    const done = phone => { originBusy = false; setOrigin(originFor(phone, places())); };
+    if (perm === "granted" && navigator.geolocation)
+      navigator.geolocation.getCurrentPosition(p => done({ lat: p.coords.latitude, lon: p.coords.longitude }), () => done(null), { timeout: 15000, maximumAge: 60000 });
+    else done(null);
+  }
+  function stepOrigin(dlat, dlon) {
+    const o = frameRef();
+    setOrigin({ lat: +(o.lat + dlat * ORIGIN_STEP).toFixed(3), lon: +(o.lon + dlon * ORIGIN_STEP).toFixed(3), how: "moved by hand" });
+  }
+  async function originFromHere() {
+    try {
+      const c = await askLocation();
+      setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, places()));
+    } catch (e) { alert("No location: " + e.message); }
   }
   // Pairs with a measured distance (both ways averaged), metres.
   function edges(ids, pl) {
@@ -182,8 +223,8 @@ const map = (() => {
   function solve(ids, pl, es) {
     const lockAt = new Map();
     for (const id of ids) {
-      const p = pl.get(id), hint = p && p.flags & HAS_POS ? toXY(p.lat, p.lon) : null;
-      if (hint && Math.hypot(hint.x, hint.y) < HINT_FAR_M) {
+      const p = pl.get(id), hint = p && p.pos ? { ...p.pos } : null;
+      if (hint) {
         if (p.mode === PLACE_LOCKED) lockAt.set(id, hint);
         else if (!sol.has(id)) sol.set(id, { ...hint });
       }
@@ -378,7 +419,7 @@ const map = (() => {
     view.scale = Math.min(W, H) * 0.8 / span;
   }
   function tiles() {
-    if (!sat || !(geo || gpsAt)) return "";
+    if (!sat) return "";
     const r = frameRef(), lat0 = r.lat * Math.PI / 180;
     const z = Math.max(1, Math.min(19, Math.round(Math.log2(156543.03 * Math.cos(lat0) * view.scale))));
     const n = 2 ** z, tx = lon => (lon + 180) / 360 * n;
@@ -399,7 +440,7 @@ const map = (() => {
     if (!s || !el("map-d").open) return;
     W = s.clientWidth || 300; H = s.clientHeight || 300;
     const pl = places();
-    updateRef(pl);
+    checkOrigin(pl);
     const ids = nodes(pl), es = edges(ids, pl);
     solve(ids, pl, es);
     if (view.fit) fit(ids);
@@ -437,7 +478,7 @@ const map = (() => {
       out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}"><circle class="mhit" cx="${x}" cy="${y}" r="20"/>${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
     }
     // This phone: a blue dot, its accuracy, and which way it faces.
-    if (me && (geo || gpsAt)) {
+    if (me) {
       const p = toXY(me.lat, me.lon), x = sx(p.x), y = sy(p.y), acc = Math.max(0, me.acc * view.scale);
       out += `<g class="mme">${acc > 10 ? `<circle class="macc" cx="${x}" cy="${y}" r="${acc}"/>` : ""}`;
       if (heading !== null) {
@@ -450,7 +491,9 @@ const map = (() => {
     if (cal && performance.now() > cal.until) calFinish();
     el("map-count").textContent = cal ? `calibrating: ${Math.max(0, Math.ceil((cal.until - performance.now()) / 1000))} s`
       : ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
-    el("map-sat").textContent = !sat ? "Satellite: off" : geo || gpsAt ? "Satellite: on" : "Satellite: on (tap: needs your location)";
+    el("map-sat").textContent = sat ? "Satellite: on" : "Satellite: off";
+    const o = frameRef(), ot = `Origin ${o.lat.toFixed(3)}, ${o.lon.toFixed(3)} (${origin ? origin.how : "field: not set yet"})`;
+    if (el("map-origin").textContent !== ot) el("map-origin").textContent = ot;
     renderSel(pl);
   }
   function renderSel(pl) {
@@ -469,27 +512,22 @@ const map = (() => {
   }
 
   // ---- commands ------------------------------------------------------------------------------------
-  function setPlace(id, mode, ll) {
-    const lat = ll ? Math.round(ll.lat * 1e7) : 0, lon = ll ? Math.round(ll.lon * 1e7) : 0;
-    net.command(id, CMD_KIND_OP, cmd(OP.SET_PLACE, ["u8", mode], ["u8", ll ? 1 : 0], ["i32", lat], ["i32", lon]));
+  // A place, as cm from the origin (p: metres, {x, y}; null: none).
+  function setPlace(id, mode, p) {
+    net.command(id, CMD_KIND_OP, cmd(OP.SET_PLACE, ["u8", mode], ["u8", p ? HAS_POS | XY : 0],
+      ["i32", p ? Math.round(p.x * 100) : 0], ["i32", p ? Math.round(p.y * 100) : 0]));
   }
-  function placeLL(id) { const p = pos.get(id); return p ? toLL(p.x, p.y) : null; }
+  function placeXY(id) { const p = pos.get(id); return p ? { x: p.x, y: p.y } : null; }
   function gps() {
     return new Promise((ok, no) => {
       if (!navigator.geolocation) return no(new Error("This browser has no location."));
       navigator.geolocation.getCurrentPosition(p => ok(p.coords), e => no(e), { enableHighAccuracy: true, timeout: 20000 });
     });
   }
-  // A location fix. With nothing on the map placed on the earth yet, the frame starts from here, so the nodes can be
-  // dragged where they are on the satellite view.
+  // A location fix: this phone's dot (it only ever stays in this page).
   function onFix(c) {
     me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy };
     if (c.heading !== null && c.heading !== undefined && !isNaN(c.heading) && c.speed > 1 && !compass) heading = c.heading;
-    if (!geo && !gpsAt) {
-      gpsAt = { lat: me.lat, lon: me.lon };
-      if (!ref || Math.hypot(ref.lat - gpsAt.lat, ref.lon - gpsAt.lon) > 0.5) { ref = { ...gpsAt }; pos.clear(); sol.clear(); }
-      view.fit = true;
-    }
   }
   // Following the location while the map is open (and the browser allows it).
   function watch(on) {
@@ -522,7 +560,7 @@ const map = (() => {
   }
   async function onSelAction(what) {
     if (sel === null) return;
-    const q = places().get(sel) || { mode: PLACE_FREE, flags: 0 }, ll = placeLL(sel);
+    const q = places().get(sel) || { mode: PLACE_FREE, flags: 0 }, ll = placeXY(sel);
     if (what === "free") setPlace(sel, PLACE_FREE, ll);
     else if (what === "mobile") setPlace(sel, PLACE_MOBILE, ll);
     else if (what === "here") setPlace(sel, PLACE_LOCKED, ll);
@@ -531,23 +569,15 @@ const map = (() => {
       try {
         const c = await askLocation();
         if (!confirm(`Lock it at your position (to about ${Math.round(c.accuracy)} m)? Stand by it first.`)) return;
-        if (!ref || !geo) { ref = { lat: c.latitude, lon: c.longitude }; pos.clear(); sol.clear(); }
-        geo = true;
-        setPlace(sel, PLACE_LOCKED, { lat: c.latitude, lon: c.longitude });
+        setPlace(sel, PLACE_LOCKED, toXY(c.latitude, c.longitude));
       } catch (e) { alert("No location: " + e.message); }
     }
     void q;
   }
-  // Satellite on with nothing placed on the earth yet needs the phone's location (centred on it, so the nodes can be
-  // dragged where they are). On but still waiting for that (turned on before, and not allowed yet without asking):
-  // a tap asks, rather than turning it off.
-  async function toggleSat() {
-    const waiting = sat && !geo && !gpsAt;
-    if (!waiting) { sat = !sat; lsSet("mapSat", sat); }
-    if (sat && !geo && !gpsAt) {
-      try { await askLocation(); }
-      catch (e) { alert("No location, so no satellite view until a node is locked: " + e.message); sat = false; lsSet("mapSat", false); }
-    }
+  // The satellite view, around the origin (a wrong origin shows as the nodes on the wrong ground: step it).
+  function toggleSat() {
+    sat = !sat;
+    lsSet("mapSat", sat);
     render();
   }
   // Whether the browser already allows the location, without asking (Permissions API): if so, it's followed while
@@ -564,11 +594,11 @@ const map = (() => {
     const pl = places(), ids = nodes(pl).filter(id => (pl.get(id) || {}).mode !== PLACE_LOCKED && pos.has(id));
     if (!ids.length) return;
     if (!confirm(`Save where the map has ${ids.length} unlocked node(s), as where they start next time (they still move to fit)?`)) return;
-    for (const id of ids) setPlace(id, (pl.get(id) || {}).mode || PLACE_FREE, placeLL(id));
+    for (const id of ids) setPlace(id, (pl.get(id) || {}).mode || PLACE_FREE, placeXY(id));
   }
   function freeAll() {
     const pl = places();
-    for (const [id, p] of pl) if (p.mode === PLACE_LOCKED) setPlace(id, PLACE_FREE, placeLL(id));
+    for (const [id, p] of pl) if (p.mode === PLACE_LOCKED) setPlace(id, PLACE_FREE, placeXY(id));
   }
   function rangeNow() {
     if (net.now() === null) return alert("Not connected to any button.");
@@ -615,7 +645,7 @@ const map = (() => {
     const h = heldAt.get(d.id);
     if (!h) return;
     if ((places().get(d.id) || {}).mode === PLACE_LOCKED) {
-      setPlace(d.id, PLACE_LOCKED, toLL(h.x, h.y));
+      setPlace(d.id, PLACE_LOCKED, { x: h.x, y: h.y });
       h.until = performance.now() + 10000;
     } else heldAt.delete(d.id);
   }
@@ -644,6 +674,14 @@ const map = (() => {
     el("map-range").addEventListener("click", rangeNow);
     el("map-free").addEventListener("click", freeAll);
     el("map-cal").addEventListener("click", calibrate);
+    el("map-o").addEventListener("click", e => {
+      const b = e.target.closest("button[data-o]");
+      if (!b) return;
+      const o = b.dataset.o;
+      if (o === "here") originFromHere();
+      else if (o === "field") setOrigin({ ...FIELDS[0], how: FIELDS[0].name });
+      else stepOrigin(o === "n" ? 1 : o === "s" ? -1 : 0, o === "e" ? 1 : o === "w" ? -1 : 0);
+    });
     el("map-dev").addEventListener("change", render);
     const off = el("map-offset");
     off.value = offsetM;

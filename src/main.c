@@ -1241,7 +1241,7 @@ enum {
     OP_SET_LINE = 20,    // (to every button) u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n x (u16 node, i8 owner:
                          // -1 as is, 0/1, 2 uncaptured): those listed are the line in that order; others in it leave
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
-    OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (bit0: lat/lon given), i32 lat, i32 lon (1e-7 degrees): kept, and logged
+    OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_XY), i32 x, i32 y (cm from the map's origin): kept, logged
     OP_RANGE_AT = 23,    // u32 network ms: a full FTM round at that time (every node, so it goes to all)
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
     OP_LOG_ERASE = 25,   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
@@ -2397,7 +2397,8 @@ enum {
     EV_ACTION = 16,   // (a page's) u16 target (MESH_ALL: every button), u8 ACT_*, then the command or the settings
     EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
     EV_CONFIRM = 18,  // u16 id, u8 n, n x u16: its proposal won, and this is the line, final (latecomers included)
-    EV_PLACE = 19,    // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_FTM), i32 lat, i32 lon (1e-7 degrees),
+    EV_PLACE = 19,    // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_FTM, PLACE_XY), i32 x, i32 y (cm east and
+                      // north of the map's origin, which only the phones hold: no location is ever stored here),
                       // u8[6] its Wi-Fi SoftAP MAC (the FTM responder's): where the map has it (design/map.md)
 };
 enum { ACT_OP = 0, ACT_CONFIG = 1 };
@@ -2450,18 +2451,20 @@ static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
 static void tl_settings(void) { tl_put(EV_SETTINGS, (const uint8_t *)&s_cfg, sizeof s_cfg); }
 
 // Where the map has this node (set from the page, kept in NVS), and whether and how it can be ranged.
+// The position is cm east and north of the map's origin (PLACE_XY), which the phones hold, so nothing here says
+// where on earth it is.
 typedef struct __attribute__((packed)) {
     uint8_t mode, flags;
-    int32_t lat, lon;
+    int32_t x, y;
 } place_t;
 static place_t s_place;
 static void tl_place(void)
 {
     uint8_t b[16];
     b[0] = s_place.mode;
-    b[1] = (uint8_t)((s_place.flags & PLACE_HAS_POS) | (s_cfg.scan_flags & CONFIG_FTM ? PLACE_FTM : 0));
-    wr32le(b + 2, (uint32_t)s_place.lat);
-    wr32le(b + 6, (uint32_t)s_place.lon);
+    b[1] = (uint8_t)((s_place.flags & (PLACE_HAS_POS | PLACE_XY)) | (s_cfg.scan_flags & CONFIG_FTM ? PLACE_FTM : 0));
+    wr32le(b + 2, (uint32_t)s_place.x);
+    wr32le(b + 6, (uint32_t)s_place.y);
     ftm_softap_mac(b + 10);
     tl_put(EV_PLACE, b, sizeof b);
 }
@@ -3016,9 +3019,10 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
     case OP_SET_PLACE:
         if (n >= 11 && d[1] <= PLACE_MOBILE) {
             s_place.mode = d[1];
-            s_place.flags = d[2] & PLACE_HAS_POS;
-            s_place.lat = (int32_t)rd_u32(d + 3);
-            s_place.lon = (int32_t)rd_u32(d + 7);
+            s_place.flags = d[2] & (PLACE_HAS_POS | PLACE_XY);
+            if (!(s_place.flags & PLACE_XY)) s_place.flags = 0;  // (a latitude and longitude, from an older page: not kept)
+            s_place.x = s_place.flags ? (int32_t)rd_u32(d + 3) : 0;
+            s_place.y = s_place.flags ? (int32_t)rd_u32(d + 7) : 0;
             config_blob_save("place", &s_place, sizeof s_place);
             ftm_self_mode(s_place.mode);
             tl_place();
@@ -3894,6 +3898,12 @@ void app_main(void)
     }
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
     if (!config_blob_load("place", &s_place, sizeof s_place) || s_place.mode > PLACE_MOBILE) memset(&s_place, 0, sizeof s_place);
+    if ((s_place.flags & PLACE_HAS_POS) && !(s_place.flags & PLACE_XY)) {
+        // A latitude and longitude kept by a build before 2026-12-09: wiped (the mode stays).
+        s_place.flags = 0;
+        s_place.x = s_place.y = 0;
+        config_blob_save("place", &s_place, sizeof s_place);
+    }
     {  // (a build from 2026-12-08 kept the FTM offset in a blob of its own: into the settings, once)
         int16_t off;
         if (config_blob_load("ftmcal", &off, sizeof off)) {

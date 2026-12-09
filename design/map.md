@@ -11,7 +11,7 @@ a line, points by how close it is to each end, the gate blown when the bomb reac
   is only useful if the map knows where Gate is.
 - **Mostly stationary nodes** that settle into place by themselves, so setting up doesn't need GPS every game.
 - **Locking** a node where it is, from its buttons in the page: where the map has it, or the phone's location while
-  standing by it. Dragging moves a node (to pop a folded part the right way round; a locked one stays locked where
+  standing by it (stored as a distance from the origin). Dragging moves a node (to pop a folded part the right way round; a locked one stays locked where
   it's dropped, and the rest fit round it while it's held); "Free all" unlocks them all.
   Locking too early forces a misshapen layout, so for now the point is to watch the nodes range themselves into shape. The phone's location is asked for only when a control that needs it is used.
 - **Mobile nodes** (a chest, a flag, a boss carrying an ESP), placed from their ranges to the others and allowed to
@@ -57,13 +57,33 @@ time and a list of nodes every node works out the same way.
 ## Where a node is (the place event)
 
 Set from the page (command 22), kept in NVS, and logged as event 19 at each start, on change and after every
-snapshot: free, locked or mobile, a lat/lon (for a lock, or a free node's saved place), whether it can range, and its
-SoftAP MAC. Being an event, every node and every page has it, and a page that opens later places the nodes the same.
+snapshot: free, locked or mobile, a position (for a lock, or a free node's saved place) as cm east and north of the
+map's origin, whether it can range, and its SoftAP MAC. Being an event, every node and every page has it, and a page
+that opens later places the nodes the same. (Before 2026-12-09 it was a latitude and longitude: a button drops one it
+still has at its next start, and pages ignore old events that carry one.)
+
+## Where the map is (the origin)
+
+Nothing stored in a button, the timeline or a log says where on earth the nodes are: their places are distances
+from an origin that only each phone keeps (localStorage), so a log or a timeline shared from testing at home gives
+away a position within a cell of the grid below, not which cell (about 135,000 of them within 50 km). The frame is
+flat (metres east and north of the origin), so the layout needs no spherical maths and any size of network works.
+
+- **Near a game field** (within 5 km of one in the page's list), the origin is that field's own point, so everyone
+  there gets the same one. With no location (not allowed), it's the first field's.
+- **Elsewhere,** a point on a 0.002° grid (about 220 m north-south, 185 m east-west here): the grid point that puts
+  the nodes' middle nearest the phone, so everyone within about 100 m of the nodes gets the same one wherever the
+  grid lines fall (the phone's own grid point when no node has a place).
+- **Kept 4 hours** from when it was set, then worked out again the first time the page connects to a button (with
+  the location only if the browser already allows it, never asking). So a phone used at home and then at the field
+  doesn't keep the home origin.
+- **By hand:** arrows step it by one grid step (the nodes then sit obviously on the right ground or obviously not),
+  "From my location" works it out again (asking for the location), and "Field" sets the field's.
+- The satellite view and this phone's dot are the only things that use it.
 
 ## The layout (docs/map.js)
 
-- **Frame:** metres east and north of a reference point: the middle of the locked nodes, or of the saved places, or
-  (0, 0) until there are any. Positions are kept as lat/lon in the place events.
+- **Frame:** metres east and north of the origin (above); the place events keep positions in cm in that frame.
 - **Distances:** per pair, the latest range each way, averaged, less both nodes' own offsets (below) and the
   offset set in the page (one for every pair, a last adjustment by hand). Ranges older than
   20 minutes are dropped (a minute for a pair with a mobile node).
@@ -79,8 +99,8 @@ SoftAP MAC. Being an event, every node and every page has it, and a page that op
 - **Mirror images and turns:** distances can't tell them apart, so until two or three locked nodes fix it, "Turn" and
   "Flip" move the unlocked nodes by hand, and the solver carries on from there. "Save layout" stores where the
   unlocked nodes are, as where they start next time.
-- **Satellite view:** Esri World Imagery tiles (needs internet), shown once a node is locked to a real place, or
-  centred on the phone's location when turned on before that.
+- **Satellite view:** Esri World Imagery tiles (needs internet), placed by the origin. (Tile requests tell Esri
+  roughly where the map is, as any map does.)
 - **Nodes are drawn** in their owner's colour (light grey uncaptured, dark not heard from), with a ring filling
   round one being taken (the target team's colour, as the overview's timers), and Identify in a selected node's
   buttons, to tell which is which on the ground.

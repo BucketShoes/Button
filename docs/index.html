@@ -256,6 +256,10 @@
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
         <label title="Taken off every FTM range, for every pair alike, as well as each node's own offset (Calibrate, kept on each node). Kept only in this browser.">Range offset (all) <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
       </div>
+      <div class="row" id="map-o"><span id="map-origin" class="note"></span>
+        <button data-o="w" title="Move the origin west (about 185 m here)">◀</button><button data-o="n" title="North (about 220 m)">▲</button><button data-o="s" title="South">▼</button><button data-o="e" title="East">▶</button>
+        <button data-o="here" title="Work the origin out from your location (asks for it) and the nodes' places">From my location</button>
+        <button data-o="field" title="The game field's origin">Field</button></div>
       <div id="map-sel"></div>
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
         each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
@@ -266,7 +270,12 @@
         away from those that hear them weakly: rough, and only as good as the nodes' places. Calibrate takes out each
         node's own FTM offset: put them all in a pile first. Nodes are filled with their owner's colour (light grey uncaptured), with a ring filling round one that's being
         taken. The blue dot is you, with the way you face, when the browser allows the location (it's only asked for
-        by Satellite, before anything is placed, and Lock at my position). Satellite imagery: Esri (needs internet).</p>
+        by Lock at my position and From my location). Satellite imagery: Esri (needs internet).</p>
+      <p class="note">Where the map is on the earth: the nodes keep their places only as distances from an origin that
+        this phone keeps (so no button, log or timeline holds a location). Near the game field it's the field's own;
+        elsewhere it's a point on a grid of about 220 m, worked out from your location and the nodes when you first
+        connect after 4 hours. If the nodes sit on the wrong ground in the satellite view, step the origin with the
+        arrows: each step is obviously right or wrong.</p>
     </details>
     <details id="logs-d">
       <summary>Logs</summary>
