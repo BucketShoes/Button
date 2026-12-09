@@ -1,7 +1,8 @@
-# Locating devices: reports, model, filter, calibration and display (spec, 2026-12-09; not built)
+# Locating devices: reports, model, filter, calibration and display (spec and first build, 2026-12-09)
 
 Replaces the "freshness" note in `trackers.md` and the device placement in `map.md` ("Devices"). The parts below
-work together; the order to build them in is at the end.
+work together. Built (firmware `src/scan.c`, page `docs/locate.js` and `docs/map.js`) except zones (§7); where the
+build differs from or adds to the spec, it's noted in "As built", at the end.
 
 ## What it's for
 
@@ -131,3 +132,37 @@ One per device that's shown (enrolled trackers first), in a worker:
 3. Replay (§6), then the field calibration tried offline (§4).
 4. Sack calibration and the trackers' levels (§4), with the Trackers section.
 5. Zones (§7).
+
+## As built (2026-12-09)
+
+All built at once, before any game's logs, so the report size (§1) hasn't been counted against a real game yet.
+
+- **Reports:** a new item kind (2), so older pages ignore them and older buttons' items (kind 0) still place
+  devices, without misses. Name records are 9 bytes with the interval; the names a page asks for come in a new
+  frame (15). The scan log's slot record has the interval on its end.
+- **The interval** is the shortest gap over the last 8–16 adverts, plus 5 ms (the mean of the spec's random delay).
+  The page takes the shortest any node reports for a device (a node that misses many sees longer gaps).
+- **The model:** the loudest of k adverts is taken as that many sigmas above a single one (about 0.6σ for 2, 1.2σ
+  for 5); it counts given that it was heard at all (its density over the chance of being above the limit), so
+  being heard doesn't count twice. A button never hears its own advert, so that isn't a miss. Heights are taken
+  as 1 m apart.
+- **The grid** covers the nodes plus 30 m, at 2 m (larger cells past 100 a side), and moves with the nodes. A
+  device is dropped after 2 minutes unheard. It never goes fully certain (a sliver spread everywhere), so one
+  that turns up somewhere else is found.
+- **A tracker's level in-game** moves only from readings in seconds when at least three nodes hear it, at most
+  ±10 dB from its sack level.
+- **The sack levels are kept in this browser** (by address), not yet as tracker settings spreading through the
+  network: that comes with the Trackers section's names.
+- **Display:** a dot's opacity follows the spread (its standard deviation in metres), not the 50 % area, which is
+  small for a ring round one node though the device could be anywhere on it. The 90 % blob is drawn for the
+  selected device only, and the selected device's chance is shaded. Settings are in the map's "Placing devices".
+- **Replay** puts the nodes where the map has them now, and measures the buttons' own adverts against their nodes;
+  only those are tracked in a replay, so a long stretch runs in seconds. "Fit the field from the buttons" fits the
+  level and exponent for the buttons' adverts (the trackers' 1 m level stays), with per-node offsets, and replays
+  with and without them before you choose.
+- **Checked** only in the demo and in simulations so far. With nodes every 25 m and the demo's way of hearing
+  (scatter, bodies, misses), half the phones were within 3 m, iTags 7 m, and fast advertisers 1.4 m, and the true
+  place was inside the 50 % area about half the time. At −65 dBm at 1 m and exponent 2.5, an advert falls below
+  −95 dBm at about 16 m, so nodes much further apart than that hear most devices from one node at most, and
+  place them only on a ring round it. The demo's buttons are 35–50 m apart, so it shows that case.
+- **Not built:** zones (§7).
