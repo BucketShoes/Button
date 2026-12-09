@@ -41,13 +41,15 @@ hear.
   each).
 - **Slots are reused** when a device hasn't been heard for a minute (or 15 s if all 256 are busier than that), so
   the rotating addresses of phones don't fill the table.
-- **The value is the peak RSSI over the last 3 s** (the least faded reading), as −dBm in 7 bits, with the top bit
-  set when the device advertised more than once in the period (an iTag does for a while after its button is
-  pressed; phones usually do).
-- **Each period (1 s by default) a button sends only what changed:** a device heard for the first time, its value
-  moved 3 dB or more, 10 s since it was last sent while still heard, or gone (not heard for 15 s: value 0, once).
-  However fast a device advertises, it's one entry a period at most. A period with nothing to say still sends an
-  empty item (7 bytes), so the others can tell "nothing changed" from "reports aren't arriving".
+- **Each period (1 s by default) a button sends every device it heard in it** (from 2026-12-09; before, only what
+  changed): the period's loudest reading, in the scan log's bins, and how many adverts (1, 2, 3–4, 5+). However
+  fast a device advertises, it's one entry a period. Every item also says how much of the period the scanner was
+  listening (not held for a Coded scan, a connect attempt or FTM), so a device with no entry wasn't heard while the
+  button was listening. A period with nothing heard still sends an item (8 bytes).
+- **The advert interval:** each button estimates each device's, from the shortest gap between its adverts over
+  the last 8–16 (adverts closer than 15 ms are one advert, heard on two channels), and sends it in the device's
+  name record, again whenever it changes by about 12 %. With it, the page knows how many adverts each node should
+  have heard (`design/locating.md`).
 - **The kind** (iTag, button, Apple, Samsung, Microsoft, Google, other named) is guessed from the advert: an iTag
   by its name ("iTAG...") or service 0xFFE0, a button by our service UUID, the rest by manufacturer data or Google's
   service UUIDs. Passive scanning gets no scan responses, so a name that's only in a scan response isn't seen: check
@@ -102,11 +104,11 @@ and "Show gone" for devices no button has heard for a minute. Rows come from the
 the page has no name for shows as `origin#slot` until the names arrive. The demo has iTags, phones (whose addresses
 change every few minutes) and the five buttons, walking about a 100 m field.
 
-## To rebuild: freshness (noted 2026-12-09)
+## Freshness (rebuilt 2026-12-09)
 
-Reports send a device's value only when it moves 3 dB or more, or every 10 s, so an unchanged value can't be told
-from a missed one for up to 10 s. The rebuild (every heard device every period, with listening time and advert
-intervals), with the placement that uses it, is specced in `design/locating.md`.
+Reports sent a device's value only when it moved 3 dB or more, or every 10 s, so an unchanged value couldn't be
+told from a missed one for up to 10 s. Rebuilt 2026-12-09: every heard device every period, with the listening time
+and advert intervals, and the placement that uses them (`design/locating.md`).
 
 ## Next: the Trackers section (as specified 2026-12-09; not built)
 

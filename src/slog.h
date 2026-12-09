@@ -14,8 +14,9 @@ enum {
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
                      // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average)
     SLOG_SLOT = 3,   // a slot's device: u8 slot, u8 info (bits 0-1 address type, 2-7 kind), u8[6] address,
-                     // u16 company id (0: none), u8 name length, name (up to 8). When it's taken, when its kind or
-                     // name is learnt, and again every 10 minutes while heard (the ring loses the first)
+                     // u16 company id (0: none), u8 name length, name (up to 8), u8 advert interval (scan_iv_code;
+                     // from 2026-12-09). When it's taken, when its kind or name is learnt, and again every 10
+                     // minutes while heard (the ring loses the first)
     SLOG_FTM = 4,    // a session this button started (slog_ftm_t)
     SLOG_LINKS = 5,  // every minute: n x (u16 node, i8 RSSI, u8 PHY: 1 1M, 2 2M, 3 Coded)
 };

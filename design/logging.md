@@ -18,8 +18,8 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
     of the slots heard, and a byte per slot heard: the loudest RSSI as a 6-bit bin (2 dB from −10 to −49, 1 dB from
     −50 to −86, 2 dB from −87 to −100, clamped at the ends) and a 2-bit count of adverts (1, 2, 3–4, 5 or more: 5
     or more is faster than 200 ms on average, so a fast advertiser shows as that, not as more data).
-  - **SLOT** (3): a slot's device: the address and its type, the kind, the manufacturer's company id, and up to 8
-    characters of name. Written when the slot is taken, when its kind or name is learnt, and again every 10 minutes
+  - **SLOT** (3): a slot's device: the address and its type, the kind, the manufacturer's company id, up to 8
+    characters of name, and (from 2026-12-09) its advert interval as the button estimates it. Written when the slot is taken, when its kind or name is learnt, and again every 10 minutes
     while it's heard (so a reader starting part-way round the ring still learns it).
   - **FTM** (4), each session it starts: the peer, IDF's status (or "no result in its turn"), the distance, the round
     trip raw and estimated, the frames reported and how many were valid, their average RSSI, the spread, and how

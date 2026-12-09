@@ -219,7 +219,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges, 13 scan log request, 14 scan log (`design/logging.md`; pages on a direct link only: 13 is u8 0 for the info, or u8 1 and u32 seq for the first sector after it; 14 is u8 0 and the info (u32 epoch, u32 oldest seq, u32 newest seq, u16 sectors, u32 partition bytes), u8 1, u32 seq, u16 offset and a sector's bytes, u8 2, u32 seq, u16 length at its end, or u8 3 for no more) (4 was the summary, no longer used) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges, 13 scan log request, 14 scan log, 15 names with intervals (`design/logging.md`; pages on a direct link only: 13 is u8 0 for the info, or u8 1 and u32 seq for the first sector after it; 14 is u8 0 and the info (u32 epoch, u32 oldest seq, u32 newest seq, u16 sectors, u32 partition bytes), u8 1, u32 seq, u16 offset and a sector's bytes, u8 2, u32 seq, u16 length at its end, or u8 3 for no more) (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
@@ -239,18 +239,24 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 - **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
 - **Scan reports:** report items, each starting with its own length, as many as fit: `u8 len` (the bytes after it),
   `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8` kind and names (bits
-  0–4 the number of names, 5–7 the kind: 0 devices, 1 FTM ranges), that many name
+  0–4 the number of names, 5–7 the kind: 2 devices heard, 1 FTM ranges, 0 devices from buttons before
+  2026-12-09). A devices-heard item (kind 2) then has `u8` listening (0–100 % of the period), that many name
   records (`u8 index, u8 info` (bits 0–1 the address type, 2–7 the kind: 0 unknown, 1 iTag, 2 button, 3 Apple,
   4 Samsung, 5 Microsoft, 6 Google, 7 something else with a name), `u8[6] address` as on air, least significant
-  byte first), then entries to the end: `u8 index, u8 value` (bits 0–6 −RSSI in dBm, the peak over the last 3 s;
-  bit 7 more than one advert this period; 0: gone). An item is 100 bytes at most. Not events: kept in RAM and passed
+  byte first, `u8` advert interval: 0 not known, else 20 ms × 1.03^(code − 1)), then entries to the end:
+  `u8 index, u8 value` (bits 2–7 the period's loudest, in the scan log's bins; bits 0–1 the adverts: 1, 2, 3–4,
+  5+). Every device heard in the period has an entry, and one not heard has none (`design/locating.md`). An older
+  button's kind 0 item has no listening byte, 8-byte names (no interval), and entries `u8 index, u8 value` (bits
+  0–6 −RSSI dBm, the peak over 3 s; bit 7 more than one advert; 0: gone) for what changed only. An item is 100
+  bytes at most. Not events: kept in RAM and passed
   on live (`design/trackers.md`, "Spreading"). Phones get them on the active link. A ranges item (kind 1) has no
   names; its entries are `u16 node, u16 cm (0xFFFF: no answer), u8 spread (5 cm units)`, what the origin measured to
   each node (`design/map.md`). Both kinds share the origin's sequence numbers.
 - **Mute** (buttons only): entries of `u16 origin, u8 seconds`: "don't send me this origin's reports for that long"
   (0: send them again). A button sends it when a link brings it a report it already has.
 - **Names request** (phones only): the button sends every device name it knows, its own and those from the others'
-  reports, as **names** frames: `u16 origin`, then name records (as in a report) to the end.
+  reports, as **names with intervals** frames (15): `u16 origin`, then 9-byte name records (as in a kind 2 item)
+  to the end. (Buttons before 2026-12-09 sent **names** frames (10), with 8-byte records.)
 - **Ranges request** (phones only): the button sends every FTM range it has kept (the latest per pair, its own and from
   the others' items), as **ranges** frames: entries of `u16 from, u16 to, u16 cm, u8 spread, u16 age in seconds`.
   before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
