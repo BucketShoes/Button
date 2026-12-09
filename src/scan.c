@@ -1,4 +1,5 @@
 #include "scan.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
@@ -9,10 +10,9 @@
 static const char *TAG = "scan";
 
 #define DEVS 256
-#define PEAK_MS 3000      // the value sent is the strongest advert in this long (the least faded)
-#define CHANGE_DB 3       // a heard device is sent again when its value moved this much
-#define REFRESH_MS 10000  // ... or this long after it was last sent, while still heard
-#define GONE_MS 15000     // not heard this long: "gone", once (an iTag at 3.5 s has missed 4)
+#define DUP_MS 15         // adverts closer than this are one advert event (heard on two channels at a scan's switch)
+#define GAP_MAX_MS 20000  // gaps longer than this say nothing about the interval
+#define GAP_WIN 8         // the interval is the shortest gap in the last 8-16 (missed adverts make longer ones)
 #define REUSE_MS 60000    // a slot unheard this long can be given to a new device
 #define REUSE_MIN_MS 15000  // every slot heard more recently than REUSE_MS: the oldest, if older than this
 #define NAME_TIMES 2      // a slot's name goes out in this many periods after it's taken (one may be lost)
@@ -25,11 +25,15 @@ typedef struct {
     uint8_t addr[6];
     uint8_t info;       // bits 0-1 address type, 2-7 kind (SK_*)
     bool used;
-    int8_t peak;        // the strongest in the last PEAK_MS
-    uint8_t n_win;      // adverts this period (stops at 255)
+    int8_t peak;        // the loudest this period
+    uint8_t n_win;      // advert events this period (stops at 255)
     uint8_t name_left;  // periods its name still goes out in
-    uint8_t sent;       // the value last sent (0: none yet, or gone)
-    uint32_t peak_ms, last_ms, sent_ms;
+    uint8_t iv_sent;    // the interval code last put in a name record
+    uint32_t last_ms;   // last heard
+    // The advert interval: the shortest gap between advert events (each is the interval plus a random 0-10 ms, so
+    // the shortest is about the interval; the mean period is about 5 ms more), over the last GAP_WIN to 2 x GAP_WIN.
+    uint16_t gmin, gmin_prev, iv;  // ms; iv 0: not known yet
+    uint8_t gn;
     // For the scan log (slog.c): this second's loudest and count, and the slot's device record.
     int8_t sec_peak;
     uint8_t sec_n;      // adverts this second (0: not heard; stops at 255)
@@ -44,7 +48,7 @@ static dev_t s_dev[DEVS];
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_scanning, s_report;
 static uint32_t s_period = 1000;
-static uint32_t s_win_at;
+static uint32_t s_win_at, s_listen_ms, s_tick_at;
 static uint8_t s_seq;
 static bool s_seq_set;
 static int s_rr;
@@ -145,10 +149,12 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
         d->info = (uint8_t)((addr_type & 3) | kind << 2);
         d->used = true;
         d->peak = rssi;
-        d->peak_ms = d->last_ms = now;
+        d->last_ms = now;
         d->n_win = 1;
         d->name_left = NAME_TIMES;
-        d->sent = 0;
+        d->iv_sent = 0;
+        d->gmin = d->gmin_prev = d->iv = 0;
+        d->gn = 0;
         d->sec_peak = rssi;
         d->sec_n = 1;
         d->log_due = true;
@@ -160,14 +166,27 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
     }
     dev_t *d = &s_dev[at];
     taskENTER_CRITICAL(&s_mux);
-    if (rssi >= d->peak || now - d->peak_ms >= PEAK_MS) {
-        d->peak = rssi;
-        d->peak_ms = now;
-    }
+    uint32_t gap = now - d->last_ms;
+    bool same = gap < DUP_MS;  // (the same advert event again: louder counts, but not another advert)
+    if (!d->n_win || rssi > d->peak) d->peak = rssi;
     d->last_ms = now;
-    if (d->n_win < 255) d->n_win++;
+    if (!same) {
+        if (d->n_win < 255) d->n_win++;
+        if (gap < GAP_MAX_MS) {
+            if (!d->gmin || gap < d->gmin) d->gmin = (uint16_t)gap;
+            if (++d->gn >= GAP_WIN) {
+                d->gmin_prev = d->gmin;
+                d->gmin = 0;
+                d->gn = 0;
+            }
+            if (d->gmin_prev) {
+                uint16_t m = d->gmin && d->gmin < d->gmin_prev ? d->gmin : d->gmin_prev;
+                d->iv = (uint16_t)(m + 5);
+            }
+        }
+    }
     if (!d->sec_n || rssi > d->sec_peak) d->sec_peak = rssi;
-    if (d->sec_n < 255) d->sec_n++;
+    if (!same && d->sec_n < 255) d->sec_n++;
     meta_of(d, data, len);
     // The kind is set once known (from unknown), or to an iTag or a button whatever it was: a device whose
     // adverts alternate between kinds doesn't send its name every period.
@@ -181,6 +200,14 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
 }
 
 // ---- reports (game loop) ---------------------------------------------------------------
+
+uint8_t scan_iv_code(uint32_t ms)
+{
+    if (!ms) return 0;
+    if (ms <= 20) return 1;
+    float c = 1.0f + logf((float)ms / 20.0f) / logf(1.03f) + 0.5f;
+    return (uint8_t)(c > 255.0f ? 255 : c);
+}
 
 void scan_config(bool scanning, bool report, uint32_t period_ms)
 {
@@ -204,6 +231,7 @@ typedef struct {
     int n, names, sent;
     uint16_t me;
     uint32_t net_ms;
+    uint8_t listen_pct;
     scan_emit_fn emit;
 } chunk_t;
 
@@ -234,9 +262,10 @@ static void chunk_flush(chunk_t *c)
     wr16(c->b + 1, c->me);
     c->b[3] = scan_seq();
     wr16(c->b + 4, (uint16_t)(c->net_ms / 100));
-    c->b[6] = (uint8_t)c->names;
+    c->b[6] = (uint8_t)(SCAN_KIND_HEARD << 5 | c->names);
+    c->b[7] = c->listen_pct;
     c->emit(c->b, (uint8_t)c->n);
-    c->n = SCAN_ITEM_HDR;
+    c->n = SCAN_HEARD_HDR;
     c->names = 0;
     c->sent++;
 }
@@ -244,14 +273,16 @@ static void chunk_flush(chunk_t *c)
 // A name record. Names come before the entries in an item, so a full item, or one with entries, is sent first.
 static void chunk_name(chunk_t *c, int i)
 {
-    if (c->n + SCAN_NAME_LEN > SCAN_ITEM_MAX || c->n > SCAN_ITEM_HDR + c->names * SCAN_NAME_LEN) chunk_flush(c);
+    if (c->n + SCAN_NAME2_LEN > SCAN_ITEM_MAX || c->n > SCAN_HEARD_HDR + c->names * SCAN_NAME2_LEN) chunk_flush(c);
     uint8_t *p = c->b + c->n;
     taskENTER_CRITICAL(&s_mux);
     p[0] = (uint8_t)i;
     p[1] = s_dev[i].info;
     memcpy(p + 2, s_dev[i].addr, 6);
+    uint16_t iv = s_dev[i].iv;
     taskEXIT_CRITICAL(&s_mux);
-    c->n += SCAN_NAME_LEN;
+    p[8] = s_dev[i].iv_sent = scan_iv_code(iv);
+    c->n += SCAN_NAME2_LEN;
     c->names++;
 }
 
@@ -262,23 +293,38 @@ static void chunk_entry(chunk_t *c, int i, uint8_t v)
     c->b[c->n++] = v;
 }
 
-void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit)
+void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool listening, scan_emit_fn emit)
 {
+    uint32_t dt = s_tick_at ? now - s_tick_at : 0;
+    s_tick_at = now;
     if (!s_report || !s_scanning || !allowed || !me) {
         s_win_at = now;
+        s_listen_ms = 0;
         return;
     }
+    if (listening) s_listen_ms += dt;
     if (now - s_win_at < s_period) return;
+    uint32_t span = now - s_win_at;
     s_win_at += s_period;  // keeps the beat, unless it's fallen a whole period behind
     if (now - s_win_at >= s_period) s_win_at = now;
     static chunk_t c;  // (static: the game loop is the only caller)
-    c.n = SCAN_ITEM_HDR;
+    c.n = SCAN_HEARD_HDR;
     c.names = c.sent = 0;
     c.me = me;
     c.net_ms = net_ms;
     c.emit = emit;
+    uint32_t pct = s_listen_ms * 100 / (span ? span : 1);
+    c.listen_pct = (uint8_t)(pct > 100 ? 100 : pct);
+    s_listen_ms = 0;
 
-    // Names: slots just taken (or whose kind changed), then a few heard lately, round and round.
+    // A slot whose advert interval has changed (or become known) sends its name again, with the new one.
+    for (int i = 0; i < DEVS; i++) {
+        dev_t *d = &s_dev[i];
+        if (!d->used || d->name_left) continue;
+        uint8_t code = scan_iv_code(d->iv);
+        if (code && (!d->iv_sent || abs(code - d->iv_sent) >= 4)) d->name_left = 1;
+    }
+    // Names: slots just taken (or whose kind or interval changed), then a few heard lately, round and round.
     for (int i = 0; i < DEVS; i++) {
         if (!s_dev[i].used || !s_dev[i].name_left) continue;
         taskENTER_CRITICAL(&s_mux);
@@ -294,31 +340,22 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, scan_em
         put++;
     }
 
-    // Entries: what changed.
+    // Entries: every device heard this period.
     for (int i = 0; i < DEVS; i++) {
         dev_t *d = &s_dev[i];
         if (!d->used) continue;
-        int v = -1;
         taskENTER_CRITICAL(&s_mux);
         uint8_t n_win = d->n_win;
+        int8_t peak = d->peak;
         d->n_win = 0;
-        if (n_win) {
-            int db = -d->peak;
-            uint8_t val = (uint8_t)(db < 1 ? 1 : db > 127 ? 127 : db);
-            if (!d->sent || abs(val - (d->sent & 0x7F)) >= CHANGE_DB || now - d->sent_ms >= REFRESH_MS)
-                v = val | (n_win > 1 ? 0x80 : 0);
-        } else if (d->sent && now - d->last_ms >= GONE_MS) {
-            v = 0;
-        }
-        if (v >= 0) {
-            d->sent = (uint8_t)v;
-            d->sent_ms = now;
-        }
         taskEXIT_CRITICAL(&s_mux);
-        if (v >= 0) chunk_entry(&c, i, (uint8_t)v);
+        if (!n_win) continue;
+        uint8_t cnt = n_win >= 5 ? 3 : n_win >= 3 ? 2 : n_win - 1;
+        chunk_entry(&c, i, (uint8_t)(scan_rssi_bin(peak) << 2 | cnt));
     }
-    // Always at least one item a period, even empty: the others tell "nothing changed" from "not arriving".
-    if (c.n > SCAN_ITEM_HDR || !c.sent) chunk_flush(&c);
+    // Always at least one item a period, even empty: it carries the listening time, and the others tell "nothing
+    // heard" from "not arriving".
+    if (c.n > SCAN_HEARD_HDR || !c.sent) chunk_flush(&c);
 }
 
 // ---- other buttons' names --------------------------------------------------------------
@@ -328,7 +365,7 @@ typedef struct {
     uint16_t origin;
     uint32_t at;  // last name taken (the oldest list goes first when there's no room)
     uint32_t have[DEVS / 32];
-    uint8_t rec[DEVS][SCAN_NAME_LEN - 1];  // info, address
+    uint8_t rec[DEVS][SCAN_NAME2_LEN - 1];  // info, address, interval
 } cache_t;
 static cache_t *s_cache[CACHE_N];
 
@@ -359,14 +396,17 @@ static cache_t *cache_for(uint16_t origin, uint32_t now)
 
 void scan_take(const uint8_t *item, uint8_t n)
 {
-    if (n < SCAN_ITEM_HDR || SCAN_ITEM_KIND(item) != SCAN_KIND_DEVICES || !SCAN_ITEM_NAMES(item)) return;
-    int names = SCAN_ITEM_NAMES(item);
-    if (SCAN_ITEM_HDR + names * SCAN_NAME_LEN > n) return;
+    if (n < SCAN_ITEM_HDR || !SCAN_ITEM_NAMES(item)) return;
+    int kind = SCAN_ITEM_KIND(item), names = SCAN_ITEM_NAMES(item);
+    if (kind != SCAN_KIND_DEVICES && kind != SCAN_KIND_HEARD) return;
+    int hdr = kind == SCAN_KIND_HEARD ? SCAN_HEARD_HDR : SCAN_ITEM_HDR, len = kind == SCAN_KIND_HEARD ? SCAN_NAME2_LEN : SCAN_NAME_LEN;
+    if (hdr + names * len > n) return;
     cache_t *c = cache_for(rd16(item + 1), ms_now());
     if (!c) return;
     c->at = ms_now();
-    for (const uint8_t *p = item + SCAN_ITEM_HDR; names--; p += SCAN_NAME_LEN) {
-        memcpy(c->rec[p[0]], p + 1, SCAN_NAME_LEN - 1);
+    for (const uint8_t *p = item + hdr; names--; p += len) {
+        memcpy(c->rec[p[0]], p + 1, 7);
+        c->rec[p[0]][7] = len == SCAN_NAME2_LEN ? p[8] : 0;  // (an older button's: no interval)
         c->have[p[0] / 32] |= 1u << (p[0] % 32);
     }
 }
@@ -383,18 +423,20 @@ int scan_names(int k, uint16_t me, uint16_t *origin, int *idx, uint8_t *out, int
     int got = 0;
     for (; *idx < DEVS && got < max; (*idx)++) {
         int i = *idx;
-        uint8_t *p = out + got * SCAN_NAME_LEN;
+        uint8_t *p = out + got * SCAN_NAME2_LEN;
         if (k) {
             if (!(c->have[i / 32] & 1u << (i % 32))) continue;
             p[0] = (uint8_t)i;
-            memcpy(p + 1, c->rec[i], SCAN_NAME_LEN - 1);
+            memcpy(p + 1, c->rec[i], SCAN_NAME2_LEN - 1);
         } else {
             if (!s_dev[i].used) continue;
             taskENTER_CRITICAL(&s_mux);
             p[0] = (uint8_t)i;
             p[1] = s_dev[i].info;
             memcpy(p + 2, s_dev[i].addr, 6);
+            uint16_t iv = s_dev[i].iv;
             taskEXIT_CRITICAL(&s_mux);
+            p[8] = scan_iv_code(iv);
         }
         got++;
     }
@@ -466,6 +508,8 @@ int scan_log_slot(uint32_t now, uint8_t *out)
     out[10] = d->name_len;
     memcpy(out + 11, d->name, d->name_len);
     int n = 11 + d->name_len;
+    uint16_t iv = d->iv;
     taskEXIT_CRITICAL(&s_mux);
+    out[n++] = scan_iv_code(iv);
     return n;
 }

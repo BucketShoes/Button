@@ -36,7 +36,7 @@ static const char *TAG = "mesh";
 //   RANGEREQ   (phones) send me every FTM range you know
 //   RANGES     entries: u16 from, u16 to, u16 cm (0xFFFF: no answer), u8 spread (5 cm), u16 age s
 #define FRAME_VERSION 2
-enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14 };
+enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14, F_NAMES2 = 15 };
 enum { S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define HDR 6
@@ -749,17 +749,17 @@ static void send_names(link_t *l)
     size_t max = ble_frame_max(l->conn);
     for (int frames = 0; frames < NAMES_FRAMES;) {
         fb_t f;
-        fb_start(&f, F_NAMES, max);
+        fb_start(&f, F_NAMES2, max);  // (9-byte records, with the interval: F_NAMES had 8)
         uint16_t origin = 0;
         int idx = S->nm_idx;
-        int got = scan_names(S->nm_k, s_me, &origin, &idx, f.b + HDR + 2, (int)((f.max - HDR - 2) / SCAN_NAME_LEN));
+        int got = scan_names(S->nm_k, s_me, &origin, &idx, f.b + HDR + 2, (int)((f.max - HDR - 2) / SCAN_NAME2_LEN));
         if (got < 0) {
             S->nm_on = false;
             return;
         }
         if (got) {
             wr16(f.b + HDR, origin);
-            f.n = HDR + 2 + (size_t)got * SCAN_NAME_LEN;
+            f.n = HDR + 2 + (size_t)got * SCAN_NAME2_LEN;
             if (!fb_send(l, &f)) return;
             frames++;
         }
@@ -885,7 +885,7 @@ static bool ftm_ready(void)
 
 static void scan_tick_links(void)
 {
-    scan_tick(s_now, mesh_net_ms(), s_me, !s_off, own_report);
+    scan_tick(s_now, mesh_net_ms(), s_me, !s_off, ble_listening(), own_report);
     ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready(), own_report);
     for (int k = 0; k < SO_N; k++) {
         so_t *o = &s_so[k];
