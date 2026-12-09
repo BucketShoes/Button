@@ -143,8 +143,8 @@ that many nodes heard it), weighted by how much that sighting counts.
 - **Battery** can be read over a connection, but any connection ends in a link-loss beep on these tags.
 - **Names (labels for trackers that look alike)** are kept on the nodes as configuration that spreads through the
   network (newest by network time wins when nodes resync, checked when a node joins), not only as timeline events:
-  the event ring wraps and loses them, and only a page remembers long. The same goes for other per-node
-  configuration built as events so far (a node's place, its FTM offset).
+  the event ring wraps and loses them, and only a page remembers long. (A node's own place and FTM offset are
+  different: each button owns its own, kept in its NVS, and they don't spread.)
 - **Phones by IRK:** later (`design/plans.md`).
 
 ## Later
