@@ -107,7 +107,7 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
 - **This phone:** a dot, its accuracy and the way it faces (Chrome on Android's absolute orientation, or Safari's
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
-  Satellite (with nothing on the map placed on the earth yet) or Lock at my position.
+  turning Satellite on (refused, the view shows without the dot), Lock at my position and From my location.
 - **Devices:** each reading gives a rough distance from that node (path loss: −70 dBm at 1 m (an iTag measured by a phone read −60 to −80), exponent 2.5, 0.5–80 m),
   and the device goes where those distances fit best, starting from where it was (the same majorization as the
   nodes). Each reading is weighted by amplitude (10^(dBm/20)): a loud one only happens close by, so it pins the
