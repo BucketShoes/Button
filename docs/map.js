@@ -237,6 +237,9 @@ const map = (() => {
       else if (lockAt.has(id)) lockAt.set(id, { x: q.x, y: q.y });
     }
     for (const [id, q] of lockAt) sol.set(id, { ...q });
+    // A node being dragged now (free or mobile too) stays under the finger, and the rest fit round it.
+    const fixed = new Map(lockAt);
+    for (const [id, q] of heldAt) if (q.until === Infinity) fixed.set(id, { x: q.x, y: q.y });
     // A mobile node is placed from the others, but doesn't move them: it's expected to move, and its ranges (taken
     // while it moves, often with someone carrying it in the way) mustn't make the rest wander after it.
     const mob = id => (pl.get(id) || {}).mode === PLACE_MOBILE;
@@ -252,7 +255,7 @@ const map = (() => {
     ids.forEach((id, k) => {
       if (!sol.has(id)) sol.set(id, { x: Math.cos(k * 2.4) * (10 + 3 * k), y: Math.sin(k * 2.4) * (10 + 3 * k) });
     });
-    for (const [id, q] of lockAt) sol.set(id, { ...q });
+    for (const [id, q] of fixed) sol.set(id, { ...q });
     const nb = new Map(ids.map(id => [id, []]));
     for (const e of es) {
       if (mob(e.i) || !mob(e.j)) nb.get(e.i).push([e.j, e]);
@@ -260,7 +263,7 @@ const map = (() => {
     }
     for (let it = 0; it < 30; it++) {
       for (const id of ids) {
-        if (lockAt.has(id) || !nb.get(id).length) continue;
+        if (fixed.has(id) || !nb.get(id).length) continue;
         const p = sol.get(id);
         let x = 0, y = 0, ws = 0;
         for (const [o, e] of nb.get(id)) {
@@ -271,7 +274,7 @@ const map = (() => {
       }
     }
     for (const id of ids) {
-      const t = sol.get(id), m = (pl.get(id) || {}).mode, k = m === PLACE_LOCKED || !pos.has(id) ? 1 : m === PLACE_MOBILE ? 0.8 : 0.25;
+      const t = sol.get(id), m = (pl.get(id) || {}).mode, k = m === PLACE_LOCKED || fixed.has(id) || !pos.has(id) ? 1 : m === PLACE_MOBILE ? 0.8 : 0.25;
       const p = pos.get(id) || t;
       pos.set(id, { x: p.x + (t.x - p.x) * k, y: p.y + (t.y - p.y) * k });
     }
@@ -300,6 +303,20 @@ const map = (() => {
   const LOC_SET = "locateSet", LEVELS = "trackerLevels";
   const loc = { w: null, e: null, busy: false, pend: [], res: new Map(), grid: null, selP: null, heat: null, at: 0, id: 0 };
   let selDev = null, look = ls("mapLook", "dots");
+  // Shown places ease towards the engine's, so a device moves from one place to the next rather than jumping: in
+  // about a second when it's well placed, a few when it isn't.
+  const shown = new Map();  // key -> {x, y, t}
+  function eased(d) {
+    const now = performance.now(), had = shown.get(d.key);
+    let q;
+    if (!had) q = { x: d.x, y: d.y };
+    else {
+      const tau = Math.min(4, 0.8 + d.sd / 10), k = 1 - Math.exp(-Math.min(1000, now - had.t) / 1000 / tau);
+      q = { x: had.x + (d.x - had.x) * k, y: had.y + (d.y - had.y) * k };
+    }
+    shown.set(d.key, { ...q, t: now });
+    return q;
+  }
   const locSet = () => ls(LOC_SET, {});
   const levels = () => ls(LEVELS, {});
   function locStart() {
@@ -352,41 +369,43 @@ const map = (() => {
   function drawDevices(name) {
     const kinds = el("map-dev").value;
     if (kinds === "none") return "";
-    let out = "", top = "";
+    let out = "";
     const sd = selDev && loc.res.get(selDev);
     if (sd && heat()) {
       const g = loc.grid;
       out += `<image href="${loc.heat}" x="${sx(g.x0)}" y="${sy(g.y0 + g.ny * g.cell)}" width="${g.nx * g.cell * view.scale}" height="${g.ny * g.cell * view.scale}" preserveAspectRatio="none" opacity="0.7"/>`;
     }
+    const at = new Map();
     for (const d of loc.res.values()) {
       if (d.heardAgo > 60000 || (kinds === "itag" && d.kind !== 1)) continue;
-      const col = KIND_COL[d.kind] || "#999", big = d.kind === 1, isSel = d.key === selDev;
-      const tip = `<title>${DEV_KIND[d.kind] || "?"} ${d.key}: give or take ${d.sd.toFixed(0)} m</title>`;
-      if (look === "blobs") {
-        out += (isSel ? ell(d, 2.15, "mblob90", col) : "") + ell(d, 1.18, "mblob", col);  // (nine in ten: the selected one only)
-        top += `<g class="mdevg${isSel ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(d.mx)}" cy="${sy(d.my)}" r="12"/><circle class="mdev" cx="${sx(d.mx)}" cy="${sy(d.my)}" r="2" fill="${col}"/>${tip}</g>`;
-      } else {
-        const op = Math.max(0.25, Math.min(1, 1.2 - d.sd / 20));
-        top += `<g class="mdevg${isSel ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(d.x)}" cy="${sy(d.y)}" r="12"/><circle class="mdev" cx="${sx(d.x)}" cy="${sy(d.y)}" r="${big ? 5 : 3}" fill="${col}" style="opacity:${op.toFixed(2)}"/>${tip}</g>`;
-      }
-      if (big) top += `<text class="mdevl" x="${sx(look === "blobs" ? d.mx : d.x) + 7}" y="${sy(look === "blobs" ? d.my : d.y) + 4}">${d.key.slice(-5)}</text>`;
+      at.set(d.key, eased(d));
+      if (look === "blobs") out += (d.key === selDev ? ell(d, 2.15, "mblob90", KIND_COL[d.kind] || "#999") : "") + ell(d, 1.18, "mblob", KIND_COL[d.kind] || "#999");
     }
+    for (const k of [...shown.keys()]) if (!at.has(k)) shown.delete(k);
     // The selected one's readings: a line to each node that heard it lately, opaque at the device and fading
     // towards the node, thicker for louder; a hollow ring on each node that should have heard it and didn't.
-    if (sd) {
-      const at = look === "blobs" ? { x: sd.mx, y: sd.my } : { x: sd.x, y: sd.y };
+    if (sd && at.has(sd.key)) {
+      const a = at.get(sd.key);
       let defs = "";
       sd.seen.forEach(([node, dbm, age], k) => {
         const p = pos.get(node);
         if (!p || age > 6000) return;
         const w = 1 + 4 * Math.max(0, Math.min(1, (dbm + 100) / 50));
-        defs += `<linearGradient id="mlg${k}" gradientUnits="userSpaceOnUse" x1="${sx(at.x)}" y1="${sy(at.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}"><stop offset="0" stop-color="#fd4" stop-opacity="0.95"/><stop offset="1" stop-color="#fd4" stop-opacity="0.05"/></linearGradient>`;
-        out += `<line class="mline" x1="${sx(at.x)}" y1="${sy(at.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}" stroke="url(#mlg${k})" stroke-width="${w.toFixed(1)}"><title>${escHtml(name(node))}: ${dbm} dBm</title></line>`;
+        defs += `<linearGradient id="mlg${k}" gradientUnits="userSpaceOnUse" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}"><stop offset="0" stop-color="#fd4" stop-opacity="0.95"/><stop offset="1" stop-color="#fd4" stop-opacity="0.05"/></linearGradient>`;
+        out += `<line class="mline" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}" stroke="url(#mlg${k})" stroke-width="${w.toFixed(1)}"><title>${escHtml(name(node))}: ${dbm} dBm</title></line>`;
       });
       for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} expected it and didn't hear it</title></circle>`; }
       out = `<defs>${defs}</defs>` + out;
     }
-    return { under: out, over: top };
+    // Every device as a solid dot (so they can be counted), under the nodes (so a tap near a node is the node's).
+    for (const d of loc.res.values()) {
+      const a = at.get(d.key);
+      if (!a) continue;
+      const col = KIND_COL[d.kind] || "#999", big = d.kind === 1;
+      out += `<g class="mdevg${d.key === selDev ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(a.x)}" cy="${sy(a.y)}" r="9"/><circle class="mdev" cx="${sx(a.x)}" cy="${sy(a.y)}" r="${big ? 5 : 3.5}" fill="${col}"/><title>${DEV_KIND[d.kind] || "?"} ${d.key}: give or take ${d.sd.toFixed(0)} m</title></g>`;
+      if (big) out += `<text class="mdevl" x="${sx(a.x) + 7}" y="${sy(a.y) + 4}">${d.key.slice(-5)}</text>`;
+    }
+    return { under: out, over: "" };
   }
 
   // ---- calibrating trackers: all of them in a sack, shaken about beside a node (or among a few) ----------------
@@ -683,7 +702,7 @@ const map = (() => {
     el("map-count").textContent = cal ? `calibrating: ${Math.max(0, Math.ceil((cal.until - performance.now()) / 1000))} s`
       : sack ? `trackers' levels: ${Math.max(0, Math.ceil((sack.until - performance.now()) / 1000))} s`
       : ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
-    el("map-look").textContent = look === "blobs" ? "Blobs" : "Dots";
+    if (el("map-look").value !== look) el("map-look").value = look;
     el("map-sat").textContent = sat ? "Satellite: on" : "Satellite: off";
     const o = frameRef(), ot = `Origin ${o.lat.toFixed(3)}, ${o.lon.toFixed(3)} (${origin ? origin.how : "field: not set yet"})`;
     if (el("map-origin").textContent !== ot) el("map-origin").textContent = ot;
@@ -709,7 +728,7 @@ const map = (() => {
     box.dataset.key = key;
     box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? `, FTM offset ${ftmOff(sel).toFixed(1)} m` : " (doesn't range)"}
       <div class="row"><button data-place="identify">Identify</button><button data-place="free">Free</button><button data-place="mobile">Mobile</button>
-      <button data-place="here">Lock here</button><button data-place="gps">Lock at my position</button></div>
+      <button data-place="here">Lock</button><button data-place="gps">Lock at my position</button></div>
       <div class="note">${rs.join(" · ") || "No ranges yet."}</div>`;
   }
 
@@ -889,7 +908,7 @@ const map = (() => {
       else stepOrigin(o === "n" ? 1 : o === "s" ? -1 : 0, o === "e" ? 1 : o === "w" ? -1 : 0);
     });
     el("map-dev").addEventListener("change", render);
-    el("map-look").addEventListener("click", () => { look = look === "blobs" ? "dots" : "blobs"; lsSet("mapLook", look); render(); });
+    el("map-look").addEventListener("change", () => { look = el("map-look").value; lsSet("mapLook", look); render(); });
     el("loc-sack").addEventListener("click", sackStart);
     el("loc-set").addEventListener("change", setChanged);
     el("loc-def").addEventListener("click", () => { if (confirm("Back to the default settings (and no node offsets)?")) { lsSet(LOC_SET, {}); setUi(); } });
@@ -907,7 +926,7 @@ const map = (() => {
     el("map-d").addEventListener("toggle", () => { view.fit = true; watch(perm === "granted" && el("map-d").open); render(); });
     addEventListener("deviceorientationabsolute", onOrient);
     checkPerm();
-    setInterval(render, 500);
+    setInterval(render, 200);  // (5 a second: devices ease between places)
   }
   init();
   return { onRangeItem, onRanges, askRanges, places, render, loc, locSet, levels, LOC_SET, pos, nodes: () => nodes(places()) };
