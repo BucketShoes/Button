@@ -131,6 +131,10 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
+    } else if (ver == 6 && len == CONFIG_V6_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V6_LEN);  // version 7 added the FTM offset at the end: 0 until calibrated
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 6, no FTM offset yet)");
     } else if (ver == 5 && len == CONFIG_V5_LEN) {
         memcpy(c, &tmp.now, CONFIG_V5_LEN);  // version 6 added the scan settings at the end: they keep their defaults
         config_sanitise(c);

@@ -22,7 +22,8 @@ static const char *TAG = "ftm";
 #define END_GRACE_MS 300      // a session still going this long after its turn is ended
 #define LATE_MS 2000          // a round's start more than this long ago (network time jumped): skipped
 #define MOBILE_HEARD_MS 30000 // a mobile round: only a mobile node whose BLE advert this one heard this recently
-#define FRM_COUNT 16
+#define FRM_COUNT 16          // FTM frames asked for per session (IDF made it 2 bursts of 8 on hardware)
+#define FTM_TX_QDBM 40        // +10 dBm
 #define MAX_NODES 32
 #define MAX_ACTS 40
 #define RANGES 256
@@ -162,6 +163,10 @@ static void wifi_up(void)
         ESP_LOGW(TAG, "wifi start: %s", esp_err_to_name(err));
         return;
     }
+    // Wi-Fi's default is about +20 dBm: +10 leaves 10 dB in hand for range, and overloads a close receiver less
+    // (a pile when calibrating). In 0.25 dBm units; it applies to the station and the AP alike.
+    err = esp_wifi_set_max_tx_power(FTM_TX_QDBM);
+    if (err != ESP_OK) ESP_LOGW(TAG, "wifi power: %s", esp_err_to_name(err));
     s_started = true;
 }
 

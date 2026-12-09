@@ -90,11 +90,9 @@
       status();
       placeEv();
     }
-    // Where the map has it (the place event): u8 mode, u8 flags (bit0 lat/lon, bit1 can range), i32 lat, i32 lon, SoftAP MAC,
-    // i16 FTM offset (cm).
+    // Where the map has it (the place event): u8 mode, u8 flags (bit0 lat/lon, bit1 can range), i32 lat, i32 lon, SoftAP MAC.
     function placeEv() {
-      putEv(EV.PLACE, [sim.place.mode, sim.place.flags | 2, ...i32(sim.place.lat), ...i32(sim.place.lon), d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40,
-        ...u16((sim.ftmOff || 0) & 0xffff)]);
+      putEv(EV.PLACE, [sim.place.mode, sim.place.flags | 2, ...i32(sim.place.lat), ...i32(sim.place.lon), d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40]);
     }
     function watch(admin) {
       if (s.owner !== lg.owner) {
@@ -141,7 +139,7 @@
         case OP.POWER_ON: s.power = 0; break;
         case OP.SET_PLACE: sim.place = { mode: v.getUint8(1), flags: v.getUint8(2) & 1, lat: v.getInt32(3, true), lon: v.getInt32(7, true) }; placeEv(); break;
         case OP.RANGE_AT: rangeSoon = true; break;
-        case OP.FTM_OFFSET: sim.ftmOff = v.getInt16(1, true); placeEv(); break;
+        case OP.FTM_OFFSET: cfg.ftmOffset = v.getInt16(1, true) / 100; snapshot(3, admin); break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
         case OP.RESTORE: {  // a rewind: the state as it was, into a game pause
           const w = v.getInt8(2);

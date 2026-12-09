@@ -102,6 +102,19 @@ and "Show gone" for devices no button has heard for a minute. Rows come from the
 the page has no name for shows as `origin#slot` until the names arrive. The demo has iTags, phones (whose addresses
 change every few minutes) and the five buttons, walking about a 100 m field.
 
+## To rebuild: freshness (noted 2026-12-09)
+
+Reports send a device's value only when it moves 3 dB or more, or every 10 s, so an unchanged value can't be told
+from a missed one for up to 10 s, and "gone" (sent once, in a lossy report) is what says it's not heard. That isn't
+what was asked for: a value resent whenever the device is heard again. It makes everything slower and more often
+stale than hoped, and may be part of why sudden changes place badly. To be rebuilt that way, weighing the data
+size against real logs once there are some. It's a different kind of data to consume, so it comes before much
+more work on placing devices on the map (and makes the iTags' slow advert rate not worth working round for now).
+
+On the map, later: a tracker as a single dot with a line towards each node that heard it, opaque near the dot and
+fading towards the node (so nodes aren't swamped by lines converging on them, while many lines on a tracker show
+that many nodes heard it), weighted by how much that sighting counts.
+
 ## Next: the Trackers section (as specified 2026-12-09; not built)
 
 "Devices heard" becomes "Trackers".

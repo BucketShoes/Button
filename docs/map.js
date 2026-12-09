@@ -5,7 +5,7 @@
 //  - the layout: springs, one per pair, pulled to the measured distance; locked nodes don't move, free ones
 //    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
 //    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
-//  - each node's own FTM offset (its radio's delays, often tens of metres), kept on it and in its place event, taken
+//  - each node's own FTM offset (its radio's delays, often tens of metres), in its settings (kept in its NVS), taken
 //    off every range it's in; worked out by Calibrate, with the nodes in a pile;
 //  - devices: placed from the nodes that hear them, loud readings pulling them close, weak ones pushing them away,
 //    stale ones counting less, and eased on the map, quickly when loud.
@@ -40,8 +40,7 @@ const map = (() => {
         const e = list[i];
         if (e.type !== EV.PLACE || e.d.length < 16) continue;
         const d = new DataView(e.d.buffer, e.d.byteOffset, e.d.byteLength);
-        out.set(o, { mode: d.getUint8(0), flags: d.getUint8(1), lat: d.getInt32(2, true) / 1e7, lon: d.getInt32(6, true) / 1e7,
-          off: e.d.length >= 18 ? d.getInt16(16, true) / 100 : 0 });
+        out.set(o, { mode: d.getUint8(0), flags: d.getUint8(1), lat: d.getInt32(2, true) / 1e7, lon: d.getInt32(6, true) / 1e7 });
         break;
       }
     }
@@ -80,6 +79,9 @@ const map = (() => {
     return { lat: r.lat + y / M_PER_DEG, lon: r.lon + x / (M_PER_DEG * Math.cos(r.lat * Math.PI / 180)) };
   };
 
+  // Each node's own FTM offset (metres), from its settings (config_t.ftm_offset_cm, kept in its NVS).
+  const ftmOff = id => { const b = buttons.get(id); return b && b.cfg ? b.cfg.ftmOffset || 0 : 0; };
+
   // ---- the layout ---------------------------------------------------------------------------
   function nodes(pl) {
     const ids = new Set();
@@ -111,7 +113,7 @@ const map = (() => {
       e.sum += r.cm / 100; e.n++; e.spread = Math.max(e.spread, r.spread);
       by.set(k, e);
     }
-    const off = id => (pl.get(id) || {}).off || 0;
+    const off = ftmOff;
     return [...by.values()].map(e => ({ ...e, d: Math.max(0.5, e.sum / e.n - off(e.i) - off(e.j) - offsetM) }));
   }
   // The layout is solved in `sol` (each node where its measured distances say), and shown in `pos`, which follows
@@ -314,7 +316,8 @@ const map = (() => {
   // Every node's radio adds its own delay to every range it's in, so a pair reads about (true distance + its offset
   // + the other's). With every node in a pile, the true distances are all about the same (PILE_M), and each pair
   // gives a sum of two offsets: least squares over all the pairs gives each node's (3 or more nodes; two just
-  // split it evenly). Ranges are raw from the nodes; the offsets are kept on each node, so every page uses them.
+  // split it evenly). Ranges are raw from the nodes; each offset is kept in that node's settings (NVS), so every
+  // page uses them.
   const PILE_M = 0.5, TURN_MS = 2000;  // (TURN_MS: the firmware's turn, src/ftm.c SESSION_MS)
   let cal = null;  // {since, until}
   function calibrate() {
@@ -456,10 +459,10 @@ const map = (() => {
     const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
     const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
       .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m"}`; });
-    const key = `${q.mode}|${q.off}|${sel}|${rs.join()}`;
+    const key = `${q.mode}|${ftmOff(sel)}|${sel}|${rs.join()}`;
     if (box.dataset.key === key) return;
     box.dataset.key = key;
-    box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? `, FTM offset ${(q.off || 0).toFixed(1)} m` : " (doesn't range)"}
+    box.innerHTML = `<b>${escHtml(b ? b.label() : hex4(sel))}</b> ${["free", "locked", "mobile"][q.mode] || ""}${q.flags & CAN_FTM ? `, FTM offset ${ftmOff(sel).toFixed(1)} m` : " (doesn't range)"}
       <div class="row"><button data-place="identify">Identify</button><button data-place="free">Free</button><button data-place="mobile">Mobile</button>
       <button data-place="here">Lock here</button><button data-place="gps">Lock at my position</button></div>
       <div class="note">${rs.join(" · ") || "No ranges yet."}</div>`;

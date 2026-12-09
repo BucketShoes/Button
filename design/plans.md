@@ -257,6 +257,12 @@ rework connection/scanning - more focus on connecting to the legacy endpoint, no
 rework auto-adapting rates to minimize airtime and keep sufficient range. especially 2M for initial sync catchup of network events for timeline.
 
 ## networking
+the C6 allows up to 70 connections (NimBLE is set to 9 now), so: a very slow, passive Coded link to everything as
+well as a fast, active 2M one with a short interval, so a node never drops out just because the 2M link fades and
+can't renegotiate once out of range; always a slot free for an incoming phone (manage connection intervals as
+needed); long and short links: full floods are easier if every link is short (everyone along the way hears it for
+free, the width of one long pipe rather than several), with occasional shortcuts by topology to keep hops low.
+power levels per link and for FTM as settings, eventually, with link quality on the map (RSSI, FTM successes).
 networking scan/forming urgency should be based on how well connected it is - a lonely button should scan more, for longer. options for drop network/slow. e.g. if no line and no admins, lower interval. 
 manage total connections vs max count. reduce duplication to highly connected nodes. 
 allow double-connection to the same node, e.g. a passive s=8 link, plus an active 2M link - so you never fall off the network entirely (adverts might be enough as-is to just re-establish, but an unused s8 with long interval costs little, except max connections, and works instantly to reactivate at next interval; although a long coded scan might work just as well at advert interval rather than connection inteval, but costs establishment time).
