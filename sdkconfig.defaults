@@ -52,6 +52,10 @@ CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=9
 CONFIG_BT_NIMBLE_GATT_MAX_PROCS=8
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+# NimBLE's own connection re-attempt off: it re-advertises after a failed incoming connection from a copy of one
+# advert set's data, through an mbuf it doesn't check (NULL when the pool is short: a crash in ble_gap_ext_adv_set_data,
+# seen 2026-12-09 while a network formed), and it only knows one of our sets. ble.c re-advertises itself.
+# CONFIG_BT_NIMBLE_ENABLE_CONN_REATTEMPT is not set
 
 # Light sleep: auto light sleep with tickless idle, BLE controller sleep
 # (main XTAL kept as its low-power clock: no 32 kHz crystal on this board).
