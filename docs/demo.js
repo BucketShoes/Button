@@ -282,71 +282,102 @@
     }
   }
 
-  // Devices heard (design/trackers.md): a field 100 m across with the buttons on it, and devices walking about:
-  // iTags (every 3.5 s, fixed addresses), phones (often, with addresses that change every few minutes) and the
-  // buttons' own adverts. Each button reports every second what changed, as the firmware does: its own index per
-  // device, a name record when an index is taken, the peak RSSI (from the distance, with fading). The page gets
-  // every button's reports over its active link, as the network would bring them.
+  // Devices heard (design/trackers.md, design/locating.md): a field 100 m across with the buttons on it, and devices
+  // walking about: iTags (every 3.5 s, fixed addresses, each a few dB louder or quieter than the others), phones
+  // (often, with addresses that change every few minutes) and the buttons' own adverts. Each button reports every
+  // second every device it heard (its own index per device, the loudest as a bin, how many adverts) and how much of
+  // the second it was listening, with a name record (address and advert interval) when an index is taken and a few
+  // round the rest each second, as the firmware does. What's heard: path loss (-65 dBm at 1 m, exponent 2.5), a
+  // few dB of scatter, and a body in the way of most adverts from carried things (0-15 dB). The page gets every
+  // button's reports over its active link, as the network would bring them.
   const POS = { 0xB001: [15, 50], 0xB002: [50, 15], 0xB003: [85, 50], 0xB004: [50, 85], 0xB005: [95, 95] };
   const rnd = n => Math.floor(Math.random() * n);
   const addrOf = random => { const a = Array.from({ length: 6 }, () => rnd(256)); if (random) a[5] = a[5] & 0x3f | 0x40; return a; };
+  const ivCode = ms => ms <= 20 ? 1 : Math.min(255, Math.round(1 + Math.log(ms / 20) / Math.log(1.03)));
+  const rssiBin = rssi => { const r = Math.min(100, Math.max(10, -rssi)); return r < 50 ? (r - 10) >> 1 : r <= 86 ? 20 + r - 50 : 57 + ((r - 87) >> 1); };
   const field = [];
-  for (let i = 0; i < 12; i++) field.push({ addr: addrOf(false), info: 1 << 2, x: rnd(100), y: rnd(100), every: 3500 });
+  for (let i = 0; i < 12; i++) field.push({ addr: addrOf(false), info: 1 << 2, x: rnd(100), y: rnd(100), every: 3500, lvl: (Math.random() - 0.5) * 8, body: true });
   for (let i = 0; i < 25; i++)
-    field.push({ addr: addrOf(true), info: 1 | (i % 3 ? 3 : 6) << 2, x: rnd(100), y: rnd(100), every: 300, rot: 120000 + rnd(180000), born: performance.now() });
-  for (const d of DEMOS) field.push({ addr: [d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40], info: 2 << 2, x: POS[d.id][0], y: POS[d.id][1], every: 125, id: d.id });
+    field.push({ addr: addrOf(true), info: 1 | (i % 3 ? 3 : 6) << 2, x: rnd(100), y: rnd(100), every: 300, lvl: 0, body: true, rot: 120000 + rnd(180000), born: performance.now() });
+  for (const d of DEMOS) field.push({ addr: [d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40], info: 2 << 2, x: POS[d.id][0], y: POS[d.id][1], every: 125, lvl: 3, id: d.id });
+  window.demoField = field;  // (for checking the map against where they really are)
+  // The adverts one node hears from one device in a period: [count, loudest] or null.
+  function hear(f, bx, by, cov, ms) {
+    const expect = cov * ms / (f.every + 5), n = Math.floor(expect) + (Math.random() < expect % 1 ? 1 : 0);
+    const mu = -65 + f.lvl - 25 * Math.log10(Math.max(0.5, Math.hypot(f.x - bx, f.y - by, 1)));
+    let c = 0, peak = -200;
+    for (let k = 0; k < n; k++) {
+      const r = mu + (Math.random() + Math.random() + Math.random() - 1.5) * 6 - (f.body && Math.random() < 0.6 ? Math.random() * 15 : 0);
+      if (r < -97 || Math.random() > 0.9) continue;
+      c++; peak = Math.max(peak, r);
+    }
+    return c ? [c, Math.round(peak)] : null;
+  }
   const scanQ = [];  // report items, as on the air, for the page: {at, n (a running count), bytes}
   let scanN = 0;
-  const reporters = new Map(DEMOS.map(d => [d.id, { idx: new Map(), names: [], devs: [], seq: rnd(256) }]));
+  const reporters = new Map(DEMOS.map(d => [d.id, { idx: new Map(), devs: [], seq: rnd(256), rr: 0 }]));
+  const walk = f => {
+    f.dir = (f.dir ?? Math.random() * 6.3) + (Math.random() - 0.5) * 0.8;
+    f.x = Math.min(100, Math.max(0, f.x + Math.cos(f.dir) * 1.5)); f.y = Math.min(100, Math.max(0, f.y + Math.sin(f.dir) * 1.5));
+  };
   setInterval(() => {
     const now = performance.now();
     for (const f of field) {
       if (f.id) { [f.x, f.y] = POS[f.id]; continue; }
-      f.dir = (f.dir ?? Math.random() * 6.3) + (Math.random() - 0.5) * 0.8;
-      f.x = Math.min(100, Math.max(0, f.x + Math.cos(f.dir) * 1.5)); f.y = Math.min(100, Math.max(0, f.y + Math.sin(f.dir) * 1.5));
+      walk(f);
       if (f.rot && now - f.born > f.rot) { f.addr = addrOf(true); f.born = now; }  // a phone's new address: a new device
     }
     for (const d of DEMOS) {
-      const r = reporters.get(d.id), [bx, by] = POS[d.id], names = [], entries = [];
+      const r = reporters.get(d.id), [bx, by] = POS[d.id], names = [], entries = [], cov = 0.85 + Math.random() * 0.15;
       for (const f of field) {
         if (f.id === d.id) continue;
+        const h = hear(f, bx, by, cov, 1000);
+        if (!h) continue;
         const key = f.addr.join(",");
         let i = r.idx.get(key);
-        const dist = Math.max(1, Math.hypot(f.x - bx, f.y - by)), rssi = Math.round(-45 - 25 * Math.log10(dist) - Math.random() * 10);
-        const heard = rssi > -97 && Math.random() < Math.min(1, 1000 / f.every);
-        if (heard && i === undefined) {
+        if (i === undefined) {
           i = r.devs.length < 256 ? r.devs.length : r.devs.findIndex(x => now - x.last > 60000);
           if (i < 0) continue;
           for (const [k, v] of r.idx) if (v === i) r.idx.delete(k);
           r.idx.set(key, i);
-          r.devs[i] = { addr: f.addr.slice(), info: f.info, last: now, sent: 0, sentAt: 0 };
+          r.devs[i] = { addr: f.addr.slice(), info: f.info, iv: ivCode(f.every + 5), last: now };
           names.push(i);
         }
-        if (i === undefined) continue;
-        const dv = r.devs[i];
-        if (heard) {
-          dv.last = now;
-          const v = Math.min(127, -rssi);
-          if (!dv.sent || Math.abs(v - (dv.sent & 127)) >= 3 || now - dv.sentAt > 10000) {
-            dv.sent = v | (f.every < 500 ? 128 : 0); dv.sentAt = now; entries.push([i, dv.sent]);
-          }
-        } else if (dv.sent && now - dv.last > 15000) { dv.sent = 0; entries.push([i, 0]); }
+        r.devs[i].last = now;
+        entries.push([i, rssiBin(h[1]) << 2 | (h[0] >= 5 ? 3 : h[0] >= 3 ? 2 : h[0] - 1)]);
       }
-      // Items of 100 bytes at most: header, names, entries (as src/scan.c).
+      // Two more names a second, round the devices heard in the last minute.
+      for (let k = 0, put = 0; k < r.devs.length && put < 2; k++) {
+        r.rr = (r.rr + 1) % r.devs.length;
+        const x = r.devs[r.rr];
+        if (x && now - x.last < 60000 && !names.includes(r.rr)) { names.push(r.rr); put++; }
+      }
+      // Items of 100 bytes at most: header (with the listening %), names, entries (as src/scan.c).
       const t16 = Math.floor(netMs() / 100) & 0xffff;
       let body = [], nn = 0;
       const flush = () => {
-        const b = [0, ...u16(d.id), r.seq++ & 255, ...u16(t16), nn, ...body];
+        const b = [0, ...u16(d.id), r.seq++ & 255, ...u16(t16), 2 << 5 | nn, Math.round(cov * 100), ...body];
         b[0] = b.length - 1;
         scanQ.push({ at: now, n: ++scanN, bytes: Uint8Array.from(b) });
         body = []; nn = 0;
       };
-      for (const i of names) { if (7 + body.length + 8 > 100) flush(); body.push(i, r.devs[i].info, ...r.devs[i].addr); nn++; }
-      for (const [i, v] of entries) { if (7 + body.length + 2 > 100) flush(); body.push(i, v); }
+      for (const i of names) { if (8 + body.length + 9 > 100) flush(); body.push(i, r.devs[i].info, ...r.devs[i].addr, r.devs[i].iv); nn++; }
+      for (const [i, v] of entries) { if (8 + body.length + 2 > 100) flush(); body.push(i, v); }
       flush();
     }
     while (scanQ.length && now - scanQ[0].at > 10000) scanQ.shift();
   }, 1000);
+
+  // A made-up stretch of the field for the scan logs: ten minutes, a second at a time, the same for every button,
+  // ending now: the buttons where they are, and 12 iTags walking about (each button's log has what it would hear).
+  let world = null;
+  function makeWorld() {
+    const secs = 600, tags = field.filter(f => f.info >> 2 === 1).map(f => ({ ...f, x: rnd(100), y: rnd(100) }));
+    const btns = field.filter(f => f.id);
+    const at = [];
+    for (let s = 0; s < secs; s++) { tags.forEach(walk); at.push(tags.map(f => [f.x, f.y])); }
+    return { secs, tags, btns, at, t0: Math.round(netMs()) - secs * 1000 };
+  }
 
   // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Catapult, walking up and down beside the
   // others) from each fixed one every 5 s, as range items from the initiator; the true distance with a little noise.
@@ -440,8 +471,8 @@
         } else if (type === F_NAMEREQ) {
           // Every button's names, as the button the page is linked to has them from the reports.
           for (const [id, r] of reporters) {
-            const recs = r.devs.flatMap((x, i) => x ? [i, x.info, ...x.addr] : []);
-            for (let k = 0; k < recs.length; k += 8 * 20) namesQ.push({ type: F_NAMES, bytes: Uint8Array.from([...u16(id), ...recs.slice(k, k + 8 * 20)]) });
+            const recs = r.devs.flatMap((x, i) => x ? [i, x.info, ...x.addr, x.iv] : []);
+            for (let k = 0; k < recs.length; k += 9 * 20) namesQ.push({ type: F_NAMES2, bytes: Uint8Array.from([...u16(id), ...recs.slice(k, k + 9 * 20)]) });
           }
         } else if (type === F_LOGREQ) {
           const from = v.getUint32(6, true);
@@ -456,24 +487,32 @@
     let evReady = false;
     const namesQ = [];
     let demoLog = null;
-    // Sectors as the firmware writes them: header, TIME, SLOT records, then SEC records with random readings.
+    // Sectors as the firmware writes them (src/slog.c): header, TIME, SLOT records (with the advert interval), then
+    // SEC records: what this button hears of the made-up ten minutes (makeWorld).
     function makeLog(id) {
-      const out = [], t0 = Math.round(netMs()) - 3 * 120000;
-      for (let k = 0; k < 3; k++) {
-        const b = [0x53, 0x4c, 0x47, 0x31, k + 1, 0, 0, 0, 1, 0, 0, 0, ...u16(id), 1, 0];
-        const t = t0 + k * 120000, tb = new Uint8Array(new BigInt64Array([BigInt(t)]).buffer);
-        b.push(1, 12, ...tb, 0, 0, 0, 0);
-        const devs = 12;
-        for (let s = 0; s < devs; s++) b.push(3, 15, s, (s % 3 === 0 ? 1 : 3) << 2 | 1, s, 0x11, 0x22, 0x33, 0x44, 0xc0, ...(s % 3 ? [0x4c, 0] : [0, 0]), 4, 0x69, 0x54, 0x41, 0x47);
-        for (let sec = 0; sec < 100 && b.length < 3900; sec++) {
-          const heard = [];
-          for (let s = 0; s < devs; s++) if (Math.random() < (s % 3 === 0 ? 0.3 : 0.8)) heard.push(s);
-          const bm = [0, 0];
-          for (const s of heard) bm[s >> 3] |= 1 << (s & 7);
-          b.push(2, 4 + heard.length, 95, 2, ...bm, ...heard.map(s => (20 + Math.floor(Math.random() * 30)) << 2 | (s % 3 === 0 ? 0 : 3)));
-        }
-        out.push(Uint8Array.from(b));
+      if (!world) world = makeWorld();
+      const out = [], devs = [...world.tags, ...world.btns.filter(f => f.id !== id)], [bx, by] = POS[id];
+      let b = null, k = 0;
+      const start = t => {
+        if (b) out.push(Uint8Array.from(b));
+        b = [0x53, 0x4c, 0x47, 0x31, ++k, 0, 0, 0, 1, 0, 0, 0, ...u16(id), 1, 0];
+        b.push(1, 12, ...new Uint8Array(new BigInt64Array([BigInt(t)]).buffer), 0, 0, 0, 0);
+        devs.forEach((f, s) => {
+          const nm = f.id ? [] : [0x69, 0x54, 0x41, 0x47];
+          b.push(3, 12 + nm.length, s, f.info, ...f.addr, 0, 0, nm.length, ...nm, ivCode(f.every + 5));
+        });
+      };
+      for (let sec = 0; sec < world.secs; sec++) {
+        const t = world.t0 + sec * 1000;
+        if (!b || b.length > 3900) start(t);
+        world.tags.forEach((f, j) => { f.x = world.at[sec][j][0]; f.y = world.at[sec][j][1]; });
+        const cov = 0.85 + Math.random() * 0.15, heard = [];
+        devs.forEach((f, s) => { const h = hear(f, bx, by, cov, 1000); if (h) heard.push([s, rssiBin(h[1]) << 2 | (h[0] >= 5 ? 3 : h[0] >= 3 ? 2 : h[0] - 1)]); });
+        const nb = heard.length ? (heard[heard.length - 1][0] >> 3) + 1 : 0, bm = new Array(nb).fill(0);
+        for (const [s] of heard) bm[s >> 3] |= 1 << (s & 7);
+        b.push(2, 2 + nb + heard.length, Math.round(cov * 100), nb, ...bm, ...heard.map(h => h[1]));
       }
+      out.push(Uint8Array.from(b));
       return out;
     }
     let scanAt = 0;  // the last report item sent (by its running count)

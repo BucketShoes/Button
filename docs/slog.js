@@ -152,7 +152,8 @@ const slog = (() => {
           const c = dv.getUint16(r + 8, true), nm = new TextDecoder().decode(u.subarray(r + 11, r + 11 + u[r + 10])).replace(/[",\n\r]/g, " ");
           const d = { addr, kind: KIND[u[r + 1] >> 2] || u[r + 1] >> 2, company: c ? "0x" + (c === 0xffff ? 0 : c).toString(16).padStart(4, "0") : "", name: nm };
           slots.set(u[r], d);
-          ev.push(`${t === null ? "" : iso(t)},${t ?? ""},slot,${u[r]} ${addr} (type ${u[r + 1] & 3}) ${d.kind} ${d.company} ${nm}`);
+          const iv = n > 11 + u[r + 10] ? Locate.ivMs(u[r + 11 + u[r + 10]]) : 0;  // (from 2026-12-09)
+          ev.push(`${t === null ? "" : iso(t)},${t ?? ""},slot,${u[r]} ${addr} (type ${u[r + 1] & 3}) ${d.kind} ${d.company} ${nm}${iv ? ` every ${Math.round(iv)} ms` : ""}`);
         } else if (type === 4 && n >= 18) {  // FTM
           const g = o => dv.getUint16(r + o, true);
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
@@ -166,6 +167,79 @@ const slog = (() => {
     }
     return { node, readings: rd.join("\n"), events: ev.join("\n") };
   }
+  // For replaying (map.js): what a scan log's button heard, second by second, as the map's locating takes reports:
+  // [{node, t (network ms), cov (0-1), period (s), heard: [[key, dbm, count code, interval ms, kind]]}].
+  const keyOf = (u, o) => [5, 4, 3, 2, 1, 0].map(k => u[o + k].toString(16).toUpperCase().padStart(2, "0")).join(":");
+  function readLog(buf) {
+    const u = new Uint8Array(buf), dv = new DataView(buf);
+    const node = dv.getUint16(8, true), out = [], slots = new Map();
+    let p = 22;
+    while (p + 2 <= u.length) {
+      const len = dv.getUint16(p, true), s0 = p + 2, end = s0 + len;
+      p = end;
+      if (len < SECTOR_HDR) continue;
+      let q = s0 + SECTOR_HDR, t = null;
+      while (q + 2 <= end && u[q] !== 0xff) {
+        const type = u[q], n = u[q + 1], r = q + 2;
+        q = r + n;
+        if (q > end) break;
+        if (type === 1 && n >= 12) t = Number(dv.getBigInt64(r, true));
+        else if (type === 3 && n >= 11) slots.set(u[r], { key: keyOf(u, r + 2), kind: u[r + 1] >> 2, iv: n > 11 + u[r + 10] ? Locate.ivMs(u[r + 11 + u[r + 10]]) : 0 });
+        else if (type === 2 && t !== null) {
+          t += 1000;
+          const nb = u[r + 1], heard = [];
+          let v = r + 2 + nb;
+          for (let i = 0; i < nb * 8; i++) {
+            if (!(u[r + 2 + (i >> 3)] & 1 << (i & 7))) continue;
+            const x = u[v++], d = slots.get(i);
+            if (d) heard.push([d.key, Locate.binDbm(x >> 2), x & 3, d.iv, d.kind]);
+          }
+          out.push({ node, t: t - 1000, cov: u[r] / 100, period: 1, heard });
+        }
+      }
+    }
+    return out;
+  }
+  // The same from a page recording (rec, below): its scan frames' reports, timed by the phone's clock.
+  function readRec(buf) {
+    const u = new Uint8Array(buf), dv = new DataView(buf), out = [], names = new Map(), by = new Map();
+    const nm = (origin, o, len) => {
+      let m = names.get(origin);
+      if (!m) names.set(origin, m = new Map());
+      m.set(u[o], { key: keyOf(u, o + 2), kind: u[o + 1] >> 2, iv: len === 9 ? Locate.ivMs(u[o + 8]) : 0 });
+    };
+    for (let p = 8; p + 12 <= u.length;) {
+      const wall = dv.getFloat64(p, true), n = dv.getUint16(p + 10, true), f = p + 12;
+      p = f + n;
+      if (p > u.length || n < 6) break;
+      const type = u[f + 1];
+      if (type === 10 || type === 15) {
+        const len = type === 15 ? 9 : 8;
+        for (let o = f + 8; o + len <= f + n; o += len) nm(dv.getUint16(f + 6, true), o, len);
+      } else if (type === 7) {
+        for (let o = f + 6; o < f + n;) {
+          const ln = 1 + u[o];
+          if (ln < 7 || o + ln > f + n) break;
+          const origin = dv.getUint16(o + 1, true), kind = u[o + 6] >> 5, k = u[o + 6] & 31, t16 = dv.getUint16(o + 4, true);
+          if (kind === 0 || kind === 2) {
+            const two = kind === 2, key = `${origin}/${t16}`;
+            let ob = by.get(key);
+            if (!ob) { by.set(key, ob = { node: origin, t: wall, cov: two ? Math.min(100, u[o + 7]) / 100 : null, period: 1, heard: [] }); out.push(ob); }
+            let q = o + (two ? 8 : 7);
+            for (let i = 0; i < k && q + (two ? 9 : 8) <= o + ln; i++, q += two ? 9 : 8) nm(origin, q, two ? 9 : 8);
+            for (; q + 2 <= o + ln; q += 2) {
+              const d = (names.get(origin) || new Map()).get(u[q]), v = u[q + 1];
+              if (!d || (!two && !v)) continue;
+              ob.heard.push(two ? [d.key, Locate.binDbm(v >> 2), v & 3, d.iv, d.kind] : [d.key, -(v & 127), v & 128 ? 1 : 0, 0, d.kind]);
+            }
+          }
+          o += ln;
+        }
+      }
+      if (by.size > 2000) by.clear();  // (only the latest periods can still be getting items)
+    }
+    return out;
+  }
   async function toCsv(file) {
     try {
       const r = parse(await file.arrayBuffer()), base = file.name.replace(/\.bin$/i, "");
@@ -173,7 +247,7 @@ const slog = (() => {
       setTimeout(() => save(new Blob([r.events], { type: "text/csv" }), base + "-events.csv"), 500);
     } catch (e) { alert(e.message); }
   }
-  return { download, onFrame, toCsv, parse, save, erase: b => { if (confirm(`Erase ${b.label()}'s scan log? It starts again (the old is no longer downloadable).`)) b.send(OP.LOG_ERASE); } };
+  return { download, onFrame, toCsv, parse, readLog, readRec, save, erase: b => { if (confirm(`Erase ${b.label()}'s scan log? It starts again (the old is no longer downloadable).`)) b.send(OP.LOG_ERASE); } };
 })();
 
 // Everything this page receives, as it comes (from any link), kept in IndexedDB until cleared: for replaying and

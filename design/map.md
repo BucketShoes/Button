@@ -108,7 +108,7 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
   turning Satellite on (refused, the view shows without the dot), Lock at my position and From my location.
-- **Devices** (to be replaced: `design/locating.md`): each reading gives a rough distance from that node (path loss: −70 dBm at 1 m (an iTag measured by a phone read −60 to −80), exponent 2.5, 0.5–80 m),
+- **Devices** (before 2026-12-09; now `design/locating.md`): each reading gives a rough distance from that node (path loss: −70 dBm at 1 m (an iTag measured by a phone read −60 to −80), exponent 2.5, 0.5–80 m),
   and the device goes where those distances fit best, starting from where it was (the same majorization as the
   nodes). Each reading is weighted by amplitude (10^(dBm/20)): a loud one only happens close by, so it pins the
   device near that node; a weak one could be far or blocked, so it counts for little, but still keeps the device
@@ -118,8 +118,8 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
   Shown easing towards that place, with a time constant of about 0.4 s when its loudest reading is −60 dBm or
   stronger, up to 2.5 s at −90 dBm, longer as that reading goes stale. Rough by design; ESPs with FTM are for
   anything that needs better.
-- **The firmware's peak** is the loudest advert in 3 s, but an iTag advertises every 3.5 s, so each value is
-  usually a single advert (scattered ±5–10 dB). The weighting and easing above are what smooth it.
+- **The firmware's peak** (before 2026-12-09) was the loudest advert in 3 s, but an iTag advertises every 3.5 s, so each value was
+  usually a single advert (scattered ±5–10 dB). The weighting and easing above were what smoothed it.
 
 ## Calibrating (Calibrate, in the map)
 

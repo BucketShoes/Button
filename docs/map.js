@@ -9,8 +9,8 @@
 //    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
 //  - each node's own FTM offset (its radio's delays, often tens of metres), in its settings (kept in its NVS), taken
 //    off every range it's in; worked out by Calibrate, with the nodes in a pile;
-//  - devices: placed from the nodes that hear them, loud readings pulling them close, weak ones pushing them away,
-//    stale ones counting less, and eased on the map, quickly when loud.
+//  - devices: a grid filter each (locate.js, in a worker; design/locating.md), from every node's readings and the
+//    adverts it expected and missed; drawn as dots or blobs, with the selected one's readings as lines.
 // The phone's location: shown (with which way it faces) whenever the browser already allows it, checked without
 // asking; asked for only when a control that needs it is used (Satellite with nothing placed yet, Lock at my position).
 "use strict";
@@ -293,64 +293,259 @@ const map = (() => {
     render();
   }
 
-  // ---- devices -------------------------------------------------------------------------------
-  // Where each device is, from the nodes that hear it: each reading says roughly how far (a path-loss guess), and
-  // the device goes where those distances fit best (as the nodes' own layout, starting from where it was), each
-  // weighted by how loud (amplitude: a loud reading only happens close by, so it pins the device near that node,
-  // while a weak one, which could be far or blocked, mostly just keeps it from sitting on top of that node) and how
-  // fresh (a button resends a value at least every 10 s while it hears the device; older than that, it has missed
-  // adverts, and the reading fades out over a few seconds until "gone" at 15 s).
-  // Shown easing towards that: in about half a second when the loudest reading is strong, a few seconds when weak.
-  const DEV_1M_DBM = -65, DEV_EXP = 2.5;          // path loss: dBm at 1 m, exponent
-  const DEV_FRESH_MS = 12000, DEV_FADE_MS = 6000;  // full weight while resent on time; then fading
-  const devShow = new Map();  // key -> {x, y, t (shown, as of t), sx, sy (solved)}
-  const devDist = dbm => Math.min(80, Math.max(0.5, Math.pow(10, (DEV_1M_DBM - dbm) / (10 * DEV_EXP))));
-  const devFresh = age => age < DEV_FRESH_MS ? 1 : Math.exp(-(age - DEV_FRESH_MS) / DEV_FADE_MS);
-  function devicePlaces() {
-    const out = [], now = performance.now(), keep = new Set();
-    for (const r of devices.rows()) {
-      if (!r.live) continue;
-      const rd = [];
-      let best = null;
-      for (const s of r.seen) {
-        const p = pos.get(s.origin);
-        if (!p || s.dbm === null || s.age > 60e3) continue;
-        const f = devFresh(s.age);
-        rd.push({ p, r: devDist(s.dbm), w: Math.pow(10, s.dbm / 20) * f, f, dbm: s.dbm });
-        if (!best || s.dbm > best.dbm) best = s;
-      }
-      if (!rd.length) continue;
-      keep.add(r.key);
-      const ws = rd.reduce((a, q) => a + q.w, 0);
-      const had = devShow.get(r.key);
-      let x, y;
-      if (had) { x = had.sx; y = had.sy; }
-      else {  // new: the weighted middle, nudged off the node (a direction from its key) so it has one to move in
-        x = rd.reduce((a, q) => a + q.w * q.p.x, 0) / ws; y = rd.reduce((a, q) => a + q.w * q.p.y, 0) / ws;
-        let h = 0; for (const c of r.key) h = (h * 31 + c.charCodeAt(0)) | 0;
-        x += Math.cos(h) * 0.5; y += Math.sin(h) * 0.5;
-      }
-      for (let it = 0; it < 10; it++) {
-        let nx = 0, ny = 0;
-        for (const q of rd) {
-          const dx = x - q.p.x, dy = y - q.p.y, len = Math.hypot(dx, dy) || 0.01;
-          nx += q.w * (q.p.x + q.r * dx / len); ny += q.w * (q.p.y + q.r * dy / len);
-        }
-        x = nx / ws; y = ny / ws;
-      }
-      const lead = rd.reduce((a, q) => q.w > a.w ? q : a);
-      const tau = (0.4 + 2.1 * Math.min(1, Math.max(0, (-60 - lead.dbm) / 30))) / Math.max(0.1, lead.f);  // s
-      let show;
-      if (!had) show = { x, y };
-      else {
-        const k = 1 - Math.exp(-Math.min(2000, now - had.t) / 1000 / tau);
-        show = { x: had.x + (x - had.x) * k, y: had.y + (y - had.y) * k };
-      }
-      devShow.set(r.key, { ...show, t: now, sx: x, sy: y });
-      out.push({ key: r.key, kind: r.info === null ? 0 : r.info >> 2, x: show.x, y: show.y, best });
+  // ---- devices (design/locating.md) --------------------------------------------------------------
+  // Each second, the reports that came in (devices.takeObs) go to the locating engine (locate.js) in a worker, with
+  // the nodes' places, and its answer is what's drawn. The model's settings and each tracker's own level (from the
+  // sack calibration) are kept in this browser.
+  const LOC_SET = "locateSet", LEVELS = "trackerLevels";
+  const loc = { w: null, e: null, busy: false, pend: [], res: new Map(), grid: null, selP: null, heat: null, at: 0, id: 0 };
+  let selDev = null, look = ls("mapLook", "dots");
+  const locSet = () => ls(LOC_SET, {});
+  const levels = () => ls(LEVELS, {});
+  function locStart() {
+    try { loc.w = new Worker("locate.js"); loc.w.onmessage = e => { if (e.data.op === "step") locDone(e.data); else if (loc.onReplay) loc.onReplay(e.data); }; }
+    catch { loc.w = null; loc.e = Locate.create(); }
+  }
+  function locTick() {
+    const obs = devices.takeObs();
+    if (sack) sackTake(obs);
+    if (el("map-dev").value === "none") { loc.res.clear(); loc.pend = []; return; }
+    loc.pend.push(...obs);
+    if (loc.busy) return;
+    const pl = places(), now = performance.now();
+    const nodes = nodesOf(pl).filter(id => pos.has(id)).map(id => ({ id, ...pos.get(id), mobile: (pl.get(id) || {}).mode === PLACE_MOBILE }));
+    const m = { op: "step", id: ++loc.id, t: now, dt: loc.at ? (now - loc.at) / 1000 : 1, nodes, obs: loc.pend, sel: selDev,
+      track: Object.entries(levels()).map(([key, level]) => ({ key, level })), set: locSet() };
+    loc.pend = []; loc.at = now;
+    if (loc.w) { loc.busy = true; loc.w.postMessage(m); }
+    else locDone(loc.e.step(m));
+  }
+  const nodesOf = pl => nodes(pl);
+  function locDone(r) {
+    loc.busy = false;
+    loc.res = new Map((r.devs || []).map(d => [d.key, d]));
+    loc.grid = r.grid; loc.selP = r.selP || null; loc.heat = null;
+    render();
+  }
+  // The selected device's grid as a picture (brighter where it's more likely), placed over the cells.
+  function heat() {
+    if (loc.heat || !loc.selP || !loc.grid) return loc.heat;
+    const g = loc.grid, c = document.createElement("canvas");
+    c.width = g.nx; c.height = g.ny;
+    const x = c.getContext("2d"), im = x.createImageData(g.nx, g.ny);
+    let top = 0;
+    for (const v of loc.selP) top = Math.max(top, v);
+    for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+      const a = Math.sqrt(loc.selP[j * g.nx + i] / (top || 1)), o = ((g.ny - 1 - j) * g.nx + i) * 4;
+      im.data[o] = 255; im.data[o + 1] = 200; im.data[o + 2] = 0; im.data[o + 3] = Math.round(a * 200);
     }
-    for (const k of [...devShow.keys()]) if (!keep.has(k)) devShow.delete(k);
-    return out;
+    x.putImageData(im, 0, 0);
+    return loc.heat = c.toDataURL();
+  }
+  // An ellipse holding about the share k gives (1.18: 50 %, 2.15: 90 %) of a device, from its spread.
+  function ell(d, k, cls, col) {
+    const a = d.xx, b = d.xy, c = d.yy, m = (a + c) / 2, q = Math.sqrt(((a - c) / 2) ** 2 + b * b);
+    const l1 = Math.max(0.25, m + q), l2 = Math.max(0.25, m - q), th = 0.5 * Math.atan2(2 * b, a - c) * 180 / Math.PI;
+    const cx = sx(d.mx), cy = sy(d.my);
+    return `<ellipse class="${cls}" cx="${cx}" cy="${cy}" rx="${k * Math.sqrt(l1) * view.scale}" ry="${k * Math.sqrt(l2) * view.scale}" transform="rotate(${-th} ${cx} ${cy})" style="fill:${col}"/>`;
+  }
+  function drawDevices(name) {
+    const kinds = el("map-dev").value;
+    if (kinds === "none") return "";
+    let out = "", top = "";
+    const sd = selDev && loc.res.get(selDev);
+    if (sd && heat()) {
+      const g = loc.grid;
+      out += `<image href="${loc.heat}" x="${sx(g.x0)}" y="${sy(g.y0 + g.ny * g.cell)}" width="${g.nx * g.cell * view.scale}" height="${g.ny * g.cell * view.scale}" preserveAspectRatio="none" opacity="0.7"/>`;
+    }
+    for (const d of loc.res.values()) {
+      if (d.heardAgo > 60000 || (kinds === "itag" && d.kind !== 1)) continue;
+      const col = KIND_COL[d.kind] || "#999", big = d.kind === 1, isSel = d.key === selDev;
+      const tip = `<title>${DEV_KIND[d.kind] || "?"} ${d.key}: give or take ${d.sd.toFixed(0)} m</title>`;
+      if (look === "blobs") {
+        out += (isSel ? ell(d, 2.15, "mblob90", col) : "") + ell(d, 1.18, "mblob", col);  // (nine in ten: the selected one only)
+        top += `<g class="mdevg${isSel ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(d.mx)}" cy="${sy(d.my)}" r="12"/><circle class="mdev" cx="${sx(d.mx)}" cy="${sy(d.my)}" r="2" fill="${col}"/>${tip}</g>`;
+      } else {
+        const op = Math.max(0.25, Math.min(1, 1.2 - d.sd / 20));
+        top += `<g class="mdevg${isSel ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(d.x)}" cy="${sy(d.y)}" r="12"/><circle class="mdev" cx="${sx(d.x)}" cy="${sy(d.y)}" r="${big ? 5 : 3}" fill="${col}" style="opacity:${op.toFixed(2)}"/>${tip}</g>`;
+      }
+      if (big) top += `<text class="mdevl" x="${sx(look === "blobs" ? d.mx : d.x) + 7}" y="${sy(look === "blobs" ? d.my : d.y) + 4}">${d.key.slice(-5)}</text>`;
+    }
+    // The selected one's readings: a line to each node that heard it lately, opaque at the device and fading
+    // towards the node, thicker for louder; a hollow ring on each node that should have heard it and didn't.
+    if (sd) {
+      const at = look === "blobs" ? { x: sd.mx, y: sd.my } : { x: sd.x, y: sd.y };
+      let defs = "";
+      sd.seen.forEach(([node, dbm, age], k) => {
+        const p = pos.get(node);
+        if (!p || age > 6000) return;
+        const w = 1 + 4 * Math.max(0, Math.min(1, (dbm + 100) / 50));
+        defs += `<linearGradient id="mlg${k}" gradientUnits="userSpaceOnUse" x1="${sx(at.x)}" y1="${sy(at.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}"><stop offset="0" stop-color="#fd4" stop-opacity="0.95"/><stop offset="1" stop-color="#fd4" stop-opacity="0.05"/></linearGradient>`;
+        out += `<line class="mline" x1="${sx(at.x)}" y1="${sy(at.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}" stroke="url(#mlg${k})" stroke-width="${w.toFixed(1)}"><title>${escHtml(name(node))}: ${dbm} dBm</title></line>`;
+      });
+      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} expected it and didn't hear it</title></circle>`; }
+      out = `<defs>${defs}</defs>` + out;
+    }
+    return { under: out, over: top };
+  }
+
+  // ---- calibrating trackers: all of them in a sack, shaken about beside a node (or among a few) ----------------
+  // Each tag's level: its mean reading less the mean over all of them, at each node that hears most of them,
+  // averaged over those nodes. Kept in this browser, by address.
+  const SACK_MS = 120000;
+  let sack = null;  // {until, by: Map(key -> Map(node -> [sum, n]))}
+  function sackStart() {
+    if (net.now() === null) return alert("Not connected to any button.");
+    if (!confirm("Calibrate the trackers: put them all in a sack beside a node (or among a few), then shake it about for 2 minutes, " +
+      "so the ways they face average out. Phones and buttons are left out. Start?")) return;
+    sack = { until: performance.now() + SACK_MS, by: new Map() };
+  }
+  function sackTake(obs) {
+    for (const o of obs) for (const [key, dbm, , , kind] of o.heard) {
+      if (kind >= 2 && kind <= 6) continue;
+      const m = sack.by.get(key) || new Map(), a = m.get(o.node) || [0, 0];
+      a[0] += dbm; a[1]++; m.set(o.node, a); sack.by.set(key, m);
+    }
+    if (performance.now() > sack.until) sackFinish();
+  }
+  function sackFinish() {
+    const by = sack.by;
+    sack = null;
+    const tags = [...by.keys()], nodeIds = new Set();
+    for (const m of by.values()) for (const [n, a] of m) if (a[1] >= 3) nodeIds.add(n);
+    const use = [...nodeIds].filter(n => tags.filter(t => (by.get(t).get(n) || [0, 0])[1] >= 3).length >= Math.max(2, tags.length / 2));
+    if (tags.length < 2 || !use.length) return alert("Not enough heard to compare (at least two trackers, at a node that hears most of them).");
+    const mean = (t, n) => { const a = by.get(t).get(n); return a && a[1] >= 3 ? a[0] / a[1] : null; };
+    const off = new Map();
+    for (const n of use) {
+      const vals = tags.map(t => mean(t, n)).filter(v => v !== null), avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      for (const t of tags) { const v = mean(t, n); if (v === null) continue; const q = off.get(t) || [0, 0]; q[0] += v - avg; q[1]++; off.set(t, q); }
+    }
+    const list = [...off].map(([t, q]) => [t, q[0] / q[1]]).sort((a, b) => b[1] - a[1]);
+    if (!confirm(`${list.length} trackers, from ${use.length} node(s):\n` + list.map(([t, v]) => `${t}  ${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`).join("\n") + "\nKeep these?")) return;
+    const lv = levels();
+    for (const [t, v] of list) lv[t] = +v.toFixed(1);
+    lsSet(LEVELS, lv);
+  }
+
+  // ---- placing: the model's settings, replaying logs, fitting the field --------------------------------------
+  const SET_FIELDS = [
+    ["level", "1 m level", "dBm"], ["btnLevel", "Buttons' 1 m level", "dBm (blank: as above)"], ["exp", "Exponent", ""],
+    ["sigma", "Scatter", "dB"], ["tail", "Weak side's weight", ""], ["tailDb", "Weak side down to", "dB"],
+    ["sens", "Heard half the time at", "dBm"], ["p0", "Heard close by", "of adverts"], ["speed", "Spread", "m/s"],
+  ];
+  function setUi() {
+    const box = el("loc-set"), cur = { ...Locate.DEF, ...locSet() };
+    box.innerHTML = SET_FIELDS.map(([k, label, unit]) => `<label>${label} <input data-k="${k}" type="number" class="num" step="any" style="width:4.5em" value="${cur[k] ?? ""}"> ${unit}</label>`).join("") +
+      (Object.keys(cur.nodeG || {}).length ? ` <span class="note">Node offsets: ${Object.entries(cur.nodeG).map(([n, g]) => `${escHtml(nameOf(+n))} ${g > 0 ? "+" : ""}${g.toFixed(1)}`).join(", ")} dB</span>` : "");
+  }
+  const nameOf = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
+  function setChanged(e) {
+    const i = e.target.closest("input[data-k]");
+    if (!i) return;
+    const st = locSet();
+    if (i.value === "" || isNaN(+i.value)) delete st[i.dataset.k]; else st[i.dataset.k] = +i.value;
+    lsSet(LOC_SET, st);
+  }
+  let logs = null;  // the loaded logs' reports, oldest first (locate.js's obs)
+  async function loadLogs(files) {
+    const all = [];
+    let kinds = new Set();
+    for (const f of files) {
+      const b = await f.arrayBuffer(), head = String.fromCharCode(...new Uint8Array(b, 0, Math.min(8, b.byteLength)));
+      if (head === "SLOGFILE") { all.push(...slog.readLog(b)); kinds.add("log"); }
+      else if (head === "PAGEREC1") { all.push(...slog.readRec(b)); kinds.add("rec"); }
+      else alert(`${f.name}: not a scan log or a page recording`);
+    }
+    if (kinds.size > 1) { logs = null; el("loc-span").textContent = ""; return alert("Replay scan logs or page recordings, not both at once (their clocks differ)."); }
+    all.sort((a, b) => a.t - b.t);
+    logs = all.length ? all : null;
+    const ns = new Set(all.map(o => o.node));
+    el("loc-span").textContent = logs ? `${((all[all.length - 1].t - all[0].t) / 60000).toFixed(1)} min from ${ns.size} node(s): ${[...ns].map(nameOf).join(", ")}` : "nothing in them";
+  }
+  const nodeOfKey = k => parseInt(k.slice(12, 14) + k.slice(15), 16);  // a button's advert: its node id is the address's last two bytes
+  function replayInput() {
+    const from = +el("loc-from").value || 0, len = +el("loc-len").value || 10, t0 = logs[0].t + from * 60000, t1 = t0 + len * 60000;
+    const steps = [];
+    let cur = null, prev = null;
+    for (const o of logs) {
+      if (o.t < t0 || o.t >= t1) continue;
+      const k = Math.floor((o.t - logs[0].t) / 1000);
+      if (!cur || cur.k !== k) { steps.push(cur = { k, t: o.t, dt: prev === null ? 1 : Math.min(10, k - prev), obs: [] }); prev = k; }
+      cur.obs.push(o);
+    }
+    const pl = places(), nodes = nodesOf(pl).filter(id => pos.has(id)).map(id => ({ id, ...pos.get(id), mobile: (pl.get(id) || {}).mode === PLACE_MOBILE }));
+    const truth = {};
+    for (const s of steps) for (const o of s.obs) for (const e of o.heard) {
+      if (e[4] !== 2 || truth[e[0]]) continue;
+      const p = pos.get(nodeOfKey(e[0]));
+      if (p) truth[e[0]] = { x: p.x, y: p.y };
+    }
+    return { steps, nodes, truth, track: Object.keys(truth).map(key => ({ key, level: 0 })) };
+  }
+  // Runs a replay in a worker of its own (the live one carries on): resolves with locate.js's replay result.
+  function replay(inp, set) {
+    return new Promise(ok => {
+      let w;
+      try { w = new Worker("locate.js"); } catch { ok(Locate.replay({ ...inp, set })); return; }
+      w.onmessage = e => {
+        if (e.data.op === "progress") el("loc-out").textContent = `replaying… ${Math.round(e.data.f * 100)} %`;
+        else if (e.data.op === "replay") { w.terminate(); ok(e.data.r); }
+      };
+      w.postMessage({ op: "replay", ...inp, set });
+    });
+  }
+  const resultText = r => !r.n ? "nothing to measure: no button's adverts heard by nodes on the map" :
+    `buttons placed: half within ${r.median.toFixed(1)} m, 9 in 10 within ${r.p90.toFixed(1)} m; where they really are was inside the ` +
+    `50 % area ${Math.round(r.in50 * 100)} % of the time and the 90 % area ${Math.round(r.in90 * 100)} % (about 50 and 90 if the spreads are right)`;
+  async function runReplay() {
+    if (!logs) return alert("Load scan logs (from each button's Advanced section) or a page recording first.");
+    const inp = replayInput();
+    if (!inp.steps.length) return alert("Nothing in that stretch.");
+    if (!Object.keys(inp.truth).length) return alert("No button's adverts are in these logs from nodes on the map: nothing to measure against.");
+    const r = await replay(inp, locSet());
+    el("loc-out").innerHTML = `With these settings, ${resultText(r)}.<br>` + r.per.map(([k, e]) => `${escHtml(nameOf(nodeOfKey(k)))} ${e.toFixed(1)} m`).join(" · ");
+  }
+  // The field from the buttons' adverts to each other (at the distances the map has between them): the 1 m level
+  // and exponent by least squares, then each receiving node's own offset (its mean misfit, shrunk towards 0 where
+  // it has few readings). Replayed with and without, to see whether it helps.
+  let fitted = null;
+  async function fitField() {
+    if (!logs) return alert("Load scan logs or a page recording first.");
+    const rows = [];
+    for (const o of logs) {
+      const pr = pos.get(o.node);
+      if (!pr) continue;
+      for (const e of o.heard) {
+        if (e[4] !== 2) continue;
+        const pt = pos.get(nodeOfKey(e[0]));
+        if (!pt) continue;
+        const d = Math.hypot(pr.x - pt.x, pr.y - pt.y);
+        if (d >= 1) rows.push({ rx: o.node, x: -10 * Math.log10(Math.hypot(d, 1)), r: e[1] });
+      }
+    }
+    if (rows.length < 30) return alert("Too few readings between buttons on the map to fit.");
+    const n = rows.length, mx = rows.reduce((a, q) => a + q.x, 0) / n, my = rows.reduce((a, q) => a + q.r, 0) / n;
+    const sxy = rows.reduce((a, q) => a + (q.x - mx) * (q.r - my), 0), sxx = rows.reduce((a, q) => a + (q.x - mx) ** 2, 0);
+    const exp = sxx > 0 ? sxy / sxx : 2.5, L = my - exp * mx;
+    const g = new Map();
+    for (const q of rows) { const a = g.get(q.rx) || [0, 0]; a[0] += q.r - (L + exp * q.x); a[1]++; g.set(q.rx, a); }
+    const nodeG = {};
+    for (const [id, [sum, c]] of g) nodeG[id] = +(sum / (c + 20)).toFixed(1);
+    const base = locSet();
+    fitted = { ...base, exp: +exp.toFixed(2), btnLevel: +L.toFixed(1), nodeG };
+    const inp = replayInput();
+    const before = await replay(inp, base), after = await replay(inp, fitted), afterNoG = await replay(inp, { ...fitted, nodeG: {} });
+    el("loc-out").innerHTML = `From ${rows.length} readings between buttons: ${L.toFixed(1)} dBm at 1 m, exponent ${exp.toFixed(2)}; node offsets ` +
+      Object.entries(nodeG).map(([id, v]) => `${escHtml(nameOf(+id))} ${v > 0 ? "+" : ""}${v}`).join(", ") + " dB.<br>" +
+      `Now: ${resultText(before)}.<br>With the fit: ${resultText(after)}.<br>With the fit but no node offsets: ${resultText(afterNoG)}.<br>` +
+      `<button id="loc-use">Use the fit</button> <button id="loc-use-nog">Use it without node offsets</button>`;
+  }
+  function useFit(withG) {
+    if (!fitted) return;
+    lsSet(LOC_SET, withG ? fitted : { ...fitted, nodeG: {} });
+    setUi();
+    el("loc-out").textContent = "In use (exponent and the buttons' level; the trackers' 1 m level stays as it was).";
   }
 
   // ---- calibrating: all the nodes in a pile --------------------------------------------------------
@@ -453,13 +648,8 @@ const map = (() => {
       const a = pos.get(e.i), b = pos.get(e.j), err = Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - e.d);
       out += `<line class="mrange${err > 3 ? " bad" : ""}" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(b.x)}" y2="${sy(b.y)}"><title>${escHtml(name(e.i))}–${escHtml(name(e.j))}: ${e.d.toFixed(1)} m measured, ${err.toFixed(1)} m off</title></line>`;
     }
-    const kinds = el("map-dev").value;
-    if (kinds !== "none") for (const d of devicePlaces()) {
-      if (kinds === "itag" && d.kind !== 1) continue;
-      const big = d.kind === 1;
-      out += `<circle class="mdev" cx="${sx(d.x)}" cy="${sy(d.y)}" r="${big ? 5 : 3}" fill="${KIND_COL[d.kind] || "#999"}"><title>${DEV_KIND[d.kind] || "?"} ${d.key}: ${d.best.dbm} dBm at ${escHtml(name(d.best.origin))}</title></circle>`;
-      if (big) out += `<text class="mdevl" x="${sx(d.x) + 7}" y="${sy(d.y) + 4}">${d.key.slice(-5)}</text>`;
-    }
+    const dd = drawDevices(name);
+    out += dd.under || "";
     for (const id of ids) {
       const p = pos.get(id), q = pl.get(id) || { mode: PLACE_FREE, flags: 0 }, x = sx(p.x), y = sy(p.y);
       // Filled with its owner's colour (as its own settings have them), light grey uncaptured, dark not heard from.
@@ -477,6 +667,7 @@ const map = (() => {
       }
       out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}"><circle class="mhit" cx="${x}" cy="${y}" r="20"/>${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
     }
+    out += dd.over || "";
     // This phone: a blue dot, its accuracy, and which way it faces.
     if (me) {
       const p = toXY(me.lat, me.lon), x = sx(p.x), y = sy(p.y), acc = Math.max(0, me.acc * view.scale);
@@ -490,7 +681,9 @@ const map = (() => {
     s.innerHTML = out;
     if (cal && performance.now() > cal.until) calFinish();
     el("map-count").textContent = cal ? `calibrating: ${Math.max(0, Math.ceil((cal.until - performance.now()) / 1000))} s`
+      : sack ? `trackers' levels: ${Math.max(0, Math.ceil((sack.until - performance.now()) / 1000))} s`
       : ids.length ? `${ids.length} nodes, ${es.length} ranges` : "";
+    el("map-look").textContent = look === "blobs" ? "Blobs" : "Dots";
     el("map-sat").textContent = sat ? "Satellite: on" : "Satellite: off";
     const o = frameRef(), ot = `Origin ${o.lat.toFixed(3)}, ${o.lon.toFixed(3)} (${origin ? origin.how : "field: not set yet"})`;
     if (el("map-origin").textContent !== ot) el("map-origin").textContent = ot;
@@ -498,6 +691,15 @@ const map = (() => {
   }
   function renderSel(pl) {
     const box = el("map-sel");
+    if (selDev !== null) {
+      const d = loc.res.get(selDev), name = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
+      const rd = d ? d.seen.filter(x => x[2] < 10000).sort((a, b) => b[1] - a[1]).map(([n, dbm, age]) => `${escHtml(name(n))} ${dbm} dBm${age > 2500 ? ` (${Math.round(age / 1000)} s)` : ""}`) : [];
+      const html = `<b>${DEV_KIND[d ? d.kind : 0] || "Device"}</b> <code>${escHtml(selDev)}</code>` + (d ? `: give or take ${d.sd.toFixed(0)} m` +
+        `${d.iv ? `, an advert every ${(d.iv / 1000).toFixed(d.iv < 1000 ? 2 : 1)} s` : ""}${Math.abs(d.off) >= 0.05 ? `, its level ${d.off > 0 ? "+" : ""}${d.off.toFixed(1)} dB` : ""}` : " (not heard lately)") +
+        `<div class="note">${rd.join(" · ") || "No readings in the last 10 s."}${d && d.missed.length ? ` Expected and not heard: ${d.missed.map(n => escHtml(name(n))).join(", ")}.` : ""}</div>`;
+      if (box.dataset.key !== html) { box.dataset.key = html; box.innerHTML = html; }
+      return;
+    }
     if (sel === null) { box.innerHTML = '<span class="note">Tap a node for its place. Drag one to move it: the layout carries on from there.</span>'; return; }
     const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
     const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
@@ -615,8 +817,8 @@ const map = (() => {
     const p = local(e);
     ptrs.set(e.pointerId, p);
     svg().setPointerCapture(e.pointerId);
-    const g = e.target.closest && e.target.closest(".mnode");
-    if (ptrs.size === 1) drag = g ? { id: +g.dataset.id, start: p, moved: false } : { pan: true, start: p, cx: view.cx, cy: view.cy };
+    const g = e.target.closest && e.target.closest(".mnode"), dg = !g && e.target.closest && e.target.closest(".mdevg");
+    if (ptrs.size === 1) drag = g ? { id: +g.dataset.id, start: p, moved: false } : { pan: true, start: p, cx: view.cx, cy: view.cy, dev: dg ? dg.dataset.key : null };
     else drag = { pinch: true, d: dist(), scale: view.scale };
   }
   const dist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
@@ -640,8 +842,10 @@ const map = (() => {
     const d = drag;
     if (ptrs.size) return;
     drag = null;
+    if (d && d.pan && !d.moved && d.dev) { selDev = selDev === d.dev ? null : d.dev; sel = null; loc.heat = null; render(); return; }
+    if (d && d.pan && !d.moved && selDev !== null) { selDev = null; render(); return; }
     if (!d || d.id === undefined) return;
-    if (!d.moved) { sel = sel === d.id ? null : d.id; render(); return; }
+    if (!d.moved) { sel = sel === d.id ? null : d.id; selDev = null; render(); return; }
     // Dropped: the layout carries on from there (to pop a folded part the right way round). A locked node stays
     // locked, at the new place.
     const h = heldAt.get(d.id);
@@ -685,6 +889,18 @@ const map = (() => {
       else stepOrigin(o === "n" ? 1 : o === "s" ? -1 : 0, o === "e" ? 1 : o === "w" ? -1 : 0);
     });
     el("map-dev").addEventListener("change", render);
+    el("map-look").addEventListener("click", () => { look = look === "blobs" ? "dots" : "blobs"; lsSet("mapLook", look); render(); });
+    el("loc-sack").addEventListener("click", sackStart);
+    el("loc-set").addEventListener("change", setChanged);
+    el("loc-def").addEventListener("click", () => { if (confirm("Back to the default settings (and no node offsets)?")) { lsSet(LOC_SET, {}); setUi(); } });
+    el("loc-lvclear").addEventListener("click", () => { if (confirm("Forget every tracker's level (from the sack calibration)?")) lsSet(LEVELS, {}); });
+    el("loc-file").addEventListener("change", e => { loadLogs([...e.target.files]); });
+    el("loc-run").addEventListener("click", runReplay);
+    el("loc-fit").addEventListener("click", fitField);
+    el("loc-out").addEventListener("click", e => { if (e.target.id === "loc-use") useFit(true); else if (e.target.id === "loc-use-nog") useFit(false); });
+    setUi();
+    locStart();
+    setInterval(() => { if (el("map-d").open) locTick(); else { devices.takeObs(); if (sack) sack = null; } }, 1000);
     const off = el("map-offset");
     off.value = offsetM;
     off.addEventListener("change", () => { offsetM = +off.value || 0; lsSet("mapOffset", offsetM); render(); });
@@ -694,5 +910,5 @@ const map = (() => {
     setInterval(render, 500);
   }
   init();
-  return { onRangeItem, onRanges, askRanges, places, render };
+  return { onRangeItem, onRanges, askRanges, places, render, loc, locSet, levels, LOC_SET, pos, nodes: () => nodes(places()) };
 })();
