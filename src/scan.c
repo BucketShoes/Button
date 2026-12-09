@@ -30,6 +30,14 @@ typedef struct {
     uint8_t name_left;  // periods its name still goes out in
     uint8_t sent;       // the value last sent (0: none yet, or gone)
     uint32_t peak_ms, last_ms, sent_ms;
+    // For the scan log (slog.c): this second's loudest and count, and the slot's device record.
+    int8_t sec_peak;
+    uint8_t sec_n;      // adverts this second (0: not heard; stops at 255)
+    bool log_due;       // its device record is to be written (new, or its kind or name learnt)
+    uint8_t name_len;
+    uint16_t company;   // manufacturer data's company id (0: none seen)
+    char name[8];
+    uint32_t logged_ms; // its device record last written
 } dev_t;
 
 static dev_t s_dev[DEVS];
@@ -77,6 +85,29 @@ static uint8_t kind_of(const uint8_t *d, uint8_t len, bool button)
     return kind;
 }
 
+// The company id and name in an advert, if it has them (kept once seen: not every advert carries them).
+static void meta_of(dev_t *d, const uint8_t *p, uint8_t len)
+{
+    for (int i = 0; i + 1 < len;) {
+        uint8_t l = p[i], t = p[i + 1];
+        if (!l || i + 1 + l > len) break;
+        const uint8_t *v = p + i + 2;
+        int vn = l - 1;
+        if (t == 0xFF && vn >= 2 && !d->company) {
+            d->company = rd16(v);
+            if (!d->company) d->company = 0xFFFF;  // (0 is a real id, Ericsson: kept apart from "none")
+            d->log_due = true;
+        }
+        if ((t == 0x08 || t == 0x09) && vn > 0 && (!d->name_len || (t == 0x09 && d->name_len < vn && d->name_len < 8))) {
+            int n = vn > 8 ? 8 : vn;
+            memcpy(d->name, v, n);
+            d->name_len = (uint8_t)n;
+            d->log_due = true;
+        }
+        i += 1 + l;
+    }
+}
+
 // A slot for a new device: a free one, else the longest unheard (if it's been long enough). -1: none.
 static int slot_new(uint32_t now)
 {
@@ -118,6 +149,12 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
         d->n_win = 1;
         d->name_left = NAME_TIMES;
         d->sent = 0;
+        d->sec_peak = rssi;
+        d->sec_n = 1;
+        d->log_due = true;
+        d->name_len = 0;
+        d->company = 0;
+        meta_of(d, data, len);
         taskEXIT_CRITICAL(&s_mux);
         return;
     }
@@ -129,12 +166,16 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
     }
     d->last_ms = now;
     if (d->n_win < 255) d->n_win++;
+    if (!d->sec_n || rssi > d->sec_peak) d->sec_peak = rssi;
+    if (d->sec_n < 255) d->sec_n++;
+    meta_of(d, data, len);
     // The kind is set once known (from unknown), or to an iTag or a button whatever it was: a device whose
     // adverts alternate between kinds doesn't send its name every period.
     uint8_t had = d->info >> 2;
     if (kind && kind != had && (!had || kind == SK_ITAG || kind == SK_BUTTON)) {
         d->info = (uint8_t)((d->info & 3) | kind << 2);
         d->name_left = NAME_TIMES;
+        d->log_due = true;
     }
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -358,4 +399,73 @@ int scan_names(int k, uint16_t me, uint16_t *origin, int *idx, uint8_t *out, int
         got++;
     }
     return got;
+}
+
+// ---- the scan log (slog.c) ---------------------------------------------------------------
+
+uint8_t scan_rssi_bin(int rssi)
+{
+    int r = -rssi;
+    if (r < 10) r = 10;
+    if (r > 100) r = 100;
+    if (r < 50) return (uint8_t)((r - 10) / 2);      // 0..19: -10/-11 .. -48/-49
+    if (r <= 86) return (uint8_t)(20 + (r - 50));    // 20..56: -50 .. -86
+    return (uint8_t)(57 + (r - 87) / 2);              // 57..63: -87/-88 .. -99/-100
+}
+
+int scan_log_second(uint8_t *out, int max)
+{
+    // nb, the bitmap, then a byte per slot heard; values that don't fit (over ~200 devices in a second) are left out.
+    uint8_t bm[DEVS / 8] = {0}, val[DEVS];
+    int nv = 0, top = -1, room = max - 1 - DEVS / 8;
+    taskENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < DEVS; i++) {
+        dev_t *d = &s_dev[i];
+        if (!d->sec_n) continue;
+        if (d->used && nv < room) {
+            uint8_t c = d->sec_n >= 5 ? 3 : d->sec_n >= 3 ? 2 : d->sec_n - 1;
+            val[nv++] = (uint8_t)(scan_rssi_bin(d->sec_peak) << 2 | c);
+            bm[i / 8] |= (uint8_t)(1u << (i % 8));
+            top = i;
+        }
+        d->sec_n = 0;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    int nb = top < 0 ? 0 : top / 8 + 1;
+    out[0] = (uint8_t)nb;
+    memcpy(out + 1, bm, nb);
+    memcpy(out + 1 + nb, val, nv);
+    return 1 + nb + nv;
+}
+
+#define SLOT_REFRESH_MS 600000
+int scan_log_slot(uint32_t now, uint8_t *out)
+{
+    static uint32_t refresh_at;
+    static int rr;
+    int at = -1;
+    for (int i = 0; i < DEVS && at < 0; i++)
+        if (s_dev[i].used && s_dev[i].log_due) at = i;
+    if (at < 0 && now - refresh_at >= 1000) {  // one refresh a second at most
+        for (int k = 0; k < DEVS && at < 0; k++) {
+            int i = (rr + k) % DEVS;
+            const dev_t *d = &s_dev[i];
+            if (d->used && now - d->last_ms < ACTIVE_MS && now - d->logged_ms >= SLOT_REFRESH_MS) at = i;
+        }
+        if (at >= 0) refresh_at = now, rr = at + 1;
+    }
+    if (at < 0) return 0;
+    dev_t *d = &s_dev[at];
+    taskENTER_CRITICAL(&s_mux);
+    d->log_due = false;
+    d->logged_ms = now;
+    out[0] = (uint8_t)at;
+    out[1] = d->info;
+    memcpy(out + 2, d->addr, 6);
+    wr16(out + 8, d->company);
+    out[10] = d->name_len;
+    memcpy(out + 11, d->name, d->name_len);
+    int n = 11 + d->name_len;
+    taskEXIT_CRITICAL(&s_mux);
+    return n;
 }

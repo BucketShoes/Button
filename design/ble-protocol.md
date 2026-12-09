@@ -176,6 +176,7 @@ The first byte is the opcode.
 | 22 | u8 mode, u8 flags, i32 lat, i32 lon | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 lat/lon given (in 1e-7 degrees: a lock, or a free node's saved place). Kept, and logged as a place event |
 | 23 | u32 network ms | a full FTM round at that time (to every node: each works out its own turns) |
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
+| 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
 
 Sound ids:
 
@@ -218,7 +219,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges (4 was the summary, no longer used) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges, 13 scan log request, 14 scan log (`design/logging.md`; pages on a direct link only: 13 is u8 0 for the info, or u8 1 and u32 seq for the first sector after it; 14 is u8 0 and the info (u32 epoch, u32 oldest seq, u32 newest seq, u16 sectors, u32 partition bytes), u8 1, u32 seq, u16 offset and a sector's bytes, u8 2, u32 seq, u16 length at its end, or u8 3 for no more) (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 

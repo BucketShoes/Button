@@ -268,6 +268,21 @@
         taken. The blue dot is you, with the way you face, when the browser allows the location (it's only asked for
         by Satellite, before anything is placed, and Lock at my position). Satellite imagery: Esri (needs internet).</p>
     </details>
+    <details id="logs-d">
+      <summary>Logs</summary>
+      <div class="row">
+        <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
+        <span id="rec-size" class="note"></span>
+      </div>
+      <div class="row">
+        <button id="rec-save">Save recording</button>
+        <button id="rec-clear" class="danger">Clear recording</button>
+        <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
+      </div>
+      <p class="note">Each button's own scan log (what it heard, second by second, its FTM ranges and links) is
+        downloaded from its Advanced section, over a direct connection. A downloaded file is turned into two CSV files
+        here (readings, and the rest).</p>
+    </details>
     <details id="dev-d">
       <summary>Devices heard <span id="dev-count" class="note"></span></summary>
       <div class="row">
@@ -403,6 +418,14 @@
         </span>
       </div>
       <div class="row lab">
+        <span class="muted rl">Scan log:</span>
+        <span class="btns">
+          <button data-op="slogdl" title="What it has heard, second by second, and its FTM ranges and links (only over a direct connection: a few minutes for a full log)">Download</button>
+          <button data-op="slogerase" class="danger" title="Start its scan log again (before a game)">Erase</button>
+          <span class="slog-st note"></span>
+        </span>
+      </div>
+      <div class="row lab">
         <span class="muted rl">Power:</span>
         <span class="btns">
           <button data-op="on" class="pw-on">On</button>
@@ -431,7 +454,7 @@ const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 4, CONFIG_VERSION = 7, CONFIG_LEN = 50, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
-             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24 };
+             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25 };
 const POWER = ["on", "peek", "off", "auto-off"];  // state byte: 3 = auto-off (dark, still in the game and the network)
 const RESET_REASON = { 1: "power-on", 2: "reset pin", 3: "software", 4: "crash", 5: "watchdog", 6: "watchdog", 7: "watchdog",
                        8: "woke from off", 9: "BROWN-OUT", 11: "USB", 12: "JTAG", 14: "power glitch", 15: "CPU lockup" };
@@ -1470,6 +1493,7 @@ class Link {
     if (dv.getUint8(0) !== FRAME_VERSION) { this.version = dv.getUint8(0); return; }  // (firmware for another page version)
     this.version = 0;
     this.lastRx = performance.now();
+    if (typeof rec !== "undefined") rec.add(this, dv);
     if (this === net.active) net.clock(dv.getUint32(2, true));
     else if (net.off === null) net.clock(dv.getUint32(2, true));
     switch (dv.getUint8(1)) {
@@ -1487,6 +1511,9 @@ class Link {
         break;
       case F_RANGES:
         if (this === net.active) map.onRanges(dv);
+        break;
+      case F_SLOG:
+        slog.onFrame(this, dv);
         break;
     }
   }
@@ -1680,6 +1707,8 @@ class Btn {
         case "pause": return this.send(OP.PAUSE);
         case "reset": if (confirm(`Reset ${this.label()}?`)) this.send(OP.RESET); return;
         case "identify": return this.send(OP.IDENTIFY, ["u16", 3000]);
+        case "slogdl": return slog.download(this);
+        case "slogerase": return slog.erase(this);
         case "play": return this.send(OP.PLAY_SOUND, ["u8", +$(e, ".sound").value]);
         case "stopsound": return this.send(OP.STOP_SOUND);
         case "save": return this.saveSettings();
@@ -2197,5 +2226,6 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 <script src="timeline.js"></script>
 <script src="battery.js"></script>
 <script src="map.js"></script>
+<script src="slog.js"></script>
 </body>
 </html>

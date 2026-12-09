@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "ble.h"
+#include "slog.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"
 #include "esp_attr.h"
@@ -35,7 +36,7 @@ static const char *TAG = "mesh";
 //   RANGEREQ   (phones) send me every FTM range you know
 //   RANGES     entries: u16 from, u16 to, u16 cm (0xFFFF: no answer), u8 spread (5 cm), u16 age s
 #define FRAME_VERSION 2
-enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12 };
+enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14 };
 enum { S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define HDR 6
@@ -111,6 +112,9 @@ typedef struct {
     int nm_k, nm_idx;
     bool rg_on;      // ... for the ranges
     int rg_pos;
+    uint8_t lg;      // ... for the scan log (slog.h): 1 its info, 2 a sector's bytes, 3 "no more"
+    int lg_sector, lg_off, lg_end;
+    uint32_t lg_seq;
 } sl_t;
 static sl_t s_sl[MAX_LINKS];
 
@@ -785,6 +789,67 @@ static void send_ranges(link_t *l)
     }
 }
 
+// The scan log, to a page that asks (F_SLOGREQ: u8 0 the info; u8 1, u32 seq: the first sector after seq).
+// F_SLOG: u8 0, the info (slog_info); u8 1, u32 seq, u16 offset, bytes; u8 2, u32 seq, u16 length: that sector's
+// end; u8 3: no sector after it.
+static void send_slog(link_t *l)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (!S->lg) return;
+    size_t max = ble_frame_max(l->conn);
+    for (int frames = 0; frames < 4; frames++) {
+        fb_t f;
+        fb_start(&f, F_SLOG, max);
+        uint8_t *q = f.b + HDR;
+        if (S->lg == 1) {
+            q[0] = 0;
+            f.n = HDR + 1 + (size_t)slog_info(q + 1);
+        } else if (S->lg == 3) {
+            q[0] = 3;
+            f.n = HDR + 1;
+        } else if (S->lg_off >= S->lg_end) {
+            q[0] = 2;
+            wr32(q + 1, S->lg_seq);
+            wr16(q + 5, (uint16_t)S->lg_end);
+            f.n = HDR + 7;
+        } else {
+            q[0] = 1;
+            wr32(q + 1, S->lg_seq);
+            wr16(q + 5, (uint16_t)S->lg_off);
+            int room = (int)(f.max - HDR - 7), want = S->lg_end - S->lg_off;
+            int got = slog_read(S->lg_sector, S->lg_off, q + 7, want < room ? want : room);
+            if (!got) { S->lg_off = S->lg_end; continue; }
+            f.n = HDR + 7 + (size_t)got;
+            if (!fb_send(l, &f)) return;
+            S->lg_off += got;
+            continue;
+        }
+        if (!fb_send(l, &f)) return;
+        S->lg = 0;
+        return;
+    }
+}
+
+static void on_slogreq(link_t *l, const uint8_t *p, size_t n)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (n >= 1 && p[0] == 0) {
+        S->lg = 1;
+    } else if (n >= 5 && p[0] == 1) {
+        uint32_t seq;
+        int k = slog_next(rd32(p + 1), &seq);
+        if (k < 0) {
+            S->lg = 3;
+            return;
+        }
+        S->lg = 2;
+        S->lg_sector = k;
+        S->lg_seq = seq;
+        S->lg_off = 0;
+        S->lg_end = slog_used(k);
+    }
+}
+
 static void scan_link_down(int li)
 {
     uint16_t bit = (uint16_t)(1u << li);
@@ -938,6 +1003,9 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
             S->nm_k = S->nm_idx = 0;
         }
         break;
+    case F_SLOGREQ:
+        if (l->ready && l->kind == K_ADMIN) on_slogreq(l, p + HDR, n - HDR);
+        break;
     case F_RANGEREQ:
         if (l->ready && l->kind == K_ADMIN) {
             s_sl[l - s_l].rg_on = true;
@@ -1051,7 +1119,7 @@ void mesh_tick(uint32_t now)
         if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;
         if (now - l->last_data >= gap && link_has_data(l)) send_data(l);
         if (now - s_sl[k].last >= gap) send_scan(l);  // (events first: they're what the game runs on)
-        if (l->kind == K_ADMIN) send_names(l), send_ranges(l);
+        if (l->kind == K_ADMIN) send_names(l), send_ranges(l), send_slog(l);
         if (now - l->last_hb >= HB_MS) send_heartbeat(l);
     }
 }

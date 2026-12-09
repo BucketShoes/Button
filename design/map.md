@@ -121,4 +121,4 @@ Calibrating again replaces them.
   points by how close it is to each end.
 - Better device placement: ranges from path loss with the near/far reasoning (a device loud at a far button isn't
   near this one), fitted with the node positions.
-- The flash log, with the raw readings and ranges, to replay a game.
+- The flash log: built (`design/logging.md`); replaying a game from it, later.
