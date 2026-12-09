@@ -162,8 +162,15 @@ const Locate = (() => {
         if (!t50 && acc >= 0.5) { t50 = s[k]; n50 = k + 1; }
         if (acc >= 0.9) { t90 = s[k]; break; }
       }
+      // The likeliest place, between cells: the middle of the chance within two cells of the likeliest cell.
+      let lx = 0, ly = 0, lw = 0;
+      const bi = best % nx, bj = Math.floor(best / nx);
+      for (let j = Math.max(0, bj - 2); j <= Math.min(ny - 1, bj + 2); j++) for (let i = Math.max(0, bi - 2); i <= Math.min(nx - 1, bi + 2); i++) {
+        const w = p[j * nx + i];
+        lx += w * (x0 + (i + 0.5) * cell); ly += w * (y0 + (j + 0.5) * cell); lw += w;
+      }
       const out = {
-        key: dv.key, kind: dv.kind, x: x0 + (best % nx + 0.5) * cell, y: y0 + (Math.floor(best / nx) + 0.5) * cell,
+        key: dv.key, kind: dv.kind, x: lx / lw, y: ly / lw,
         mx, my, xx, xy, yy, r50: Math.sqrt(n50 * cell * cell / Math.PI), sd: Math.sqrt(xx + yy), off: dv.base + dv.off, iv: dv.iv,
       };
       if (truth) {

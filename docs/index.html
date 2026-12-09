@@ -185,6 +185,9 @@
   .grid > * { min-width: 0; }
   .grid select, .grid input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
   .row select { min-width: 0; max-width: 100%; }
+  .row.mo { flex-wrap: nowrap; gap: 4px; }
+  .row.mo button { padding: 6px 9px; white-space: nowrap; }
+  summary .info { margin-left: 8px; padding: 0 6px; font-size: 15px; line-height: 1.2; background: none; border: none; color: var(--accent); }
   footer { text-align: center; padding: 24px 16px 40px; color: var(--muted); }
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
@@ -258,17 +261,20 @@
         <button id="map-cal" title="Put all the nodes in a pile (within about a metre of each other), then press: they range each other, and each one's own FTM offset (often tens of metres) is worked out and kept on it">Calibrate</button>
         <button id="map-free" title="Unlock every locked node (they keep where they are as a start, and move to fit again)">Free all</button>
       </div>
-      <svg id="map-svg" class="map-svg"></svg>
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
-        <button id="map-look" title="Devices as dots (the likeliest place, fainter the less sure) or blobs (where half, and nine in ten, of the chance is)">Dots</button>
+        <select id="map-look" title="Devices as dots at their likeliest place, or with a blob round each where half the chance is"><option value="dots">Dots</option><option value="blobs">Blobs</option></select>
+      </div>
+      <svg id="map-svg" class="map-svg"></svg>
+      <div id="map-sel"></div>
+      <div class="row">
         <label title="Taken off every FTM range, for every pair alike, as well as each node's own offset (Calibrate, kept on each node). Kept only in this browser.">Range offset (all) <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
       </div>
-      <div class="row" id="map-o"><span id="map-origin" class="note"></span>
+      <div id="map-origin" class="note"></div>
+      <div class="row mo" id="map-o">
         <button data-o="w" title="Move the origin west (about 185 m here)">◀</button><button data-o="n" title="North (about 220 m)">▲</button><button data-o="s" title="South">▼</button><button data-o="e" title="East">▶</button>
-        <button data-o="here" title="Work the origin out from your location (asks for it) and the nodes' places">From my location</button>
+        <button data-o="here" title="Work the origin out from your location (asks for it) and the nodes' places">My location</button>
         <button data-o="field" title="The game field's origin">Field</button></div>
-      <div id="map-sel"></div>
       <details id="loc-d">
         <summary>Placing devices</summary>
         <div class="row" id="loc-set"></div>
@@ -287,15 +293,10 @@
           <button id="loc-fit" title="Fits the field's 1 m level and exponent, and each node's own offset, from the buttons' adverts to each other at the distances the map has between them; then replays with and without">Fit the field from the buttons</button>
         </div>
         <div id="loc-out" class="note"></div>
-        <p class="note">Each device is placed from every node's readings each second: how loud (a body can take 20 dB away,
-          but nothing makes it much louder), and how many of its adverts each node heard of those it should have, so a
-          node that's listening and doesn't hear it pushes it away. Between readings it spreads, by how far it could have
-          moved. Dots are at the likeliest place, fainter the less sure; blobs show where half the chance is (and nine
-          in ten, for the selected one). Tap a device for its readings: a line to each node that heard it (thicker for louder), a ring on each
-          that should have and didn't, and the chance shaded. These settings and the trackers' levels are kept in this
-          browser. Replay takes scan logs (one per button, from their Advanced sections) or a page recording, with the
-          nodes where the map has them now; the buttons' own adverts are devices with a known place, so how well they're
-          placed is measured. The map has to be open for any of this to run.</p>
+        <p class="note">Each device's place comes from every node's readings, and from the adverts a listening node
+          should have heard and didn't (design/locating.md in the repository). Settings and the trackers' levels are kept
+          in this browser. Replay takes scan logs or a page recording, puts the nodes where the map has them now, and
+          measures how well the buttons' own adverts are placed. Runs only while the map is open.</p>
       </details>
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
         each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
@@ -306,7 +307,7 @@
         away from those that should hear them and don't (Placing devices, below): rough, and only as good as the nodes' places. Calibrate takes out each
         node's own FTM offset: put them all in a pile first. Nodes are filled with their owner's colour (light grey uncaptured), with a ring filling round one that's being
         taken. The blue dot is you, with the way you face, when the browser allows the location (it's only asked for
-        by Satellite, Lock at my position and From my location). Satellite imagery: Esri (needs internet).</p>
+        by Satellite, Lock at my position and My location). Satellite imagery: Esri (needs internet).</p>
       <p class="note">Where the map is on the earth: the nodes keep their places only as distances from an origin that
         this phone keeps (so no button, log or timeline holds a location). Near the game field it's the field's own;
         elsewhere it's a point on a grid of about 220 m, worked out from your location and the nodes when you first
@@ -2308,6 +2309,29 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 </script>
 <script src="timeline.js"></script>
 <script src="battery.js"></script>
+<script>
+// Help: long notes are hidden, and shown by an ⓘ in their section's heading (cards made later included).
+function helpify(root) {
+  for (const p of root.querySelectorAll("p.note:not(.help)")) {
+    const d = p.closest("details"), s = d && d.querySelector(":scope > summary");
+    if (p.textContent.length < 150 || !s) continue;  // (one with nowhere to put its ⓘ stays shown)
+    p.classList.add("help");
+    p.hidden = true;
+    if (s.querySelector(":scope > .info")) continue;
+    const b = document.createElement("button");
+    b.className = "info"; b.type = "button"; b.textContent = "ⓘ"; b.title = "Show or hide the help";
+    b.addEventListener("click", e => {
+      e.preventDefault(); e.stopPropagation();
+      const ps = [...d.querySelectorAll("p.help")].filter(x => x.closest("details") === d), show = ps.some(x => x.hidden);
+      ps.forEach(x => x.hidden = !show);
+      if (show) d.open = true;
+    });
+    s.appendChild(b);
+  }
+}
+helpify(document);
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) helpify(n); }).observe(document.body, { childList: true, subtree: true });
+</script>
 <script src="locate.js"></script>
 <script src="map.js"></script>
 <script src="slog.js"></script>
