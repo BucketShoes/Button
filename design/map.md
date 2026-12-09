@@ -108,7 +108,7 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
   turning Satellite on (refused, the view shows without the dot), Lock at my position and From my location.
-- **Devices:** each reading gives a rough distance from that node (path loss: −70 dBm at 1 m (an iTag measured by a phone read −60 to −80), exponent 2.5, 0.5–80 m),
+- **Devices** (to be replaced: `design/locating.md`): each reading gives a rough distance from that node (path loss: −70 dBm at 1 m (an iTag measured by a phone read −60 to −80), exponent 2.5, 0.5–80 m),
   and the device goes where those distances fit best, starting from where it was (the same majorization as the
   nodes). Each reading is weighted by amplitude (10^(dBm/20)): a loud one only happens close by, so it pins the
   device near that node; a weak one could be far or blocked, so it counts for little, but still keeps the device
