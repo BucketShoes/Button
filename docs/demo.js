@@ -420,6 +420,19 @@
             for (const [o] of log) evPos.set(o, evHave.get(o) || 0);
             evReady = true;
           }
+        } else if (type === F_SLOGREQ) {
+          // A made-up scan log (src/slog.c): a few sectors of seconds with this button's devices in them.
+          if (!demoLog) demoLog = makeLog(sim.id);
+          const op = v.getUint8(6), i32le = x => [x & 255, x >> 8 & 255, x >> 16 & 255, x >>> 24];
+          if (op === 0) namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([0, ...i32le(1), ...i32le(1), ...i32le(demoLog.length), ...u16(demoLog.length), ...i32le(0x200000)]) });
+          else {
+            const after = v.getUint32(7, true), s = demoLog[after];
+            if (!s) namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([3]) });
+            else {
+              for (let o = 0; o < s.length; o += 200) namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([1, ...i32le(after + 1), ...u16(o), ...s.subarray(o, o + 200)]) });
+              namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([2, ...i32le(after + 1), ...u16(s.length)]) });
+            }
+          }
         } else if (type === F_RANGEREQ) {
           const now = performance.now(), e = [...rangesKept.values()].flatMap(r => [...u16(r.a), ...u16(r.b), ...u16(r.cm), 6, ...u16(Math.round((now - r.at) / 1000))]);
           for (let k = 0; k < e.length; k += 9 * 20) namesQ.push({ type: F_RANGES, bytes: Uint8Array.from(e.slice(k, k + 9 * 20)) });
@@ -441,6 +454,27 @@
     const evHave = new Map(), evPos = new Map();
     let evReady = false;
     const namesQ = [];
+    let demoLog = null;
+    // Sectors as the firmware writes them: header, TIME, SLOT records, then SEC records with random readings.
+    function makeLog(id) {
+      const out = [], t0 = Math.round(netMs()) - 3 * 120000;
+      for (let k = 0; k < 3; k++) {
+        const b = [0x53, 0x4c, 0x47, 0x31, k + 1, 0, 0, 0, 1, 0, 0, 0, ...u16(id), 1, 0];
+        const t = t0 + k * 120000, tb = new Uint8Array(new BigInt64Array([BigInt(t)]).buffer);
+        b.push(1, 12, ...tb, 0, 0, 0, 0);
+        const devs = 12;
+        for (let s = 0; s < devs; s++) b.push(3, 15, s, (s % 3 === 0 ? 1 : 3) << 2 | 1, s, 0x11, 0x22, 0x33, 0x44, 0xc0, ...(s % 3 ? [0x4c, 0] : [0, 0]), 4, 0x69, 0x54, 0x41, 0x47);
+        for (let sec = 0; sec < 100 && b.length < 3900; sec++) {
+          const heard = [];
+          for (let s = 0; s < devs; s++) if (Math.random() < (s % 3 === 0 ? 0.3 : 0.8)) heard.push(s);
+          const bm = [0, 0];
+          for (const s of heard) bm[s >> 3] |= 1 << (s & 7);
+          b.push(2, 4 + heard.length, 95, 2, ...bm, ...heard.map(s => (20 + Math.floor(Math.random() * 30)) << 2 | (s % 3 === 0 ? 0 : 3)));
+        }
+        out.push(Uint8Array.from(b));
+      }
+      return out;
+    }
     let scanAt = 0;  // the last report item sent (by its running count)
     const snapBefore = (list, t) => {  // just before the latest snapshot at or before t (or the first)
       const snaps = list.filter(e => e.type === EV.SNAP);

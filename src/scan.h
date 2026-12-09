@@ -54,6 +54,14 @@ uint8_t scan_seq(void);
 // when not scanning: it can't tell).
 bool scan_heard_node(uint16_t id, uint32_t within_ms);
 
+// The scan log (slog.h): a second's readings (u8 nb, u8[nb] bitmap, a byte per slot heard: bits 2-7 the loudest RSSI
+// as scan_rssi_bin, bits 0-1 the count), clearing them; and a slot's device record (when due; 0: none).
+// RSSI bins: 2 dB from -10 to -49 (0-19: -10/-11 .. -48/-49), 1 dB from -50 to -86 (20-56), 2 dB from -87 to -100
+// (57-63); stronger than -10 is bin 0, weaker than -100 bin 63.
+uint8_t scan_rssi_bin(int rssi);
+int scan_log_second(uint8_t *out, int max);
+int scan_log_slot(uint32_t now, uint8_t *out);
+
 // Another button's report item went through here: keep its names (for a page that asks for them).
 void scan_take(const uint8_t *item, uint8_t n);
 

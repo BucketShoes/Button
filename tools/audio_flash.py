@@ -13,7 +13,7 @@ import os
 from SCons.Script import COMMAND_LINE_TARGETS  # noqa: E402
 
 AUDIO_OFFSET = "0x310000"  # must match partitions.csv
-AUDIO_SIZE = 0x400000
+AUDIO_SIZE = 0x100000
 
 mode = env.GetProjectOption("custom_audio", "keep").strip().lower()  # noqa: F821
 
@@ -23,7 +23,7 @@ if ("upload" in COMMAND_LINE_TARGETS or "upload_all" in COMMAND_LINE_TARGETS) an
         if not os.path.isfile(img):
             raise SystemExit("custom_audio = upload, but %s is missing (see README)" % img)
         if os.path.getsize(img) > AUDIO_SIZE:
-            raise SystemExit("%s is larger than the 4 MB audio partition" % img)
+            raise SystemExit("%s is larger than the 1 MB audio partition" % img)
     elif mode == "erase":
         build_dir = env.subst("$BUILD_DIR")  # noqa: F821
         os.makedirs(build_dir, exist_ok=True)

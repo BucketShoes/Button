@@ -59,6 +59,7 @@
 #include "board.h"
 #include "mesh.h"
 #include "ftm.h"
+#include "slog.h"
 #include "scan.h"
 #include "stats.h"
 #include "tlog.h"
@@ -1243,6 +1244,7 @@ enum {
     OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (bit0: lat/lon given), i32 lat, i32 lon (1e-7 degrees): kept, and logged
     OP_RANGE_AT = 23,    // u32 network ms: a full FTM round at that time (every node, so it goes to all)
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
+    OP_LOG_ERASE = 25,   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -1969,7 +1971,7 @@ static void sleep_now(deep_t kind, bool back)
     bool press_wake = kind != DEEP_OVER;
     ESP_LOGW(TAG, "deep sleep: %s (battery %d mV%s)", DEEP_NAME[kind], s_batt_mv, on_usb() ? ", USB" : "");
     wake_log_went((back ? WENT_BACK : WENT_DEEP) + kind);
-    if (s_radio) ftm_stop(), ble_stop();  // IDF: Wi-Fi, BLE host and controller down before sleeping
+    if (s_radio) slog_flush(), ftm_stop(), ble_stop();  // (slog_flush writes nothing once the battery is dead)  // IDF: Wi-Fi, BLE host and controller down before sleeping
     periph_power(false);
     for (int i = 0; i < 500 && press_wake && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Clear every wake source first. Auto light sleep arms a timer wake before each nap and leaves
@@ -3030,6 +3032,9 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             apply_config(&c, now);
         }
         break;
+    case OP_LOG_ERASE:
+        slog_erase();
+        break;
     case OP_RANGE_AT:
         if (n >= 5) {
             int64_t net = mesh_net_ms64();
@@ -3773,6 +3778,7 @@ static void radio_start(void)
     diag_radio(DIAG_RADIO_START);  // (arms the guard: see diag.h)
     ble_init(name);
     ftm_init();
+    slog_init();
     scan_apply();
     diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
@@ -4144,6 +4150,7 @@ void app_main(void)
         if (s_radio) {
             ble_service(now);
             mesh_tick(now);
+            slog_tick(now, mesh_net_ms64(), s_pwr == PWR_ON || s_pwr == PWR_AUTO, batt_level() < BATT_DEAD);
             stats_power(s_pwr == PWR_AUTO ? STATS_AUTO : s_pwr == PWR_OFF ? STATS_OFF : STATS_ON, s_usb_lock_held);
             stats_log(now);
         }
@@ -4178,6 +4185,7 @@ void app_main(void)
         }
         if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0) {
             mesh_flush();
+            slog_flush();
             esp_restart();
         }
         if (s_pwr == PWR_ON) countdown_blips();

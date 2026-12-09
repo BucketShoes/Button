@@ -150,7 +150,7 @@ that many nodes heard it), weighted by how much that sighting counts.
 ## Later
 
 - **The map:** built, in `design/map.md`.
-- **Logging to flash** what each button hears (about 1 MB, once the partitions are rearranged for OTA).
+- **Logging to flash:** built, in `design/logging.md`.
 - **FTM** from ESPs on flags, bosses, chests and bombs (the C6's FTM errata don't apply from v0.2), reported the same
   way.
 - **Firmware use** of the others' reports (near/far, a device near a button that's known to be far away isn't near

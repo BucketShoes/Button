@@ -1,0 +1,50 @@
+// The scan log (design/logging.md): what this button hears, second by second, and its FTM ranges and links, in a
+// flash ring of its own ("scanlog" partition), for tuning after a game. Raw-ish on purpose: a debug log.
+// Kept apart from the timeline (tlog.c), which is the game's events; nothing in here is read back by the firmware.
+// Everything runs on the game loop.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+// Record types (u8 type, u8 len, then len bytes). 0xFF is erased flash: the end of a sector's records.
+enum {
+    SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SEC record's start
+    SLOG_SEC = 2,    // a second of scanning (1000 ms after the previous TIME or SEC): u8 listening % (0..100),
+                     // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
+                     // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
+                     // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average)
+    SLOG_SLOT = 3,   // a slot's device: u8 slot, u8 info (bits 0-1 address type, 2-7 kind), u8[6] address,
+                     // u16 company id (0: none), u8 name length, name (up to 8). When it's taken, when its kind or
+                     // name is learnt, and again every 10 minutes while heard (the ring loses the first)
+    SLOG_FTM = 4,    // a session this button started (slog_ftm_t)
+    SLOG_LINKS = 5,  // every minute: n x (u16 node, i8 RSSI, u8 PHY: 1 1M, 2 2M, 3 Coded)
+};
+
+typedef struct __attribute__((packed)) {
+    uint16_t peer;
+    uint8_t status;     // wifi_ftm_status_t; 0xFE: no result within its turn
+    uint16_t cm;        // IDF's distance estimate (raw: no offset taken off)
+    uint16_t rtt_raw;   // ns, average round trip
+    uint16_t rtt_est;   // ns
+    uint8_t frames;     // report entries
+    uint8_t valid;      // entries with a round trip
+    int8_t rssi;        // dBm, average over the valid entries (0: none)
+    uint8_t spread;     // half the range of the round trips, as distance, 5 cm units (255: unknown)
+    uint16_t ms;        // from asking to the result
+} slog_ftm_t;
+
+void slog_init(void);
+// Every game-loop pass: a SEC record each second while scanning; LINKS each minute. allowed: on or auto-off
+// (what's buffered is written when it stops); battery_ok: not dead or overdischarged (otherwise nothing more is
+// written at all, and what's buffered is dropped).
+void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok);
+void slog_ftm(const slog_ftm_t *r);
+void slog_flush(void);   // what's buffered, to flash (before deep sleep, and before a download)
+void slog_erase(void);   // a new epoch: what's there is no longer downloaded, and is overwritten as it goes round
+// Download: the sectors of this epoch in order, oldest first. slog_info: u32 epoch, u32 oldest seq, u32 newest
+// seq, u16 sectors, u32 partition bytes (18 bytes). slog_next: the first sector with a seq after `after` (its
+// seq, -1: none); slog_used: how many bytes of a sector are header and records; slog_read: raw bytes.
+int slog_info(uint8_t *out);
+int slog_next(uint32_t after, uint32_t *seq);
+int slog_used(int sector);
+int slog_read(int sector, int off, uint8_t *out, int max);

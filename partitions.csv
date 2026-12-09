@@ -1,9 +1,11 @@
 # 8 MB flash. "timeline" is the event log ring (src/tlog.c). "audio" holds audio/test_audio.bin, flashed separately with the
-# upload_audio target (PlatformIO: Project Tasks > button > Custom > Upload audio).
+# upload_audio target (PlatformIO: Project Tasks > button > Custom > Upload audio). Audio was 4 MB until 2026-12-09
+# (the clip is ADPCM, about 660 KB); "scanlog" is the scan log ring (src/slog.c). 0x610000-0x710000 is free (OTA, later).
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0x9000,   0x6000
 phy_init, data, phy,     0xf000,   0x1000
 factory,  app,  factory, 0x10000,  0x300000
-audio,    data, 0x40,    0x310000, 0x400000
+audio,    data, 0x40,    0x310000, 0x100000
+scanlog,  data, 0x42,    0x410000, 0x200000
 coredump, data, coredump, 0x710000, 0x10000
 timeline, data, 0x41,    0x720000, 0x20000

@@ -1,6 +1,7 @@
 #include "ftm.h"
 #include <string.h>
 #include "ble.h"
+#include "slog.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -42,6 +43,7 @@ enum { ROLE_AP, ROLE_INIT };
 enum { ST_WAIT, ST_RUNNING, ST_DONE };
 typedef struct {
     int64_t start, end;
+    uint32_t asked_ms;  // local ms the session was asked for
     uint16_t peer;
     uint8_t role, state;
 } act_t;
@@ -63,6 +65,9 @@ typedef struct {
     uint8_t status;
     uint32_t cm;
     uint8_t spread;
+    uint32_t rtt_raw, rtt_est;  // ns
+    uint8_t frames, valid;
+    int8_t rssi;
 } res_t;
 static res_t s_res[8];
 static volatile uint8_t s_res_w, s_res_r;
@@ -93,15 +98,19 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_ready = false;
     } else if (id == WIFI_EVENT_FTM_REPORT) {
         const wifi_event_ftm_report_t *e = data;
-        res_t r = {.status = (uint8_t)e->status, .cm = e->dist_est, .spread = 255};
+        res_t r = {.status = (uint8_t)e->status, .cm = e->dist_est, .spread = 255, .rtt_raw = e->rtt_raw, .rtt_est = e->rtt_est};
         memcpy(r.mac, e->peer_mac, 6);
         // The spread of the round trips (half the range of them, as a distance): how much to trust it.
         static wifi_ftm_report_entry_t ent[32];  // (the event task only)
         uint8_t n = e->ftm_report_num_entries > 32 ? 32 : e->ftm_report_num_entries;
+        r.frames = n;
         if (n && esp_wifi_ftm_get_report(ent, n) == ESP_OK) {
             uint32_t lo = UINT32_MAX, hi = 0;
+            int rs = 0;
             for (int k = 0; k < n; k++) {
                 if (ent[k].rtt == UINT32_MAX) continue;
+                r.valid++;
+                rs += ent[k].rssi;
                 if (ent[k].rtt < lo) lo = ent[k].rtt;
                 if (ent[k].rtt > hi) hi = ent[k].rtt;
             }
@@ -110,6 +119,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                 uint32_t cm = (hi - lo) * 3 / 400;
                 r.spread = (uint8_t)(cm / 5 > 254 ? 254 : cm / 5);
             }
+            if (r.valid) r.rssi = (int8_t)(rs / r.valid);
         } else if (!n) {
             esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
         }
@@ -424,9 +434,18 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
         r = s_res[s_res_r++ % 8];
         taskEXIT_CRITICAL(&s_mux);
         uint16_t peer = peer_of_mac(r.mac);
+        uint32_t took = 0;
         for (int k = 0; k < s_nact; k++)
-            if (s_act[k].role == ROLE_INIT && s_act[k].peer == peer) s_act[k].state = ST_DONE;
+            if (s_act[k].role == ROLE_INIT && s_act[k].peer == peer) {
+                if (s_act[k].state == ST_RUNNING) took = ms_now() - s_act[k].asked_ms;
+                s_act[k].state = ST_DONE;
+            }
         if (!peer) continue;
+        slog_ftm_t lr = {.peer = peer, .status = r.status, .cm = (uint16_t)(r.cm > 0xFFFF ? 0xFFFF : r.cm),
+                         .rtt_raw = (uint16_t)(r.rtt_raw > 0xFFFF ? 0xFFFF : r.rtt_raw),
+                         .rtt_est = (uint16_t)(r.rtt_est > 0xFFFF ? 0xFFFF : r.rtt_est), .frames = r.frames,
+                         .valid = r.valid, .rssi = r.rssi, .spread = r.spread, .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took)};
+        slog_ftm(&lr);
         uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
         if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);
         else ESP_LOGI(TAG, "range to %04X: %u cm (spread %u cm)", peer, cm, r.spread * 5u);
@@ -473,11 +492,15 @@ static void run(int64_t net)
                 a->state = ST_DONE;
             } else {
                 a->state = ST_RUNNING;
+                a->asked_ms = ms_now();
             }
         } else if (a->state == ST_RUNNING && net > a->end + END_GRACE_MS) {
             esp_wifi_ftm_end_session();
             ESP_LOGI(TAG, "range to %04X: no result in its turn", a->peer);
             a->state = ST_DONE;
+            slog_ftm_t lr = {.peer = a->peer, .status = 0xFE, .cm = 0xFFFF, .spread = 255,
+                             .ms = (uint16_t)(ms_now() - a->asked_ms)};
+            slog_ftm(&lr);
         } else if (a->state == ST_WAIT && net > a->end) {
             a->state = ST_DONE;  // (Wi-Fi wasn't up in time)
         }

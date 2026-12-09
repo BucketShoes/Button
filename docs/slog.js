@@ -1,0 +1,263 @@
+// Logs (design/logging.md):
+//  - slog: a button's scan log (src/slog.c), downloaded over a direct link, saved as a file; and turned into CSV
+//    (readings, and the rest) from such a file;
+//  - rec: everything this page receives, recorded as it comes (IndexedDB), saved as a file.
+"use strict";
+const F_SLOGREQ = 13, F_SLOG = 14;
+
+const slog = (() => {
+  let job = null;  // {link, b, info, after, sectors: [Uint8Array], cur: {seq, parts: Map(off -> bytes)}, done, status}
+  const SECTOR_HDR = 16;
+
+  function req(link, bytes) {
+    const [f] = frame(F_SLOGREQ, bytes.length);
+    f.set(bytes, 6);
+    return link.write(f);
+  }
+  function status(t) { if (job) { job.status = t; const s = job.b.el.querySelector(".slog-st"); if (s) s.textContent = t; } }
+  async function download(b) {
+    const link = b.link();
+    if (!link || !link.up) return alert("Download needs a direct connection to this button (its scan log isn't passed through the network).");
+    if (job) return alert("A download is already going.");
+    job = { link, b, info: null, after: 0, sectors: [], cur: null, t0: performance.now(), timer: null };
+    status("asking…");
+    await req(link, [0]).catch(() => {});
+    tickle();
+  }
+  // If nothing comes for a while, ask again (a lost frame), or give up.
+  function tickle() {
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      if (!job) return;
+      if (!job.link.up) return finish("the link dropped");
+      if (!job.info) req(job.link, [0]).catch(() => {});
+      else askNext();
+      job.retries = (job.retries || 0) + 1;
+      if (job.retries > 5) finish("no answer");
+      else tickle();
+    }, 4000);
+  }
+  function askNext() {
+    job.cur = { seq: null, parts: new Map() };
+    const b = new Uint8Array(5);
+    b[0] = 1;
+    new DataView(b.buffer).setUint32(1, job.after, true);
+    req(job.link, [...b]).catch(() => {});
+  }
+  function onFrame(link, dv) {
+    if (!job || link !== job.link || dv.byteLength < 7) return;
+    job.retries = 0;
+    tickle();
+    const k = dv.getUint8(6);
+    if (k === 0 && !job.info) {
+      job.info = { epoch: dv.getUint32(7, true), lo: dv.getUint32(11, true), hi: dv.getUint32(15, true), used: dv.getUint16(19, true), size: dv.getUint32(21, true) };
+      if (!job.info.used) return finish("the log is empty");
+      status(`0 of ${job.info.used} sectors`);
+      askNext();
+    } else if (k === 1 && job.cur) {
+      const seq = dv.getUint32(7, true), off = dv.getUint16(11, true);
+      if (job.cur.seq === null) job.cur.seq = seq;
+      if (seq === job.cur.seq) job.cur.parts.set(off, new Uint8Array(dv.buffer, dv.byteOffset + 13, dv.byteLength - 13).slice());
+    } else if (k === 2 && job.cur) {
+      const seq = dv.getUint32(7, true), len = dv.getUint16(11, true);
+      const s = new Uint8Array(len);
+      let have = 0;
+      for (const [off, p] of job.cur.parts) { s.set(p.subarray(0, Math.max(0, len - off)), off); have += p.length; }
+      if (have < len) { askNext(); return; }  // (a frame went missing: the same sector again)
+      job.sectors.push(s);
+      job.after = seq;
+      const kb = job.sectors.reduce((a, x) => a + x.length, 0) / 1024, secs = (performance.now() - job.t0) / 1000;
+      status(`${job.sectors.length} of ${job.info.used} sectors, ${kb.toFixed(0)} KB, ${(kb / secs).toFixed(1)} KB/s`);
+      askNext();
+    } else if (k === 3) {
+      finish(null);
+    }
+  }
+  function finish(err) {
+    const j = job;
+    job = null;
+    clearTimeout(j.timer);
+    const st = j.b.el.querySelector(".slog-st");
+    if (err && !j.sectors.length) { if (st) st.textContent = err; return; }
+    // The file: "SLOGFILE", u16 node, f64 wall-clock ms at the download (NaN: the network time wasn't known), u32
+    // the network ms then (low 32 bits, as the page has it), then each sector as u16 length + its bytes.
+    const total = 22 + j.sectors.reduce((a, s) => a + 2 + s.length, 0), out = new Uint8Array(total), dv = new DataView(out.buffer);
+    out.set([..."SLOGFILE"].map(c => c.charCodeAt(0)));
+    dv.setUint16(8, j.b.id, true);
+    const nn = net.now();
+    dv.setFloat64(10, nn === null ? NaN : Date.now(), true);
+    dv.setUint32(18, nn || 0, true);
+    let p = 22;
+    for (const s of j.sectors) { dv.setUint16(p, s.length, true); out.set(s, p + 2); p += 2 + s.length; }
+    const name = `scanlog-${hex4(j.b.id)}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.bin`;
+    save(new Blob([out]), name);
+    if (st) st.textContent = `saved ${name} (${(total / 1024).toFixed(0)} KB)${err ? ", cut short: " + err : ""}`;
+  }
+  function save(blob, name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  // ---- reading a file -------------------------------------------------------------------------
+  const KIND = ["unknown", "iTag", "button", "Apple", "Samsung", "Microsoft", "Google", "named"];
+  // An RSSI bin (src/scan.c, scan_rssi_bin) as its range of dBm, loudest first.
+  function bin(b) {
+    if (b < 20) return [-(10 + 2 * b), -(11 + 2 * b)];
+    if (b < 57) return [-(50 + b - 20), -(50 + b - 20)];
+    return [-(87 + 2 * (b - 57)), -(88 + 2 * (b - 57))];
+  }
+  const COUNT = ["1", "2", "3-4", "5+"];
+  // Parses a scan log file into readings and other rows (CSV text each).
+  function parse(buf) {
+    const u = new Uint8Array(buf), dv = new DataView(buf);
+    if (String.fromCharCode(...u.subarray(0, 8)) !== "SLOGFILE") throw new Error("not a scan log file");
+    const node = hex4(dv.getUint16(8, true)), wall = dv.getFloat64(10, true), net32 = dv.getUint32(18, true);
+    const rd = ["time,net_ms,slot,address,kind,company,name,rssi_hi,rssi_lo,adverts,listening_pct"], ev = ["time,net_ms,type,details"];
+    const slots = new Map();
+    // Local wall-clock time, from the offset the page had at the download (blank if it had none).
+    // (Through the low 32 bits: the page keeps network time as u32. A log spans hours, well inside that.)
+    const iso = t => {
+      if (isNaN(wall)) return "";
+      const w = wall + ((Number(BigInt.asUintN(32, BigInt(t))) - net32) | 0);
+      return new Date(w).toLocaleString("sv").replace(" ", "T") + "." + String(Math.round(w) % 1000).padStart(3, "0");
+    };
+    let p = 22;
+    while (p + 2 <= u.length) {
+      const len = dv.getUint16(p, true), s = p + 2, end = s + len;
+      p = end;
+      if (len < SECTOR_HDR) continue;
+      let q = s + SECTOR_HDR, t = null;
+      while (q + 2 <= end && u[q] !== 0xff) {
+        const type = u[q], n = u[q + 1], r = q + 2;
+        q = r + n;
+        if (q > end) break;
+        if (type === 1 && n >= 12) {  // TIME
+          t = Number(dv.getBigInt64(r, true));
+          ev.push(`${iso(t)},${t},time,uptime ${dv.getUint32(r + 8, true)} ms`);
+        } else if (type === 2 && t !== null) {  // SEC
+          t += 1000;
+          const pct = u[r], nb = u[r + 1];
+          let v = r + 2 + nb;
+          for (let i = 0; i < nb * 8; i++) {
+            if (!(u[r + 2 + (i >> 3)] & 1 << (i & 7))) continue;
+            const x = u[v++], [hi, lo] = bin(x >> 2), d = slots.get(i) || {};
+            rd.push(`${iso(t - 1000)},${t - 1000},${i},${d.addr || ""},${d.kind || ""},${d.company || ""},${d.name || ""},${hi},${lo},${COUNT[x & 3]},${pct}`);
+          }
+          if (!nb) ev.push(`${iso(t - 1000)},${t - 1000},quiet second,listening ${pct}%`);
+        } else if (type === 3 && n >= 11) {  // SLOT
+          const addr = [...u.subarray(r + 2, r + 8)].reverse().map(x => x.toString(16).padStart(2, "0")).join(":");
+          const c = dv.getUint16(r + 8, true), nm = new TextDecoder().decode(u.subarray(r + 11, r + 11 + u[r + 10])).replace(/[",\n\r]/g, " ");
+          const d = { addr, kind: KIND[u[r + 1] >> 2] || u[r + 1] >> 2, company: c ? "0x" + (c === 0xffff ? 0 : c).toString(16).padStart(4, "0") : "", name: nm };
+          slots.set(u[r], d);
+          ev.push(`${t === null ? "" : iso(t)},${t ?? ""},slot,${u[r]} ${addr} (type ${u[r + 1] & 3}) ${d.kind} ${d.company} ${nm}`);
+        } else if (type === 4 && n >= 18) {  // FTM
+          const g = o => dv.getUint16(r + o, true);
+          ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
+            `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 10]} valid ${u[r + 11]} rssi ${dv.getInt8(r + 12)} spread ${u[r + 13] * 5} cm ${g(14)} ms`);
+        } else if (type === 5) {  // LINKS
+          const ls = [];
+          for (let k = 0; k + 4 <= n; k += 4) ls.push(`${hex4(dv.getUint16(r + k, true))} ${dv.getInt8(r + k + 2)} dBm ${["", "1M", "2M", "Coded"][u[r + k + 3]] || u[r + k + 3]}`);
+          ev.push(`${t === null ? "" : iso(t)},${t ?? ""},links,${ls.join(" / ")}`);
+        }
+      }
+    }
+    return { node, readings: rd.join("\n"), events: ev.join("\n") };
+  }
+  async function toCsv(file) {
+    try {
+      const r = parse(await file.arrayBuffer()), base = file.name.replace(/\.bin$/i, "");
+      save(new Blob([r.readings], { type: "text/csv" }), base + "-readings.csv");
+      setTimeout(() => save(new Blob([r.events], { type: "text/csv" }), base + "-events.csv"), 500);
+    } catch (e) { alert(e.message); }
+  }
+  return { download, onFrame, toCsv, parse, save, erase: b => { if (confirm(`Erase ${b.label()}'s scan log? It starts again (the old is no longer downloadable).`)) b.send(OP.LOG_ERASE); } };
+})();
+
+// Everything this page receives, as it comes (from any link), kept in IndexedDB until cleared: for replaying and
+// tuning later. File: "PAGEREC1", then per frame: f64 wall-clock ms, u16 the link's button (0: not known yet),
+// u16 length, the frame's bytes.
+const rec = (() => {
+  const KEY = "recOn";
+  let on = (() => { try { return localStorage.getItem(KEY) !== "0"; } catch { return true; } })();
+  let db = null, pend = [], bytes = 0;
+  const open = () => db || (db = new Promise((ok, no) => {
+    const r = indexedDB.open("pagerec", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("chunks", { autoIncrement: true });
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  }));
+  function add(link, dv) {
+    if (!on) return;
+    const b = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), e = new Uint8Array(12 + b.length), v = new DataView(e.buffer);
+    v.setFloat64(0, Date.now(), true);
+    v.setUint16(8, link.nodeId || 0, true);
+    v.setUint16(10, b.length, true);
+    e.set(b, 12);
+    pend.push(e);
+    bytes += e.length;
+  }
+  async function flush() {
+    if (!pend.length) return;
+    const n = pend.reduce((a, e) => a + e.length, 0), chunk = new Uint8Array(n);
+    let p = 0;
+    for (const e of pend) { chunk.set(e, p); p += e.length; }
+    pend = [];
+    try {
+      const d = await open();
+      d.transaction("chunks", "readwrite").objectStore("chunks").add(chunk);
+    } catch (e) { console.warn("recording:", e.message); }
+  }
+  async function size() {
+    try {
+      const d = await open();
+      return await new Promise(ok => {
+        let n = 0;
+        const c = d.transaction("chunks").objectStore("chunks").openCursor();
+        c.onsuccess = () => { const x = c.result; if (!x) return ok(n); n += x.value.length; x.continue(); };
+        c.onerror = () => ok(n);
+      });
+    } catch { return 0; }
+  }
+  async function all() {
+    await flush();
+    const d = await open();
+    return new Promise((ok, no) => {
+      const r = d.transaction("chunks").objectStore("chunks").getAll();
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => no(r.error);
+    });
+  }
+  async function saveFile() {
+    const chunks = await all();
+    if (!chunks.length) return alert("Nothing recorded yet.");
+    slog.save(new Blob([new TextEncoder().encode("PAGEREC1"), ...chunks]), `page-recording-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.bin`);
+  }
+  async function clear() {
+    if (!confirm("Clear what this page has recorded?")) return;
+    pend = [];
+    const d = await open();
+    d.transaction("chunks", "readwrite").objectStore("chunks").clear();
+    show();
+  }
+  async function show() {
+    const el = document.getElementById("rec-size");
+    if (el) el.textContent = `${((await size()) / 1048576).toFixed(1)} MB recorded`;
+  }
+  function init() {
+    const cb = document.getElementById("rec-on");
+    if (!cb) return;
+    cb.checked = on;
+    cb.addEventListener("change", () => { on = cb.checked; try { localStorage.setItem(KEY, on ? "1" : "0"); } catch {} });
+    document.getElementById("rec-save").addEventListener("click", saveFile);
+    document.getElementById("rec-clear").addEventListener("click", clear);
+    document.getElementById("slog-csv").addEventListener("change", e => { const f = e.target.files[0]; if (f) slog.toCsv(f); e.target.value = ""; });
+    setInterval(flush, 5000);
+    document.getElementById("logs-d").addEventListener("toggle", show);
+    setInterval(() => { if (document.getElementById("logs-d").open) show(); }, 10000);
+  }
+  init();
+  return { add, flush, saveFile };
+})();
