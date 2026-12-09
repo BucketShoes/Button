@@ -575,10 +575,12 @@ const map = (() => {
     void q;
   }
   // The satellite view, around the origin (a wrong origin shows as the nodes on the wrong ground: step it).
+  // Turning it on asks for the location too (this phone's dot on the ground); refused, it shows without it.
   function toggleSat() {
     sat = !sat;
     lsSet("mapSat", sat);
     render();
+    if (sat && perm !== "granted") askLocation().then(render, () => {});
   }
   // Whether the browser already allows the location, without asking (Permissions API): if so, it's followed while
   // the map is open. Some browsers can't say ("unknown"): then only a control asks.
