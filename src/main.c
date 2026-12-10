@@ -3602,11 +3602,11 @@ static void status_line(uint32_t now)
     uint32_t adv;
     ble_buf_stats(&mf, &mmin, &mt, &adv);
     printf("[%7.1fs] %-4s %-7s mode=%d owner=%d T1=%s T2=%s hold=%4lums sw=%d%d%d boot=%d ped=%d%d "
-           "vsys=%dmV (adc %d, pin %dmV) vbus=%dmV adc_rebuilds=%d ble=%d%s msys=%d/%d(min %d) acl=%d adv=%lu disp_nak=%lu/%lu heap=%u stack_free=%u net_off=%lldms\n",
+           "vsys=%dmV (adc %d, pin %dmV) vbus=%dmV adc_rebuilds=%d ble=%d%s msys=%d/%d(min %d) acl=%d tx=%d adv=%lu disp_nak=%lu/%lu heap=%u stack_free=%u net_off=%lldms\n",
            now / 1000.0, PWR_NAME[s_pwr], state_name(), s_cfg.mode, s_owner + 1, t1, t2, (unsigned long)input_held_ms(&s_face),
            s_in[IN_FACE1].state, s_in[IN_FACE2].state, s_in[IN_FACE3].state, s_in[IN_BOOT].state,
            s_in[IN_PEDAL1].state, s_in[IN_PEDAL2].state, s_vsys_mv, vraw, vpin, s_vbus_mv, sense_adc_rebuilds(), ble_connections(),
-           "", mf, mt, mmin, ble_acl_credits(), (unsigned long)adv, (unsigned long)display_nak_count(0), (unsigned long)display_nak_count(1),
+           "", mf, mt, mmin, ble_acl_credits(), ble_tx_inflight(), (unsigned long)adv, (unsigned long)display_nak_count(0), (unsigned long)display_nak_count(1),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
            (unsigned)uxTaskGetStackHighWaterMark(NULL),  // the game loop's: the least it has had spare (bytes)
            // network ms minus local ms: steps up whenever another button's clock is heard ahead (it only moves forward)
@@ -4351,7 +4351,7 @@ void app_main(void)
                                             (usb_serial_jtag_is_connected() ? DIAG_F_USB_HOST : 0)));
         lp_wdt_set(s_pwr != PWR_OFF);
         if (s_radio && ble_buf_starved(now)) {  // (see ble.c: a pool that empty hasn't come back)
-            ESP_LOGE(TAG, "NimBLE buffers: none free for 30 s (%d links, controller credits %d): restarting",
+            ESP_LOGE(TAG, "NimBLE buffers or controller room: none for 30 s (%d links, controller credits %d): restarting",
                      ble_connections(), ble_acl_credits());
             diag_ev(DEV_STARVED, (uint8_t)ble_connections(), (uint16_t)ble_acl_credits());
             vTaskDelay(pdMS_TO_TICKS(50));

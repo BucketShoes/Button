@@ -1298,12 +1298,26 @@ static int link_inflight(uint16_t h)
     return n;
 }
 
+// All links together: at most TX_INFLIGHT_MAX. A frame in the controller still holds its msys buffer, and frames
+// over 128 B take the 24 large ones (320 B), the same ones the controller needs to take in a link's large packets.
+// 22:35 (stress test): two buttons' controllers held 24 frames each (acl=0) for each other and neither could take
+// in the other's: stuck for good, links up, nothing moving. Half the large buffers stay for receiving.
+#define TX_INFLIGHT_MAX 12
+int ble_tx_inflight(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_CONN; i++)
+        if (s_conn[i].used) n += link_inflight(s_conn[i].h);
+    return n;
+}
+
 #define MSYS_RESERVE    16
 #define MSYS_STARVED_MS 30000
 static uint32_t s_msys_low_since;
 bool ble_buf_starved(uint32_t now)
 {
-    if (os_msys_num_free() > 2) {
+    // (Or the controller with no room for 30 s: with the caps above it never has all 24 of ours.)
+    if (os_msys_num_free() > 2 && ble_acl_credits() != 0) {
         s_msys_low_since = 0;
         return false;
     }
@@ -1344,7 +1358,7 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
     conn_t *c = conn_get(conn);
     if (!c) return BLE_HS_ENOTCONN;
     if (os_msys_num_free() < MSYS_RESERVE) return BLE_HS_ENOMEM;  // (mesh.c keeps it and retries)
-    if (link_inflight(conn) >= LINK_INFLIGHT_MAX) return BLE_HS_EBUSY;
+    if (link_inflight(conn) >= LINK_INFLIGHT_MAX || ble_tx_inflight() >= TX_INFLIGHT_MAX) return BLE_HS_EBUSY;
     int rc;
     if (c->central) {
         if (!c->net_h) return BLE_HS_ENOTCONN;
