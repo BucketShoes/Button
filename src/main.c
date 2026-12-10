@@ -62,6 +62,7 @@
 #include "board.h"
 #include "mesh.h"
 #include "ftm.h"
+#include "ota.h"
 #include "slog.h"
 #include "scan.h"
 #include "stats.h"
@@ -4274,6 +4275,7 @@ void app_main(void)
                 tl_status(false);
             }
         }
+        if (ota_restart_due() && !s_reboot_at) s_reboot_at = now | 1;  // a firmware update is in: into it
         if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0) {
             mesh_flush();
             slog_flush();

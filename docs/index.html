@@ -476,6 +476,16 @@
         </span>
       </div>
       <div class="row lab">
+        <span class="muted rl">Firmware:</span>
+        <span class="btns">
+          <button data-op="otapick" title="Send a firmware.bin (from pio run -e button: .pio/build/button/firmware.bin) over this direct link. It restarts into it on trial, and this page keeps it when it reconnects; a restart before that goes back to the old firmware.">Update…</button>
+          <button data-op="otastop" class="ota-stop" hidden>Stop</button>
+          <button data-op="otakeep" class="ota-keep" hidden title="This firmware is on trial after an update: keep it. Otherwise the next restart goes back to the one before.">Keep</button>
+          <input type="file" class="ota-file" accept=".bin" hidden>
+          <span class="ota-st note"></span>
+        </span>
+      </div>
+      <div class="row lab">
         <span class="muted rl">Power:</span>
         <span class="btns">
           <button data-op="on" class="pw-on">On</button>
@@ -1601,6 +1611,7 @@ class Link {
       else if (!net.active || !net.active.up) net.makeActive(this);
       else this.hello(false);
       this.readLink();
+      ota.connected(this);  // (an update this page sent, now running on trial: kept)
     } catch (e) {
       console.warn(e);
       this.error = e.message;
@@ -1671,6 +1682,15 @@ class Link {
     const p = this.queue.then(() => {
       if (!this.device.gatt.connected || !this.chr) throw new Error("not connected");
       return this.chr.writeValueWithResponse ? this.chr.writeValueWithResponse(data) : this.chr.writeValue(data);
+    });
+    this.queue = p.catch(() => {});
+    return p;
+  }
+  // Any GATT operation, in turn with the writes (see write).
+  op(fn) {
+    const p = this.queue.then(() => {
+      if (!this.device.gatt.connected) throw new Error("not connected");
+      return fn();
     });
     this.queue = p.catch(() => {});
     return p;
@@ -1835,6 +1855,9 @@ class Btn {
         case "identify": return this.send(OP.IDENTIFY, ["u16", 3000]);
         case "slogdl": return slog.download(this);
         case "slogerase": return slog.erase(this);
+        case "otapick": return ota.pick(this);
+        case "otastop": return ota.stop(this);
+        case "otakeep": return ota.keep(this);
         case "play": return this.send(OP.PLAY_SOUND, ["u8", +$(e, ".sound").value]);
         case "stopsound": return this.send(OP.STOP_SOUND);
         case "save": return this.saveSettings();
@@ -2050,7 +2073,9 @@ class Btn {
     const V = mv => (mv / 1000).toFixed(2) + "v";
     // Firmware build (git describe, and when it was built), over a direct link only.
     const fl = this.link(), fw = fl && fl.fw;
-    $(e, ".fw").textContent = fw ? `Firmware ${fw[0]} · built ${fw[1]} ${fw[2]}` : fl && fl.up ? "Firmware: not read" : "Firmware: needs a direct link";
+    $(e, ".fw").textContent = fw ? `Firmware ${fw[0]} · built ${fw[1]} ${fw[2]}` + (fw[3] === "trial" ? " · on trial (a restart goes back to the one before, unless kept)" : "")
+      : fl && fl.up ? "Firmware: not read" : "Firmware: needs a direct link";
+    ota.render(this, fl);
     const d = $(e, ".diag");
     d.textContent = `Batt ${V(s.battMv)} ocv/${V(s.vsys)} read · USB ${V(s.vbus)} · awake ${(s.awakePm / 10).toFixed(1)}%`;
     d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status.";
@@ -2381,5 +2406,6 @@ new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) i
 <script src="locate.js"></script>
 <script src="map.js"></script>
 <script src="slog.js"></script>
+<script src="ota.js"></script>
 </body>
 </html>

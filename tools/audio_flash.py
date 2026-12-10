@@ -12,8 +12,18 @@ Import("env")  # noqa: F821  (provided by PlatformIO)
 import os
 from SCons.Script import COMMAND_LINE_TARGETS  # noqa: E402
 
-AUDIO_OFFSET = "0x310000"  # must match partitions.csv
-AUDIO_SIZE = 0x100000
+def _audio_partition():
+    # Offset and size from partitions.csv, so a moved partition can't be written to its old place.
+    path = os.path.join(env.subst("$PROJECT_DIR"), "partitions.csv")  # noqa: F821
+    with open(path) as f:
+        for line in f:
+            cols = [c.strip() for c in line.split("#")[0].split(",")]
+            if cols[0] == "audio" and len(cols) >= 5:
+                return cols[3], int(cols[4], 0)
+    raise SystemExit("no audio partition in %s" % path)
+
+
+AUDIO_OFFSET, AUDIO_SIZE = _audio_partition()
 
 mode = env.GetProjectOption("custom_audio", "keep").strip().lower()  # noqa: F821
 

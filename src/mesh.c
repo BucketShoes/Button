@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "host/ble_hs.h"  // error codes from ble_send_frame
 #include "ftm.h"
+#include "ota.h"
 #include "scan.h"
 #include "stats.h"
 #include "tlog.h"
@@ -910,7 +911,7 @@ static void scan_tick_links(void)
 {
     scan_tick(s_now, mesh_net_ms(), s_me, !s_off, ble_listening(), own_report);
     wifi_gate();
-    ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready(), own_report);
+    ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready() && !ota_active(), own_report);  // (no ranging during an update)
     for (int k = 0; k < SO_N; k++) {
         so_t *o = &s_so[k];
         if (!o->used || !o->muted) continue;

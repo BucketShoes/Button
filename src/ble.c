@@ -15,6 +15,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "esp_app_desc.h"
+#include "ota.h"
 #include "scan.h"
 #include "stats.h"
 
@@ -33,8 +34,9 @@ static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
 static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
 static const ble_uuid128_t FW_UUID = BTN_UUID(9);
 static const ble_uuid128_t DETAIL_UUID = BTN_UUID(0x0a);
+static const ble_uuid128_t OTA_UUID = BTN_UUID(0x0b);
 
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL };
+enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL, CHR_OTA };
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -50,6 +52,10 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 #define CONN_ITVL_OFF_MIN 320   // 400 ms: powered off, phones only, nothing is time-critical
 #define CONN_ITVL_OFF_MAX 400   // 500 ms
 #define CONN_SUPERVISION 2000   // 20 s
+// A phone link sending a firmware update (ota.c): 2M (1M if the phone won't) and 7.5-15 ms for the transfer, then
+// back to Coded and the usual interval.
+#define CONN_ITVL_OTA_MIN 6     // 7.5 ms
+#define CONN_ITVL_OTA_MAX 12    // 15 ms
 // Button-to-button links (we are central): slower, since state is only sent when it changes.
 #define BTN_ITVL_MIN 180        // 225 ms
 #define BTN_ITVL_MAX 220        // 275 ms
@@ -100,6 +106,7 @@ typedef struct {
     volatile uint8_t kind;  // LINK_*: what the other end said it is in its hello (ble_set_link_kind)
     bool len_asked;         // the data length request has gone (after any PHY change we asked for)
     uint32_t phy_try_at;    // host ms of our last request to move this link to Coded (0: none)
+    bool ota;               // a firmware update is coming in on this link: fast PHY and interval meanwhile
 } conn_t;
 
 static uint32_t host_ms(void) { return ble_npl_time_ticks_to_ms32(ble_npl_time_get()); }
@@ -117,6 +124,12 @@ static volatile bool s_slow;  // "off": slow adverts at lower power, no scanning
 static bool s_adv_ready;      // both sets configured with the current speed and name (host task only)
 static volatile bool s_track; // scanning for devices is wanted (the setting)
 static volatile bool s_hold;  // scanning held (FTM ranging)
+static volatile bool s_ota_hold;  // scanning held: a firmware update is coming in
+static bool held(void) { return s_hold || s_ota_hold; }
+#define OTA_NONE 0xffff
+static volatile uint16_t s_ota_conn = OTA_NONE;  // the link the update is coming in on
+static uint16_t s_ota_h;
+static struct ble_npl_event s_ota_ev;
 static uint8_t s_scan_kind;   // SCAN_*: what the running scan is (host task only)
 static struct ble_npl_event s_track_ev;
 static bool s_connecting;     // an outgoing connection is being set up
@@ -134,6 +147,8 @@ static bool ask_coded(conn_t *c);
 static void air_frame(uint16_t conn, size_t n, bool rx);
 static void track_start(void);
 static void track_ev_fn(struct ble_npl_event *ev);
+static size_t ota_status_value(uint16_t conn, uint8_t *buf);
+static int ota_write(uint16_t conn, struct os_mbuf *om);
 
 static const struct ble_gatt_svc_def SVCS[] = {
     {
@@ -203,6 +218,14 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .access_cb = chr_access,
                     .arg = (void *)CHR_DETAIL,
                     .flags = BLE_GATT_CHR_F_READ,
+                },
+                {
+                    // Firmware update (ota.c, design/ota.md): commands and image chunks written, status read or notified.
+                    .uuid = &OTA_UUID.u,
+                    .access_cb = chr_access,
+                    .arg = (void *)CHR_OTA,
+                    .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_NOTIFY,
+                    .val_handle = &s_ota_h,
                 },
                 {0},
             },
@@ -315,12 +338,15 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         } else if (which == CHR_FW) {
             const esp_app_desc_t *d = esp_app_get_description();
             const uint8_t *e = d->app_elf_sha256;  // the start of the ELF hash: this exact binary
-            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s", d->version, e[0], e[1], e[2],
-                             e[3], e[4], d->date, d->time);
+            // A fourth line: "trial" while this image is on trial after an update (ota.c), else "kept".
+            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s\n%s", d->version, e[0], e[1],
+                             e[2], e[3], e[4], d->date, d->time, ota_trial() ? "trial" : "kept");
             n = k < 0 ? 0 : (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1;
         } else if (which == CHR_LINK) {
             link_info(conn, buf);
             n = LINK_LEN;
+        } else if (which == CHR_OTA) {
+            n = ota_status_value(conn, buf);
         } else {
             xSemaphoreTake(s_mu, portMAX_DELAY);
             if (which == CHR_STATE) {
@@ -334,6 +360,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         }
         return os_mbuf_append(ctxt->om, buf, n) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR && which == CHR_OTA) return ota_write(conn, ctxt->om);
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR && which == CHR_NET) {
         if (OS_MBUF_PKTLEN(ctxt->om) > BLE_FRAME_MAX) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         if (uxQueueSpacesAvailable(s_evq) == 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
@@ -602,7 +629,7 @@ static const struct ble_gap_ext_disc_params TRACK_PARAMS = {
 // The device scan, if it's wanted and the scanner is free (host task).
 static void track_start(void)
 {
-    if (!s_synced || !s_track || s_slow || s_hold || s_connecting || ble_gap_disc_active()) return;
+    if (!s_synced || !s_track || s_slow || held() || s_connecting || ble_gap_disc_active()) return;
     int rc = ble_gap_ext_disc(s_own_addr_type, 0, 0, 0, BLE_HCI_SCAN_FILT_NO_WL, 0, &TRACK_PARAMS, NULL, gap_event, NULL);
     if (rc) {
         ESP_LOGW(TAG, "device scan start: %d", rc);
@@ -621,7 +648,7 @@ static void track_stop(void)
 
 static void track_ev_fn(struct ble_npl_event *ev)
 {
-    if (s_track && !s_slow && !s_hold) track_start();
+    if (s_track && !s_slow && !held()) track_start();
     else track_stop();
 }
 
@@ -645,7 +672,7 @@ static void scan_start(struct ble_npl_event *ev)
     int skip = s_slow ? SKIP_SLOW
                : s_connecting ? SKIP_CONNECTING
                : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
-               : (ble_gap_disc_active() && s_scan_kind != SCAN_TRACK) || s_hold ? SKIP_ACTIVE
+               : (ble_gap_disc_active() && s_scan_kind != SCAN_TRACK) || held() ? SKIP_ACTIVE
                                                                      : -1;
     if (skip >= 0) {
         stats_scan_skip(skip);
@@ -813,14 +840,20 @@ static int on_mtu(uint16_t h, const struct ble_gatt_error *err, uint16_t mtu, vo
 // ---- connections ---------------------------------------------------------------
 
 // Asks the central for an interval suited to the link's PHY, and a long supervision timeout.
+// The interval a phone link is asked for: an update coming in on it first, then the speed and its PHY.
+static void phone_itvl(const conn_t *c, bool coded, uint16_t *lo, uint16_t *hi)
+{
+    *lo = c && c->ota ? CONN_ITVL_OTA_MIN : s_slow ? CONN_ITVL_OFF_MIN : coded ? CONN_ITVL_CODED_MIN : CONN_ITVL_1M_MIN;
+    *hi = c && c->ota ? CONN_ITVL_OTA_MAX : s_slow ? CONN_ITVL_OFF_MAX : coded ? CONN_ITVL_CODED_MAX : CONN_ITVL_1M_MAX;
+}
+
 static void request_params(uint16_t conn, bool coded)
 {
     struct ble_gap_upd_params u = {
-        .itvl_min = s_slow ? CONN_ITVL_OFF_MIN : coded ? CONN_ITVL_CODED_MIN : CONN_ITVL_1M_MIN,
-        .itvl_max = s_slow ? CONN_ITVL_OFF_MAX : coded ? CONN_ITVL_CODED_MAX : CONN_ITVL_1M_MAX,
         .latency = 0,
         .supervision_timeout = CONN_SUPERVISION,
     };
+    phone_itvl(conn_get(conn), coded, &u.itvl_min, &u.itvl_max);
     int rc = ble_gap_update_params(conn, &u);
     if (rc) ESP_LOGW(TAG, "conn %d: param update request: %d", conn, rc);
 }
@@ -856,7 +889,7 @@ static void scan_chain_check(void)
     }
     // The device scan isn't counted with these: it has no end of its own, and nothing chains from it. Just
     // started again if it should be running and the scanner is free.
-    if (s_track && !s_slow && !s_hold && !s_connecting && !ble_gap_disc_active()) {
+    if (s_track && !s_slow && !held() && !s_connecting && !ble_gap_disc_active()) {
         if (s_scan_kind == SCAN_TRACK) ESP_LOGW(TAG, "device scan: stopped by itself, starting it again");
         s_scan_kind = SCAN_NONE;
         track_start();
@@ -875,7 +908,7 @@ static void phy_retry(void)
     uint32_t now = host_ms();
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
-        if (!c->used || c->central || c->coded || c->kind == LINK_BUTTON) continue;
+        if (!c->used || c->central || c->coded || c->ota || c->kind == LINK_BUTTON) continue;
         if (c->phy_try_at && now - c->phy_try_at < PHY_RETRY_MS) continue;
         ESP_LOGI(TAG, "conn %d: on 1M, asking for Coded again", c->h);
         ask_coded(c);
@@ -895,11 +928,11 @@ static void param_check(struct ble_npl_event *ev)
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
         // Phone links only, once the phone has said so (a button's link keeps the button parameters).
-        if (!c->used || c->kind != LINK_PHONE || c->param_tries >= PARAM_TRIES) continue;
+        if (!c->used || (c->kind != LINK_PHONE && !c->ota) || c->param_tries >= PARAM_TRIES) continue;
         struct ble_gap_conn_desc d;
         if (ble_gap_conn_find(c->h, &d)) continue;
-        uint16_t lo = s_slow ? CONN_ITVL_OFF_MIN : c->coded ? CONN_ITVL_CODED_MIN : CONN_ITVL_1M_MIN;
-        uint16_t hi = s_slow ? CONN_ITVL_OFF_MAX : c->coded ? CONN_ITVL_CODED_MAX : CONN_ITVL_1M_MAX;
+        uint16_t lo, hi;
+        phone_itvl(c, c->coded, &lo, &hi);
         if (d.conn_itvl >= lo && d.conn_itvl <= hi) continue;
         c->param_tries++;
         ESP_LOGI(TAG, "conn %d: interval %d x 1.25 ms, asking for %d-%d (try %d)", c->h, d.conn_itvl, lo, hi,
@@ -1052,6 +1085,13 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (s_conns > 0) s_conns--;
         ESP_LOGI(TAG, "conn %d disconnected (reason 0x%x, %d left)", h, ev->disconnect.reason, s_conns);
         conn_t *c = conn_get(h);
+        if (h == s_ota_conn) {
+            ESP_LOGW(TAG, "conn %d: the firmware update's link went", h);
+            s_ota_conn = OTA_NONE;
+            ota_abort();
+            s_ota_hold = false;
+            track_start();
+        }
         if (c) {
             post_ev(BLE_EV_DOWN, h, c->central, NULL);
             c->used = false;
@@ -1185,6 +1225,131 @@ static void host_task(void *arg)
     nimble_port_freertos_deinit();
 }
 
+// ---- firmware update (ota.c; design/ota.md) ----------------------------------------
+// Writes to the update characteristic: a command byte, then its arguments (little-endian).
+enum { OTA_OP_BEGIN = 1, OTA_OP_DATA = 2, OTA_OP_END = 3, OTA_OP_ABORT = 4, OTA_OP_KEEP = 5, OTA_OP_STATUS = 6 };
+#define OTA_STATUS_LEN 18
+
+// The status: state, error, on trial, 0, the link's ATT MTU (u16), the image size, the next offset wanted, the
+// bytes written to flash (u32 each).
+static size_t ota_status_value(uint16_t conn, uint8_t *buf)
+{
+    ota_status_t st;
+    ota_status(&st);
+    uint16_t mtu = ble_att_mtu(conn);
+    buf[0] = st.state;
+    buf[1] = st.err;
+    buf[2] = ota_trial();
+    buf[3] = 0;
+    buf[4] = mtu & 0xff;
+    buf[5] = mtu >> 8;
+    const uint32_t v[3] = {st.size, st.next, st.written};
+    for (int i = 0; i < 3; i++)
+        for (int b = 0; b < 4; b++) buf[6 + 4 * i + b] = (uint8_t)(v[i] >> (8 * b));
+    return OTA_STATUS_LEN;
+}
+
+static void ota_notify(uint16_t conn)
+{
+    uint8_t buf[OTA_STATUS_LEN];
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(buf, (uint16_t)ota_status_value(conn, buf));
+    if (!om) return;
+    int rc = ble_gatts_notify_custom(conn, s_ota_h, om);  // consumes om
+    if (rc) ESP_LOGW(TAG, "conn %d: update status notify: %d", conn, rc);
+}
+
+// The link the update comes in on: 2M (or 1M) and a short interval, and no scans, for the transfer; then back.
+static void ota_link(uint16_t h, bool fast)
+{
+    conn_t *c = conn_get(h);
+    if (fast) {
+        s_ota_hold = true;
+        track_stop();
+    } else {
+        s_ota_hold = false;
+        track_start();
+    }
+    if (!c || c->ota == fast) return;
+    c->ota = fast;
+    c->param_tries = 0;
+    if (fast) {
+        int rc = ble_gap_set_prefered_le_phy(h, BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK,
+                                             BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK, 0);
+        if (rc) ESP_LOGW(TAG, "conn %d: 2M phy request: %d", h, rc);
+        if (rc || !c->coded) request_params(h, false);  // (no PHY change coming to ask from)
+        ESP_LOGI(TAG, "conn %d: firmware update: asking for 2M and %d-%d ms", h, CONN_ITVL_OTA_MIN * 5 / 4,
+                 CONN_ITVL_OTA_MAX * 5 / 4);
+    } else if (c->kind != LINK_BUTTON && !ask_coded(c)) {
+        request_params(h, c->coded);
+    }
+}
+
+// Host task: the update's status changed (ota.c calls ota_changed from either task).
+static void ota_ev_fn(struct ble_npl_event *ev)
+{
+    uint16_t h = s_ota_conn;
+    if (h == OTA_NONE) return;
+    ota_notify(h);
+    if (!ota_active()) {
+        ota_link(h, false);
+        s_ota_conn = OTA_NONE;
+    }
+}
+
+static void ota_changed(void) { ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_ota_ev); }
+
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static int ota_write(uint16_t conn, struct os_mbuf *om)
+{
+    static uint8_t buf[BLE_ATT_ATTR_MAX_LEN];  // host task only
+    uint16_t n = 0;
+    if (ble_hs_mbuf_to_flat(om, buf, sizeof buf, &n) != 0 || n < 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    uint8_t op = buf[0];
+    if (op == OTA_OP_DATA) {
+        if (conn != s_ota_conn || n < 5) return BLE_ATT_ERR_UNLIKELY;  // (written without response: nobody hears)
+        ota_data(rd32(buf + 1), buf + 5, n - 5);
+        return 0;
+    }
+    int err = OTA_OK;
+    switch (op) {
+    case OTA_OP_BEGIN:
+        if (n < 5) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (s_ota_conn != OTA_NONE && s_ota_conn != conn) {
+            err = OTA_E_BUSY;
+            break;
+        }
+        if (s_ota_conn == conn && ota_active()) {  // (the same page starting again: the last one goes)
+            ota_abort();
+            err = OTA_E_BUSY;
+            break;
+        }
+        err = ota_begin(rd32(buf + 1));
+        if (err == OTA_OK) {
+            ESP_LOGW(TAG, "conn %d: firmware update starting, %lu bytes", conn, (unsigned long)rd32(buf + 1));
+            s_ota_conn = conn;
+            ota_link(conn, true);
+        }
+        break;
+    case OTA_OP_END:
+        err = conn == s_ota_conn ? ota_end() : OTA_E_ABORTED;
+        break;
+    case OTA_OP_ABORT:
+        if (conn == s_ota_conn) ota_abort();
+        break;
+    case OTA_OP_KEEP:
+        if (!ota_confirm()) err = OTA_E_FLASH;
+        break;
+    case OTA_OP_STATUS:
+        ota_notify(conn);
+        break;
+    default:
+        return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+    }
+    // Refused: an application error (0x80 + the reason), so the page's write fails with it.
+    return err == OTA_OK ? 0 : 0x80 + err;
+}
+
 void ble_init(const char *name)
 {
     s_mu = xSemaphoreCreateMutex();
@@ -1214,6 +1379,8 @@ void ble_init(const char *name)
 
     ble_npl_event_init(&s_restart_ev, restart_ev_fn, NULL);
     ble_npl_event_init(&s_track_ev, track_ev_fn, NULL);
+    ble_npl_event_init(&s_ota_ev, ota_ev_fn, NULL);
+    ota_init(ota_changed);
     ble_npl_callout_init(&s_scan_co, nimble_port_get_dflt_eventq(), scan_start, NULL);
     ble_npl_callout_init(&s_adv_co, nimble_port_get_dflt_eventq(), adv_retry_fn, NULL);
     ble_npl_callout_init(&s_param_co, nimble_port_get_dflt_eventq(), param_check, NULL);

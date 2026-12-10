@@ -4,8 +4,8 @@
 // Network first, cache as the fallback: with a connection you always get the newest page (it must match
 // the buttons' firmware), and without one you get the copy from the last visit.
 "use strict";
-const CACHE = "capture-buttons-v17";
-const FILES = ["./", "index.html", "demo.js", "timeline.js", "battery.js", "map.js", "locate.js", "slog.js", "manifest.webmanifest", "bc-logo-300.avif",
+const CACHE = "capture-buttons-v18";
+const FILES = ["./", "index.html", "demo.js", "timeline.js", "battery.js", "map.js", "locate.js", "slog.js", "ota.js", "manifest.webmanifest", "bc-logo-300.avif",
                "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png",
                "icons/apple-touch-icon.png", "icons/favicon-32.png"];
 

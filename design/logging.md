@@ -5,8 +5,8 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
 
 ## The scan log (src/slog.c, on each button)
 
-- **Where:** its own 2 MB flash partition, `scanlog` (0x410000; the audio partition went from 4 MB to 1 MB to make
-  room: the ADPCM clip is about 660 KB at the same offset, so it doesn't need uploading again). A ring of 4 KB
+- **Where:** its own 2 MB flash partition, `scanlog` (0x520000 since the OTA layout of 2026-12-10, 0x410000
+  before; the audio partition went from 4 MB to 1 MB to make room: the ADPCM clip is about 660 KB). A ring of 4 KB
   sectors, each erased just before it's used, starting with a header (`SLG1`, a sequence number, the epoch, the
   node id, a version), then records: `u8 type, u8 length, payload`. An erased byte where a type would be is the end
   of a sector's records. After a start, writing carries on in a new sector.

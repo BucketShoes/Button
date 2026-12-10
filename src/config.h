@@ -1,6 +1,9 @@
 // Persistent settings (NVS), also the BLE config characteristic payload.
 // Layout is part of the BLE protocol (see design/ble-protocol.md and docs/index.html):
 // keep it packed, little-endian, and bump CONFIG_VERSION on any change.
+// New fields go on the end only: firmware older than the saved settings (a firmware update that went back, or an
+// older image flashed) takes the part it knows and leaves the rest (config_load). A change that can't be an
+// addition at the end needs a new NVS key instead, so older images still find theirs.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

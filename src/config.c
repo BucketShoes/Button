@@ -123,6 +123,7 @@ void config_load(config_t *c)
     union {
         config_t now;
         config_v4_t v4;
+        uint8_t newer[256];  // (room for a later version's longer settings)
     } tmp;
     size_t len = sizeof tmp;
     esp_err_t got = nvs_get_blob(h, "cfg", &tmp, &len);
@@ -131,6 +132,13 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
+    } else if (ver > CONFIG_VERSION && len > sizeof(config_t)) {
+        // Saved by newer firmware (fields only ever go on the end): ours are the start. Not saved back, so the
+        // newer firmware still finds its own if it comes back; a settings change here saves ours over them.
+        *c = tmp.now;
+        c->version = CONFIG_VERSION;
+        config_sanitise(c);
+        ESP_LOGW(TAG, "loaded saved settings from newer firmware (version %u): the part this one knows", ver);
     } else if (ver == 6 && len == CONFIG_V6_LEN) {
         memcpy(c, &tmp.now, CONFIG_V6_LEN);  // version 7 added the FTM offset at the end: 0 until calibrated
         config_sanitise(c);

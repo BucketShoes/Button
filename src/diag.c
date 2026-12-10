@@ -170,7 +170,7 @@ typedef struct {
 // The task watchdog keeps its own: its first dump since the last clear is copied, at the next start, from the
 // coredump partition to the "wdtdump" partition (WDT_HDR bytes of header, then the dump image as the coredump
 // partition holds it), where later panics don't reach it. Until that copy is there, the watchdog writes a dump each
-// time; once it is, it resets without one. Read it with esptool read-flash 0x610000 0x10000 and skip the header.
+// time; once it is, it resets without one. Read it with esptool read-flash 0x720000 0x10000 and skip the header.
 #define DUMP_MAX 1
 #define WDT_DUMP_SUBTYPE 0x43
 #define WDT_DUMP_MAGIC 0xD0D7A5C1u
