@@ -1827,17 +1827,22 @@ static bool countdown_running(void)
 // to minutes after plugging in or opening them, every button). The same hook still adds and drops IDF's BBPLL
 // consumer without the option, so ours is still needed. The BBPLL count is IDF's (esp_private/rtc_clk.h);
 // its tick hook changes it from an interrupt, so ours is changed with interrupts off.
+// AWAKE_WHILE_ON 1: the same lock on a battery too (on, peeking, auto-off), so no light sleep and no CPU clock
+// changes with the radio running. 2026-12-10: light sleep with BLE running hung a button for good twice (12 min in
+// on ESP-IDF 5.5.1, about 7 s in on 5.5.6, caught by the LP watchdog); held awake, 3 buttons ran clean throughout.
+// The cost is battery current while on (not measured yet). Serial "u0" still lets it sleep, for testing.
+#define AWAKE_WHILE_ON 1
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
     s_usb_seen = usb;
-    bool want = usb && !s_usb_as_battery && s_pwr != PWR_OFF;
+    bool want = (usb || AWAKE_WHILE_ON) && !s_usb_as_battery && s_pwr != PWR_OFF;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
     diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
-    ESP_LOGI(TAG, "USB: %s", want ? "staying awake (USB power)" : "light sleep allowed again");
+    ESP_LOGI(TAG, "USB: %s", want ? (usb ? "staying awake (USB power)" : "staying awake (on)") : "light sleep allowed again");
     if (want) esp_pm_lock_acquire(s_usb_lock);
     portDISABLE_INTERRUPTS();
     if (want) rtc_clk_bbpll_add_consumer();
