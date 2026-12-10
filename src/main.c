@@ -1817,12 +1817,13 @@ static bool countdown_running(void)
 }
 
 // USB power keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on,
-// peeking or auto-off; switched off it never does. IDF's own lock (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION) wasn't
-// enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
+// peeking or auto-off; switched off it never does. IDF's own lock (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, now off)
+// wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
 // and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
 // and it lets go of both its lock and the BBPLL. The CPU's next drop to 40 MHz then turns the BBPLL off, the USB
 // block stops, it never sees another frame, and the port is dead until a replug (2026-12-10: ports died seconds
-// to minutes after plugging in or opening them, every button). The BBPLL count is IDF's (esp_private/rtc_clk.h);
+// to minutes after plugging in or opening them, every button). The same hook still adds and drops IDF's BBPLL
+// consumer without the option, so ours is still needed. The BBPLL count is IDF's (esp_private/rtc_clk.h);
 // its tick hook changes it from an interrupt, so ours is changed with interrupts off.
 static void usb_lock_update(uint32_t now)
 {
