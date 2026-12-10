@@ -1252,9 +1252,10 @@ static void msys_sample(void)
     if (f < s_msys_min) s_msys_min = f;
 }
 // The host's count of free ACL buffers in the controller (NimBLE's own; host/src/ble_hs_hci.c). A frame waits in
-// the host's queues, holding msys buffers, until the controller has room for it.
-extern uint16_t ble_hs_hci_avail_pkts;
-int ble_acl_credits(void) { return ble_hs_hci_avail_pkts; }
+// the host's queues, holding msys buffers, until the controller has room for it. (A global only with
+// CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC off, ESP-IDF 5.5.2 on: -1 where it isn't one.)
+extern uint16_t ble_hs_hci_avail_pkts __attribute__((weak));
+int ble_acl_credits(void) { return &ble_hs_hci_avail_pkts ? ble_hs_hci_avail_pkts : -1; }
 
 // 2026-12-10: a button's pool went to 0 free when a neighbour vanished (rebooted) and stayed there after that
 // link dropped: no scan reports, no frames either way, links up but silent, new links unanswered. Sending
