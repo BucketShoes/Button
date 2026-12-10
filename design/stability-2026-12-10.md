@@ -92,5 +92,6 @@ process, C6 STA RX in modem state, MIC-error disconnects.
 - Serial `c`: the whole event log to every button link again (a far-behind button's catch-up, as load).
 - Overnight (scratchpad `overnight.py`, results in `logs/overnight.log`): 15 min phases, repeating: normal f7;
   normal f0; catch-up load each minute f0; the same f7; stress f7; stress + catch-up. No restarts.
-  1052 and 3D42 (8d92dc074b, 5.5.6) take serial commands; 059A (cab33e9653, no data cable) and 5DFE
-  (9470e3810a: its port wouldn't open for flashing) only get the scan flags over BLE.
+  23:45 restart: 1052, 3D42 (b7f8cdbcbd, 5.5.6) and 5DFE (64b1f0b226, 5.5.1) take serial commands; catch-up
+  phases send `c` (push) or `b` (pull: an empty summary, so every neighbour sends its whole catch-up) to one at
+  random each minute. 059A (cab33e9653, no data cable) only gets scan flags over BLE.
