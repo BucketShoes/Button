@@ -3783,12 +3783,24 @@ static void game_apply(const saved_game_t *g)
 
 // After game_reset at boot. Returns the power state it was in (on or auto-off; off for the rest)
 // when the RTC copy was used after a reset, or -1 (a deep sleep, flash or nothing: boot as usual).
+// The firmware's own recovery restarts (BLE buffers starved) set this first: the game carries on as after a
+// watchdog reset, not fresh as after the page's reboot.
+#define KEEP_GAME_MAGIC 0x6b656570u
+static RTC_NOINIT_ATTR uint32_t s_keep_game;
+static void restart_keeping_game(void)
+{
+    s_keep_game = KEEP_GAME_MAGIC;
+    esp_restart();
+}
+
 static int game_restore(uint32_t now, bool from_deep, bool new_firmware)
 {
     esp_reset_reason_t why = (esp_reset_reason_t)s_reset_reason;
+    bool keep = why == ESP_RST_SW && s_keep_game == KEEP_GAME_MAGIC;
+    s_keep_game = 0;
     bool reset = why == ESP_RST_BROWNOUT || why == ESP_RST_PANIC || why == ESP_RST_INT_WDT ||
-                 why == ESP_RST_TASK_WDT || why == ESP_RST_WDT || why == ESP_RST_USB;
-    if (why == ESP_RST_SW || new_firmware) return -1;  // the page's reboot (or a new image): fresh
+                 why == ESP_RST_TASK_WDT || why == ESP_RST_WDT || why == ESP_RST_USB || keep;
+    if ((why == ESP_RST_SW && !keep) || new_firmware) return -1;  // the page's reboot (or a new image): fresh
     if ((from_deep || reset) && game_fits(&s_saved)) {
         game_apply(&s_saved);
         // The time away, from the LP timer (if it went backwards or jumped, it was reset: skip).
@@ -3896,11 +3908,14 @@ static void serial_cmd_poll(uint32_t now)
         } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
             ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
             ble_set_stress(line[1] == '1');
+        } else if (!strcmp(line, "c")) {
+            ESP_LOGW(TAG, "serial: whole event log to every button link again (catch-up load)");
+            mesh_replay_all();
         } else if (!strcmp(line, "r")) {
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, s1 BLE stress, r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, s1 BLE stress, c catch-up load, r restart", line);
         }
     }
 }
@@ -4355,7 +4370,7 @@ void app_main(void)
                      ble_connections(), ble_acl_credits());
             diag_ev(DEV_STARVED, (uint8_t)ble_connections(), (uint16_t)ble_acl_credits());
             vTaskDelay(pdMS_TO_TICKS(50));
-            esp_restart();
+            restart_keeping_game();
         }
         int test = diag_test_take();
         if (test) diag_test_run(test);
