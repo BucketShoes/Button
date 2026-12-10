@@ -352,6 +352,8 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 }
 
 static int gap_event(struct ble_gap_event *ev, void *arg);
+static volatile uint32_t s_disc_n;  // advert reports since the last ble_buf_stats
+static void msys_sample(void);
 
 // ---- advertising ------------------------------------------------------------
 
@@ -1042,6 +1044,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
     case BLE_GAP_EVENT_EXT_DISC: {
         const struct ble_gap_ext_disc_desc *d = &ev->ext_disc;
+        s_disc_n++;
+        msys_sample();
         if (d->prim_phy != BLE_HCI_LE_PHY_CODED) {
             // A device on 1M (trackers, phones, buttons' legacy adverts): RSSI on Coded isn't comparable, and
             // buttons on Coded are mesh links already.
@@ -1234,6 +1238,25 @@ static void publish(uint8_t *dst, size_t *dst_len, uint16_t handle, const void *
 void ble_publish_state(const void *p, size_t n) { publish(s_state, &s_state_len, s_state_h, p, n); }
 void ble_publish_config(const void *p, size_t n) { publish(s_config, &s_config_len, s_config_h, p, n); }
 int ble_connections(void) { return s_conns; }
+
+// NimBLE's shared buffer pool (msys: the ACL packets and HCI events the host takes in), for the status line:
+// the fewest free since the last call (sampled at each advert report), and the advert reports in that time.
+static volatile int s_msys_min = 1 << 30;
+static void msys_sample(void)
+{
+    int f = os_msys_num_free();
+    if (f < s_msys_min) s_msys_min = f;
+}
+void ble_buf_stats(int *free_now, int *free_min, int *total, uint32_t *reports)
+{
+    msys_sample();
+    *free_now = os_msys_num_free();
+    *free_min = s_msys_min;
+    *total = os_msys_count();
+    *reports = s_disc_n;
+    s_msys_min = 1 << 30;
+    s_disc_n = 0;
+}
 
 void ble_set_slow(bool slow)
 {

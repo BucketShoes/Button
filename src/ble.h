@@ -48,6 +48,8 @@ bool ble_poll(ble_msg_t *m);                       // non-blocking
 void ble_publish_state(const void *p, size_t n);   // read value + notify subscribers
 void ble_publish_config(const void *p, size_t n);  // read value + notify subscribers
 int ble_connections(void);
+// NimBLE buffers (msys) free now, the fewest free and the advert reports since the last call, and the pool size.
+void ble_buf_stats(int *free_now, int *free_min, int *total, uint32_t *reports);
 // This task gets a notification (xTaskNotifyGive) whenever a network event is queued.
 void ble_set_notify_task(void *task);
 // Scanning for BLE devices (trackers, phones; scan.c): a passive scan on 1M that runs whenever nothing
