@@ -95,3 +95,21 @@ process, C6 STA RX in modem state, MIC-error disconnects.
   23:45 restart: 1052, 3D42 (b7f8cdbcbd, 5.5.6) and 5DFE (64b1f0b226, 5.5.1) take serial commands; catch-up
   phases send `c` (push) or `b` (pull: an empty summary, so every neighbour sends its whole catch-up) to one at
   random each minute. 059A (cab33e9653, no data cable) only gets scan flags over BLE.
+
+## Overnight results (2026-12-11)
+
+- Valid until the buttons' 2 h idle auto-off (5DFE 01:43, 1052/3D42 02:19); after that they were switched off
+  (button links dropped, light sleep, USB console stopped), so the later phases tested nothing. Next time: keep
+  them active (a tap, or a test command that counts as activity).
+- 23:45 to 02:19, two rounds of A to F on 1052, 3D42 (5.5.6) and 5DFE (5.5.1): no failed link set-ups (0x23e),
+  one supervision timeout (all three, phase C, the same link event), no unanswered connects, no starvation, no
+  restart, no panic. Pool never under 83 free; controller never under 12 free; the 12-frame cap was reached in
+  catch-up and stress phases. Scanning/FTM on or off made no difference to link failures: the failures seen
+  earlier came with restarts (the churn script) and PC connections, not with scanning.
+- Switched off from ~02:19 to 10:40, 1052 and 3D42 light-slept with BLE (slow adverts, phone-connectable) for
+  8 h without hanging (uptime 39 400 s at 10:39).
+- **059A panicked at 10:31:47** (5.5.1, 64b1f0b226, on since 00:20): load access fault in the BLE controller's
+  task: `r_ble_ll_hci_cmd_proc` → `r_ble_ll_conn_hci_rd_rem_ver_cmd` → `r_ble_ll_ctrl_proc_start` →
+  `r_ble_ll_conn_enqueue_pkt` → `r_ble_lll_conn_txbuf_insert_after` (null). NimBLE's host sends Read Remote
+  Version on every new connection; this came as the PC connected to change its settings (10:31:4x). A bug in
+  ESP-IDF 5.5.1's closed BLE controller. The panic restart keeps the game (RTC copy).
