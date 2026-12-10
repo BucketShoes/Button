@@ -27,6 +27,7 @@ enum { PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2 };
 void ftm_init(void);  // the Wi-Fi driver set up, not started: once the mesh has formed (mesh.c wifi_gate)
 void ftm_stop(void);  // before deep sleep
 void ftm_config(bool on);
+bool ftm_enabled(void);  // ranging switched on in the settings (CONFIG_FTM)
 void ftm_softap_mac(uint8_t mac[6]);
 // What the node knows of the others (and itself), from their events.
 void ftm_peer_place(uint16_t id, uint8_t mode, uint8_t flags, const uint8_t mac[6]);

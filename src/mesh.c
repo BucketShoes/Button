@@ -884,8 +884,9 @@ static bool ftm_ready(void)
 }
 
 // Wi-Fi isn't touched at all (not even the driver's init, which ties it into light sleep) until the mesh has 3
-// links and 1 s more, or 30 s after boot: the IDF's Wi-Fi set up but stopped, with auto light sleep, is where both
-// core dumps of 2026-12-10 crashed (vTaskStepTick's assert after a light sleep ran long).
+// links and 1 s more, or 30 s after boot, and never while ranging is switched off in the settings: the IDF's Wi-Fi
+// set up but stopped, with auto light sleep, is where both core dumps of 2026-12-10 crashed (vTaskStepTick's assert
+// after a light sleep ran long). (Once set up it stays so, stopped, if ranging is switched off later.)
 #define WIFI_LINKS 3
 #define WIFI_AFTER_LINKS_MS 1000
 #define WIFI_AFTER_BOOT_MS 30000
@@ -893,7 +894,7 @@ static void wifi_gate(void)
 {
     static bool done;
     static uint32_t links_at;  // local ms the mesh first had WIFI_LINKS (0: not yet)
-    if (done) return;
+    if (done || !ftm_enabled()) return;
     int n = 0;
     for (int i = 0; i < MAX_LINKS; i++) n += link_fresh(&s_l[i]);
     if (n >= WIFI_LINKS && !links_at) links_at = s_now | 1;
