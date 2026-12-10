@@ -40,3 +40,4 @@ int mesh_button_links(void);
 int mesh_neighbours(uint16_t *ids, int8_t *rssi, uint8_t *phy);
 uint16_t mesh_id(void);  // this button's node id (0 before the radio has started)
 void mesh_replay_all(void);
+void mesh_pretend_behind(void);
