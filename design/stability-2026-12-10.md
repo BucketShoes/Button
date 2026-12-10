@@ -57,3 +57,20 @@ process, C6 STA RX in modem state, MIC-error disconnects.
   5DFE: 9470e3810a on battery, no restart in 35 min.
 - Tools (scratchpad): `sup.py` (log + flash on appear, by USB serial), `poll.py` (BLE state every N s), `state.py`,
   `cfgread.py`/`cfgset.py`, `cmd.py` (BLE command, 0f = reboot), `trials.py` (formation trials), `conntest.py`.
+
+## Later, 21:40 to 22:10
+
+- **NimBLE buffer pool starved** (1052, ESP-IDF 5.5.6): at 21:40, when 059A rebooted (reflash), 1052's msys pool
+  went to 0 of 84 within 30 s and never came back: no scan reports, no frames on its two remaining links (still
+  "connected"), new links unanswered, heap down 15 KB. Not seen in any 5.5.1 run so far, including 8 simultaneous
+  restarts. 8fdfb5fb6b: frames aren't queued below 16 free; the status line shows `acl=`, the host's count of free
+  controller ACL buffers (falling with each neighbour lost = lost credits; staying up with the pool empty = a
+  leak); a pool empty 30 s with the radio on restarts the button (diag event 15).
+- **Light-sleep hang again**, 1052 on 5.5.6: about 7 s after `u0` (light sleep allowed, BLE running: adverts, mesh
+  links, scanning). The LP watchdog reset it (reset reason wdt, nothing logged in between). So the IDF upgrade
+  doesn't fix it. aaed568e5e: `AWAKE_WHILE_ON` keeps the stay-awake lock (no light sleep, BBPLL held) while on,
+  peeking or auto-off on a battery too. Battery cost not measured. Off still light-sleeps.
+- On 5.5.6 the per-set advert TX power call fails too (`adv tx power: ESP_FAIL`); the default (+9 dBm) applies,
+  so only slow mode's +6 is lost.
+- 22:04: 1052 and 3D42 on f543d000e3 (5.5.6), 059A to get aaed568e5e (5.5.1), 5DFE on 9470e3810a (no data cable).
+  Mesh formed in about 20 s.
