@@ -2066,9 +2066,14 @@ static int batt_deep(bool off)
     return -1;
 }
 
+// s_pwr_unset: from the start-up's placeholder (s_pwr = PWR_PEEK, nothing set up) until the first transition done.
+// The first power_set runs even to PWR_PEEK: a press or USB waking it from deep sleep asks for a peek, which used to
+// return at once ("already peek"), so nothing was powered or shown and it went back to sleep when let go (since
+// 43486d8, 2026-11-22; startup-fault-investigation-notes.md, open item 2).
+static bool s_pwr_unset;
 static void power_set(pwr_t to, uint32_t now)
 {
-    if (to == s_pwr) return;
+    if (to == s_pwr && !s_pwr_unset) return;
     pwr_t from = s_pwr;
     // Dead (0 %): it won't turn on, only peek.
     if ((to == PWR_ON || to == PWR_AUTO) && batt_level() >= BATT_DEAD) {
@@ -2130,6 +2135,7 @@ static void power_set(pwr_t to, uint32_t now)
         }
     }
     s_pwr = to;
+    s_pwr_unset = false;
     wake_log_went(to == PWR_ON ? WENT_ON : to == PWR_PEEK ? WENT_PEEK : to == PWR_OFF ? WENT_OFF : WENT_AUTO);
 }
 
@@ -3989,6 +3995,7 @@ void app_main(void)
     ESP_LOGI(TAG, "power choice %s%s, battery %d mV (%s)", INTENT_NAME[s_intent], new_firmware ? ", new firmware" : "",
              s_batt_mv, BATT_LEVEL_NAME[batt_level()]);
     s_pwr = PWR_PEEK;  // nothing set up yet, so the first power_set does it all (quietly: peripherals are off)
+    s_pwr_unset = true;
     if (from_deep) {
         int kind = deep_kind_saved();
         if (kind < 0) kind = s_intent == INTENT_SHIP ? DEEP_SHIP : s_intent == INTENT_ON ? DEEP_DEAD : DEEP_LOW;
