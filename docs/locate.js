@@ -174,6 +174,10 @@ const Locate = (() => {
         mx, my, xx, xy, yy, r50: Math.sqrt(n50 * cell * cell / Math.PI), sd: Math.sqrt(xx + yy), off: dv.base + dv.off, iv: dv.iv,
       };
       out.comps = comps(p, t50);
+      // Shown at the middle of its main patch (steadier than the single likeliest cell, which can hop about inside
+      // it), except a ring, whose middle is the node it's round.
+      const c0 = out.comps[0];
+      if (c0 && !c0.ring) { out.x = c0.x; out.y = c0.y; }
       if (truth) {
         const i = Math.floor((truth.x - x0) / cell), j = Math.floor((truth.y - y0) / cell);
         const pt = i >= 0 && j >= 0 && i < nx && j < ny ? p[j * nx + i] : 0;
@@ -230,7 +234,7 @@ const Locate = (() => {
       const byNode = new Map(), mob = new Set((m.nodes || []).filter(n => n.mobile).map(n => n.id));
       const want = new Map((m.track || []).map(d => [d.key, d]));
       for (const o of m.obs || []) {
-        const h = new Map();
+        const h = new Map(), mm = new Map((o.miss || []).map(e => [e[0], e]));
         for (const e of o.heard) {
           h.set(e[0], e);
           if (m.only && !want.has(e[0])) continue;
@@ -238,12 +242,12 @@ const Locate = (() => {
           if (!dv) {
             // (A button's own advert: its node id is the address's last two bytes, and it never hears itself.)
             const self = e[4] === 2 ? parseInt(e[0].slice(12, 14) + e[0].slice(15), 16) : null;
-            devs.set(e[0], dv = { key: e[0], kind: e[4] || 0, self, p: resample(null, null, grid), t, iv: 0, off: 0, base: 0, heardAt: t, seen: new Map(), missed: new Map(), ivBy: new Map() });
+            devs.set(e[0], dv = { key: e[0], kind: e[4] || 0, self, p: resample(null, null, grid), t, iv: 0, off: 0, base: 0, heardAt: t, seen: new Map(), missed: new Map(), ivBy: new Map(), lastBy: new Map() });
           }
           dv.heardAt = t;
           if (e[3]) dv.ivBy.set(o.node, e[3]);
         }
-        byNode.set(o.node, { o, h });
+        byNode.set(o.node, { o, h, mm });
       }
       for (const [k, d] of want) { const dv = devs.get(k); if (dv) dv.base = d.level || 0; }
       const out = [];
@@ -253,12 +257,25 @@ const Locate = (() => {
         dv.iv = dv.ivBy.size ? Math.min(...dv.ivBy.values()) : 0;
         blur(dv.p, (dv.kind === 2 ? set.slow : set.speed) * dt);
         let heardBy = 0;
-        for (const [node, { o, h }] of byNode) {
+        for (const [node, { o, h, mm }] of byNode) {
           if (!dIdx.has(node) || node === dv.self) continue;
           const w = mob.has(node) ? set.mobileW : 1, e = h.get(dv.key);
+          // A node that says hits and misses (o.explicit) and has heard this device lately has its timing: its
+          // misses are the adverts that were due while it was listening, and no entry is no news (nothing due, or it
+          // wasn't listening). Otherwise (an older node, or one that hasn't heard it), not hearing it is a share of
+          // the adverts expected in the time it was listening.
+          const timed = o.explicit && dv.lastBy.has(node) && t - dv.lastBy.get(node) < 60000;
           const exp = o.cov === null || !dv.iv ? null : o.cov * o.period * 1000 / dv.iv;
-          if (e) { apply(dv, node, e[1], e[2], exp, w); dv.seen.set(node, { t, dbm: e[1] }); heardBy++; }
-          else if (exp !== null && exp > 0.05) { apply(dv, node, null, 0, exp, w); if (exp >= 0.8) dv.missed.set(node, t); }
+          if (e) {
+            apply(dv, node, e[1], e[2], o.explicit ? null : exp, w);
+            dv.seen.set(node, { t, dbm: e[1] }); dv.lastBy.set(node, t); heardBy++;
+          } else if (o.explicit && mm.has(dv.key)) {
+            apply(dv, node, null, 0, mm.get(dv.key)[1], w);
+            dv.missed.set(node, { t, sure: true });
+          } else if (!timed && exp !== null && exp > 0.05) {
+            apply(dv, node, null, 0, exp, w);
+            if (exp >= 0.8) dv.missed.set(node, { t, sure: false });
+          }
         }
         norm(dv.p);
         const s = summary(dv, m.truth && m.truth[dv.key]);
@@ -273,13 +290,14 @@ const Locate = (() => {
           }
         }
         for (const [n, x] of dv.seen) if (t - x.t > 20000) dv.seen.delete(n);
-        for (const [n, x] of dv.missed) if (t - x > 10000 || (dv.seen.get(n) && dv.seen.get(n).t >= x)) dv.missed.delete(n);
+        for (const [n, x] of dv.missed) if (t - x.t > 10000 || (dv.seen.get(n) && dv.seen.get(n).t >= x.t)) dv.missed.delete(n);
         s.seen = [...dv.seen].map(([n, x]) => [n, x.dbm, t - x.t]);
         // Missed lately, not heard lately, and it would probably have heard it where it's placed: a miss that matters.
-        s.missed = [...dv.missed.keys()].filter(n => {
-          const q = (m.nodes || []).find(x => x.id === n);
-          return q && (!dv.seen.has(n) || t - dv.seen.get(n).t > 6000) && pHit(mu(levelOf(dv, n), Math.hypot(s.x - q.x, s.y - q.y))) >= 0.3;
-        });
+        // (A node's own reported miss always; one only inferred from its listening time, if it would probably have heard it there.)
+        s.missed = [...dv.missed].filter(([n, x]) => {
+          const q = (m.nodes || []).find(y => y.id === n);
+          return q && (x.sure || ((!dv.seen.has(n) || t - dv.seen.get(n).t > 6000) && pHit(mu(levelOf(dv, n), Math.hypot(s.x - q.x, s.y - q.y))) >= 0.3));
+        }).map(([n]) => n);
         s.heardAgo = t - dv.heardAt;
         out.push(s);
       }
