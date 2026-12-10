@@ -3908,6 +3908,9 @@ static void serial_cmd_poll(uint32_t now)
         } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
             ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
             ble_set_stress(line[1] == '1');
+        } else if (!strcmp(line, "b")) {
+            ESP_LOGW(TAG, "serial: telling linked buttons we have no events (they all send their catch-up)");
+            mesh_pretend_behind();
         } else if (!strcmp(line, "c")) {
             ESP_LOGW(TAG, "serial: whole event log to every button link again (catch-up load)");
             mesh_replay_all();
@@ -3915,7 +3918,7 @@ static void serial_cmd_poll(uint32_t now)
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, s1 BLE stress, c catch-up load, r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
         }
     }
 }

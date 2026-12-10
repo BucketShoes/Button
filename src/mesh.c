@@ -390,6 +390,21 @@ static bool send_evsum(link_t *l)
     return true;
 }
 
+// Test load (serial "b"): tell every linked button we have nothing (an empty summary), so each sends us its
+// whole catch-up at once, as to a button back after hours away. (We have it all already and drop it.)
+void mesh_pretend_behind(void)
+{
+    for (int i = 0; i < MAX_LINKS; i++) {
+        link_t *l = &s_l[i];
+        if (!l->used || l->kind != K_BUTTON) continue;
+        fb_t f;
+        fb_start(&f, F_EVSUM, 32);
+        f.b[HDR] = 1 | 2;  // first and last part, no origins listed
+        f.n = HDR + 1;
+        fb_send(l, &f);
+    }
+}
+
 static void on_evsum(link_t *l, const uint8_t *p, size_t n)
 {
     if (n < 1) return;
