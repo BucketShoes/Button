@@ -137,7 +137,10 @@ def main():
         buf += ("could not run the uploader: %s" % e).encode()
         code = 127
     text = buf.decode("utf-8", "replace")
-    m = re.search(r"MAC:\s*([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})", text)
+    # esptool 5 prints, on connecting to a C6, "MAC:" with the 8-byte EUI-64 and then "BASE MAC:" with the MAC:
+    # the base MAC first, else a "MAC:" line of exactly 6 bytes (older esptool, or chips without an EUI-64).
+    m = re.search(r"BASE MAC:\s*([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\b", text) or \
+        re.search(r"(?<![A-Z_ ])MAC:\s*([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})(?![:0-9a-fA-F])", text)
     mac = m.group(1).upper() if m else serial_before
     ver, elf = build_info(build)
     detail = summary(text, cmd, code)
@@ -158,6 +161,7 @@ def main():
            "port": port, "firmware": ver, "elf": elf, "how": how,
            "result": "ok" if code == 0 else "FAILED (exit %d)" % code, "detail": detail, "output": out_file}
     try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
         new = not os.path.isfile(LOG)
         with open(LOG, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
