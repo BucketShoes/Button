@@ -173,6 +173,7 @@ const Locate = (() => {
         key: dv.key, kind: dv.kind, x: lx / lw, y: ly / lw,
         mx, my, xx, xy, yy, r50: Math.sqrt(n50 * cell * cell / Math.PI), sd: Math.sqrt(xx + yy), off: dv.base + dv.off, iv: dv.iv,
       };
+      out.comps = comps(p, t50);
       if (truth) {
         const i = Math.floor((truth.x - x0) / cell), j = Math.floor((truth.y - y0) / cell);
         const pt = i >= 0 && j >= 0 && i < nx && j < ny ? p[j * nx + i] : 0;
@@ -181,6 +182,42 @@ const Locate = (() => {
         out.in50 = pt >= t50; out.in90 = pt >= t90;
       }
       return out;
+    }
+
+    // The shape of the likely area (the cells holding the top 50 %): its separate patches, largest first, each with
+    // its share of the chance, middle and spread; and whether the largest is a ring (its middle isn't in it: a
+    // device heard by one node, somewhere round it). Two patches of similar size: two places it could be.
+    const seen8 = { a: null };
+    function comps(p, t50) {
+      const { nx, ny, x0, y0, cell } = grid;
+      if (!seen8.a || seen8.a.length !== p.length) seen8.a = new Uint8Array(p.length);
+      const done = seen8.a;
+      done.fill(0);
+      const out = [], stack = [];
+      for (let c0 = 0; c0 < p.length; c0++) {
+        if (done[c0] || p[c0] < t50) continue;
+        let m = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+        stack.push(c0); done[c0] = 1;
+        while (stack.length) {
+          const c = stack.pop(), i = c % nx, j = (c - i) / nx, w = p[c], x = x0 + (i + 0.5) * cell, y = y0 + (j + 0.5) * cell;
+          m += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y; syy += w * y * y;
+          for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+            const a = i + di, b = j + dj;
+            if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
+            const q = b * nx + a;
+            if (!done[q] && p[q] >= t50) { done[q] = 1; stack.push(q); }
+          }
+        }
+        const mx = sx / m, my = sy / m;
+        out.push({ m, x: mx, y: my, xx: sxx / m - mx * mx, xy: sxy / m - mx * my, yy: syy / m - my * my });
+      }
+      out.sort((a, b) => b.m - a.m);
+      const top = out.slice(0, 2);
+      if (top.length) {
+        const c = top[0], i = Math.floor((c.x - x0) / cell), j = Math.floor((c.y - y0) / cell);
+        c.ring = i >= 0 && j >= 0 && i < nx && j < ny && p[j * nx + i] < t50;
+      }
+      return top;
     }
 
     // One second (or dt): nodes [{id, x, y, mobile}], obs [{node, cov (0-1, null: not known), period (s), heard:
@@ -235,10 +272,14 @@ const Locate = (() => {
             dv.off = Math.max(-10, Math.min(10, dv.off + r * dt / tau / heardBy));
           }
         }
-        for (const [n, x] of dv.seen) if (t - x.t > 10000) dv.seen.delete(n);
+        for (const [n, x] of dv.seen) if (t - x.t > 20000) dv.seen.delete(n);
         for (const [n, x] of dv.missed) if (t - x > 10000 || (dv.seen.get(n) && dv.seen.get(n).t >= x)) dv.missed.delete(n);
         s.seen = [...dv.seen].map(([n, x]) => [n, x.dbm, t - x.t]);
-        s.missed = [...dv.missed.keys()].filter(n => !dv.seen.has(n) || t - dv.seen.get(n).t > 6000);  // (missed lately, not heard lately)
+        // Missed lately, not heard lately, and it would probably have heard it where it's placed: a miss that matters.
+        s.missed = [...dv.missed.keys()].filter(n => {
+          const q = (m.nodes || []).find(x => x.id === n);
+          return q && (!dv.seen.has(n) || t - dv.seen.get(n).t > 6000) && pHit(mu(levelOf(dv, n), Math.hypot(s.x - q.x, s.y - q.y))) >= 0.3;
+        });
         s.heardAgo = t - dv.heardAt;
         out.push(s);
       }

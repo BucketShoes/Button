@@ -61,6 +61,9 @@
   .map-svg .mblob90 { opacity: .12; stroke: none; pointer-events: none; }
   .map-svg .mline { pointer-events: none; stroke-linecap: round; }
   .map-svg .mmiss { fill: none; stroke: #f84; stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+  .map-svg .mhair { pointer-events: none; stroke-width: 1.2; }
+  .map-svg .mstub { pointer-events: none; stroke: #f84; stroke-width: 1.5; }
+  .map-svg .mring2 { stroke-width: 2.5; fill: none; }
   .map-svg .mbar line { stroke: #fff; stroke-width: 2; }
   .map-svg .mnode circle.mhit { fill: transparent; stroke: none; }
   .map-svg .mme, .map-svg image, .map-svg .mbar { pointer-events: none; }
@@ -177,6 +180,8 @@
   .ovr { display: contents; }
   h3.sect { font-size: 14px; color: var(--muted); font-weight: 600; margin: 18px 0 0; text-transform: uppercase; letter-spacing: .5px; }
   details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
+  details details { border-top: none; border-left: 2px solid var(--line); margin: 8px 0 8px 2px; padding: 0 0 0 12px; }
+  details details > summary { font-size: 14px; }
   summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
   .grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 10px; align-items: center; margin: 8px 0; }
   .grid label { color: var(--muted); }
@@ -263,7 +268,7 @@
       </div>
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
-        <select id="map-look" title="Devices as dots at their likeliest place, or with a blob round each where half the chance is"><option value="dots">Dots</option><option value="blobs">Blobs</option></select>
+        <select id="map-look" title="Dots: each device at its likeliest place, shaped like its uncertainty. Hairy dots: with a short fading line towards each node that heard it lately. Blobs: where half the chance is. Locators: the selected device's lines all the way to the nodes, and its chance shaded"><option value="dots">Dots</option><option value="hairy">Hairy dots</option><option value="blobs">Blobs</option><option value="locators">Locators</option></select>
       </div>
       <svg id="map-svg" class="map-svg"></svg>
       <div id="map-sel"></div>
@@ -1105,9 +1110,12 @@ const timeline = {
     reach.update();
     for (const [o, r] of this.replays) {
       let b = buttons.get(o);
-      if (!b && this.fresh.has(o) && (reach.has(o) || TL.nowPos() - r.last < RECENT_MS)) b = new Btn(o);
+      if (!b && (reach.has(o) || (this.fresh.has(o) && TL.nowPos() - r.last < RECENT_MS))) b = new Btn(o);
       if (b) b.fromReplay(r);
     }
+    // Reachable now (linked directly, or in a linked one's latest links) but nothing of its own heard yet: listed
+    // anyway, waiting for its events, so the list shows the network as soon as it's known.
+    for (const o of reach.set) if (!buttons.has(o) && !this.admins.has(o)) new Btn(o);
     lines.changed();
   },
 
@@ -1581,7 +1589,7 @@ class Link {
     else if (net.off === null) net.clock(dv.getUint32(2, true));
     switch (dv.getUint8(1)) {
       case F_HELLO:
-        if (dv.byteLength >= 10 && dv.getUint8(8) === K_BUTTON) this.nodeId = dv.getUint16(6, true);
+        if (dv.byteLength >= 10 && dv.getUint8(8) === K_BUTTON) { this.nodeId = dv.getUint16(6, true); timeline.changed(); }
         break;
       case F_ITEMS:
         if (this === net.active) net.onItems(dv);
@@ -2317,6 +2325,10 @@ function helpify(root) {
     if (p.textContent.length < 150 || !s) continue;  // (one with nowhere to put its ⓘ stays shown)
     p.classList.add("help");
     p.hidden = true;
+    // At the top of its section, with the ⓘ that shows it (after any help already moved there).
+    let after = s;
+    while (after.nextElementSibling && after.nextElementSibling.classList.contains("help")) after = after.nextElementSibling;
+    after.after(p);
     if (s.querySelector(":scope > .info")) continue;
     const b = document.createElement("button");
     b.className = "info"; b.type = "button"; b.textContent = "ⓘ"; b.title = "Show or hide the help";
