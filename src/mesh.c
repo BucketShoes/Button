@@ -352,6 +352,14 @@ static void ev_plan(link_t *l, bool first, bool req, int64_t from)
              req ? ", asked for" : "");
 }
 
+// Test load (serial "c"): every button link gets the whole log again, from its start, as a page's request would,
+// the heavy catch-up of a button that's been away for hours. (Its peers already have it all and ignore it.)
+void mesh_replay_all(void)
+{
+    for (int i = 0; i < MAX_LINKS; i++)
+        if (s_l[i].used && s_l[i].kind == K_BUTTON) ev_plan(&s_l[i], false, true, -1);
+}
+
 // "Origin A up to time T", for everything this button holds: once when a link to a button comes up, and
 // again if the heartbeats keep disagreeing.
 static bool send_evsum(link_t *l)
