@@ -8,6 +8,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "host/ble_hs.h"
+#include "../src/ble_hs_conn_priv.h"  // (link_inflight)
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -1274,6 +1275,29 @@ int ble_acl_credits(void) { return &ble_hs_hci_avail_pkts ? ble_hs_hci_avail_pkt
 // link dropped: no scan reports, no frames either way, links up but silent, new links unanswered. Sending
 // stops at MSYS_RESERVE free, so queueing to a dead link can't take the rest; and a pool empty for
 // MSYS_STARVED_MS restarts the button (main.c), the network state being kept.
+// The controller's ACL buffers (24) are shared by all links, and a frame keeps one until it's sent: a link gone
+// silent (its button restarting, out of range) holds every buffer its frames are in until the supervision timeout,
+// and with nothing to stop it, its backlog takes all 24 (seen 22:31: acl=0 on every button while neighbours were
+// being reflashed) and every other link stalls behind it, its queue filling the msys pool. So each link may have at
+// most LINK_INFLIGHT_MAX frames in the controller or waiting for room there; past that, ble_send_frame says busy
+// and mesh.c retries. NimBLE's own per-link counts (host/src/ble_hs_conn_priv.h: private, read under its lock).
+#define LINK_INFLIGHT_MAX 4
+void ble_hs_lock(void);
+void ble_hs_unlock(void);
+static int link_inflight(uint16_t h)
+{
+    int n = 0;
+    ble_hs_lock();
+    struct ble_hs_conn *c = ble_hs_conn_find(h);
+    if (c) {
+        n = c->bhc_outstanding_pkts;
+        struct os_mbuf_pkthdr *p;
+        STAILQ_FOREACH(p, &c->bhc_tx_q, omp_next) n++;
+    }
+    ble_hs_unlock();
+    return n;
+}
+
 #define MSYS_RESERVE    16
 #define MSYS_STARVED_MS 30000
 static uint32_t s_msys_low_since;
@@ -1320,6 +1344,7 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
     conn_t *c = conn_get(conn);
     if (!c) return BLE_HS_ENOTCONN;
     if (os_msys_num_free() < MSYS_RESERVE) return BLE_HS_ENOMEM;  // (mesh.c keeps it and retries)
+    if (link_inflight(conn) >= LINK_INFLIGHT_MAX) return BLE_HS_EBUSY;
     int rc;
     if (c->central) {
         if (!c->net_h) return BLE_HS_ENOTCONN;
