@@ -448,7 +448,11 @@ static void adv_configure(void)
     s_adv_ready = false;
     const char *name = ble_svc_gap_device_name();
     int8_t pwr = s_slow ? 6 : 9;
-    esp_err_t err = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, s_slow ? ESP_PWR_LVL_P6 : ESP_PWR_LVL_P9);
+    esp_power_level_t lvl = s_slow ? ESP_PWR_LVL_P6 : ESP_PWR_LVL_P9;
+    esp_err_t err = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, lvl);
+    // ESP-IDF 5.5.6 refuses that for extended advertising (it asks for set 0xFF): each set by its handle instead.
+    if (err != ESP_OK) err = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_ADV, ADV_LEGACY, lvl) ?:
+                             esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_ADV, ADV_CODED, lvl);
     if (err != ESP_OK) ESP_LOGW(TAG, "adv tx power: %s", esp_err_to_name(err));
 
     // Legacy ADV_IND: the service UUID; the name in the scan response (the UUID fills most of the 31 bytes).
