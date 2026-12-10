@@ -221,7 +221,19 @@ const slog = (() => {
           const ln = 1 + u[o];
           if (ln < 7 || o + ln > f + n) break;
           const origin = dv.getUint16(o + 1, true), kind = u[o + 6] >> 5, k = u[o + 6] & 31, t16 = dv.getUint16(o + 4, true);
-          if (kind === 0 || kind === 2) {
+          if (kind === 3) {
+            const key = `${origin}/${t16}`, b7 = u[o + 7];
+            let ob = by.get(key);
+            if (!ob) { by.set(key, ob = { node: origin, t: wall, cov: Math.min(100, b7 & 127) / 100, period: 1, heard: [], miss: [], explicit: true }); out.push(ob); }
+            let q = o + 8;
+            for (let i = 0; i < k && q + 9 <= o + ln; i++, q += 9) nm(origin, q, 9);
+            for (const [idx, v] of hitsEntries(dv, q, o + ln, !!(b7 & 128))) {
+              const d = (names.get(origin) || new Map()).get(idx);
+              if (!d) continue;
+              if (v & 128) ob.heard.push([d.key, Locate.binDbm(v & 63), v & 64 ? 1 : 0, d.iv, d.kind]);
+              else ob.miss.push([d.key, v & 127, d.iv, d.kind]);
+            }
+          } else if (kind === 0 || kind === 2) {
             const two = kind === 2, key = `${origin}/${t16}`;
             let ob = by.get(key);
             if (!ob) { by.set(key, ob = { node: origin, t: wall, cov: two ? Math.min(100, u[o + 7]) / 100 : null, period: 1, heard: [] }); out.push(ob); }

@@ -133,6 +133,38 @@ One per device that's shown (enrolled trackers first), in a worker:
 4. Sack calibration and the trackers' levels (§4), with the Trackers section.
 5. Zones (§7).
 
+## Hits and misses on the button (2026-12-10)
+
+Replaces §1's "every device heard each period": the page, knowing only each second's listening time and the
+interval, counted a share of an expected advert as missed every second, so a 3.5 s tag was pushed away from the
+node that had just heard it, second by second, until its next advert pulled it back.
+
+- **Each slot** keeps, in RAM, when its next advert is due (an interval after the last hit), misses in a row, and
+  the last hit's RSSI.
+- **Slow devices (1 s or slower), one advert at a time:** its window runs from 50 ms before it's due to 60 ms after
+  (wider by 3 ms each side per miss in a row, as the timing drifts). A hit in it moves the next due time on. No hit,
+  and the scan listening all through it: a miss. The scan stopped during it: unknown, not sent. After 30 in a row
+  it isn't expected any more (until it's heard again).
+- **Fast devices:** only a whole period with two or more due and none heard is a miss (their hits say enough).
+- **A miss straight after a loud hit (−70 dBm or louder)** isn't sent: close by, it's an error, not distance. Two in
+  a row say the interval has probably changed (slowed to a multiple), so it's worked out again; meanwhile nothing
+  is expected. (The interval: the shortest gap over the last 8–16, provisional from the second gap.)
+- **What "listening" knows:** only the scan's own stops (Coded scans, connect attempts, FTM), taken from the game
+  loop's passes (5 ms, longer in light sleep) the safe way. The radio's time on connection events and on this
+  button's own adverts isn't reported by NimBLE, so a miss can still be one of those: the model's "heard close by"
+  share (p0) is where that goes. The same holds for the listening % in each item: it overstates.
+- **The report:** one item a period as before; an entry only for a slot with news; one byte each (hit: the loudest
+  and "more than once"; miss: how many), with either the slot numbers or a bitmap of them, whichever is shorter.
+  Each item stands alone: no set to keep in step.
+- **The page:** a node that reports hits and misses and has heard the device in the last minute has its timing, so
+  its silence is no news. Its misses count as that many adverts not heard at that node. A node that hasn't heard it
+  (or an older button) still counts a share of the expected adverts from its listening time.
+- **Shown:** each device at the middle of its main patch rather than its single likeliest cell (steadier); a ring
+  at its likeliest point.
+- **Checked** in the demo, and in a simulation of a still iTag among nodes 25 m apart: the real misses don't make
+  it jump less there; what does is the spread allowed between readings (the "Spread" setting: at 2 m/s it stepped
+  over 5 m in a second 6–17 times in two minutes, at 1 m/s 0–2 times) and showing the patch's middle.
+
 ## As built (2026-12-09)
 
 All built at once, before any game's logs, so the report size (§1) hasn't been counted against a real game yet.

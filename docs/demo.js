@@ -301,16 +301,17 @@
     field.push({ addr: addrOf(true), info: 1 | (i % 3 ? 3 : 6) << 2, x: rnd(100), y: rnd(100), every: 300, lvl: 0, body: true, rot: 120000 + rnd(180000), born: performance.now() });
   for (const d of DEMOS) field.push({ addr: [d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40], info: 2 << 2, x: POS[d.id][0], y: POS[d.id][1], every: 125, lvl: 3, id: d.id });
   window.demoField = field;  // (for checking the map against where they really are)
+  // One advert from a device as a node hears it: its RSSI, or null (too weak, or lost).
+  function hear1(f, bx, by) {
+    const mu = -65 + f.lvl - 25 * Math.log10(Math.max(0.5, Math.hypot(f.x - bx, f.y - by, 1)));
+    const r = mu + (Math.random() + Math.random() + Math.random() - 1.5) * 6 - (f.body && Math.random() < 0.6 ? Math.random() * 15 : 0);
+    return r < -97 || Math.random() > 0.9 ? null : r;
+  }
   // The adverts one node hears from one device in a period: [count, loudest] or null.
   function hear(f, bx, by, cov, ms) {
     const expect = cov * ms / (f.every + 5), n = Math.floor(expect) + (Math.random() < expect % 1 ? 1 : 0);
-    const mu = -65 + f.lvl - 25 * Math.log10(Math.max(0.5, Math.hypot(f.x - bx, f.y - by, 1)));
     let c = 0, peak = -200;
-    for (let k = 0; k < n; k++) {
-      const r = mu + (Math.random() + Math.random() + Math.random() - 1.5) * 6 - (f.body && Math.random() < 0.6 ? Math.random() * 15 : 0);
-      if (r < -97 || Math.random() > 0.9) continue;
-      c++; peak = Math.max(peak, r);
-    }
+    for (let k = 0; k < n; k++) { const r = hear1(f, bx, by); if (r !== null) { c++; peak = Math.max(peak, r); } }
     return c ? [c, Math.round(peak)] : null;
   }
   const scanQ = [];  // report items, as on the air, for the page: {at, n (a running count), bytes}
@@ -327,42 +328,67 @@
       walk(f);
       if (f.rot && now - f.born > f.rot) { f.addr = addrOf(true); f.born = now; }  // a phone's new address: a new device
     }
+    // This second's adverts from each device (each one an interval plus a random 0-10 ms after the last).
+    for (const f of field) {
+      f.ads = [];
+      if (f.next === undefined) f.next = now - Math.random() * f.every;
+      while (f.next <= now) { if (f.next > now - 1000) f.ads.push(f.next); f.next += f.every + Math.random() * 10; }
+    }
     for (const d of DEMOS) {
+      // The scan stops for a while now and then (a Coded scan, a connect attempt): adverts then are unknown.
       const r = reporters.get(d.id), [bx, by] = POS[d.id], names = [], entries = [], cov = 0.85 + Math.random() * 0.15;
+      const stopAt = now - 1000 + Math.random() * 1000 * cov, stopTo = stopAt + (1 - cov) * 1000, listening = t => t < stopAt || t > stopTo;
       for (const f of field) {
         if (f.id === d.id) continue;
-        const h = hear(f, bx, by, cov, 1000);
-        if (!h) continue;
         const key = f.addr.join(",");
-        let i = r.idx.get(key);
-        if (i === undefined) {
+        let i = r.idx.get(key), c = 0, peak = -200;
+        const missed = [];
+        for (const t of f.ads) {
+          if (!listening(t)) continue;
+          const x = hear1(f, bx, by);
+          if (x === null) missed.push(t); else { c++; peak = Math.max(peak, x); }
+        }
+        if (c && i === undefined) {
           i = r.devs.length < 256 ? r.devs.length : r.devs.findIndex(x => now - x.last > 60000);
           if (i < 0) continue;
           for (const [k, v] of r.idx) if (v === i) r.idx.delete(k);
           r.idx.set(key, i);
-          r.devs[i] = { addr: f.addr.slice(), info: f.info, iv: ivCode(f.every + 5), last: now };
+          r.devs[i] = { addr: f.addr.slice(), info: f.info, iv: ivCode(f.every + 5), last: now, rssi: -200, loud: 0 };
           names.push(i);
         }
-        r.devs[i].last = now;
-        entries.push([i, rssiBin(h[1]) << 2 | (h[0] >= 5 ? 3 : h[0] >= 3 ? 2 : h[0] - 1)]);
-      }
-      // Two more names a second, round the devices heard in the last minute.
+        if (i === undefined) continue;
+        const dv = r.devs[i];
+        if (c) { dv.last = now; dv.rssi = Math.round(peak); dv.loud = 0; entries.push([i, 0x80 | (c > 1 ? 0x40 : 0) | rssiBin(peak)]); continue; }
+        if (now - dv.last > 60000 || !missed.length) continue;
+        // Missed while listening: sent, unless its last was loud (then an error, as the firmware has it). A fast
+        // one counts only when a whole second's adverts (two or more) all failed to come.
+        if (f.every < 1000 && missed.length < 2) continue;
+        if (dv.rssi >= -70) continue;
+        entries.push([i, Math.min(127, missed.length)]);
+      }      // Two more names a second, round the devices heard in the last minute.
       for (let k = 0, put = 0; k < r.devs.length && put < 2; k++) {
         r.rr = (r.rr + 1) % r.devs.length;
         const x = r.devs[r.rr];
         if (x && now - x.last < 60000 && !names.includes(r.rr)) { names.push(r.rr); put++; }
       }
-      // Items of 100 bytes at most: header (with the listening %), names, entries (as src/scan.c).
+      // Items of 100 bytes at most: header (with the listening %), names, entries as a bitmap or a list, whichever is
+      // shorter (as src/scan.c).
       const t16 = Math.floor(netMs() / 100) & 0xffff;
-      let body = [], nn = 0;
+      let body = [], nn = 0, bm = false;
       const flush = () => {
-        const b = [0, ...u16(d.id), r.seq++ & 255, ...u16(t16), 2 << 5 | nn, Math.round(cov * 100), ...body];
+        const b = [0, ...u16(d.id), r.seq++ & 255, ...u16(t16), 3 << 5 | nn, Math.round(cov * 100) | (bm ? 128 : 0), ...body];
         b[0] = b.length - 1;
         scanQ.push({ at: now, n: ++scanN, bytes: Uint8Array.from(b) });
-        body = []; nn = 0;
+        body = []; nn = 0; bm = false;
       };
       for (const i of names) { if (8 + body.length + 9 > 100) flush(); body.push(i, r.devs[i].info, ...r.devs[i].addr, r.devs[i].iv); nn++; }
-      for (const [i, v] of entries) { if (8 + body.length + 2 > 100) flush(); body.push(i, v); }
+      entries.sort((a, b) => a[0] - b[0]);
+      const top = entries.length ? entries[entries.length - 1][0] : -1, nb = (top >> 3) + 1, bmLen = 1 + nb + entries.length;
+      if (entries.length && bmLen < 2 * entries.length && 8 + body.length + bmLen <= 100) {
+        const bits = new Array(nb).fill(0);
+        for (const [i] of entries) bits[i >> 3] |= 1 << (i & 7);
+        body.push(nb, ...bits, ...entries.map(e => e[1])); bm = true;
+      } else for (const [i, v] of entries) { if (8 + body.length + 2 > 100) flush(); body.push(i, v); }
       flush();
     }
     while (scanQ.length && now - scanQ[0].at > 10000) scanQ.shift();

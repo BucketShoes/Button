@@ -1380,11 +1380,23 @@ const reach = {
 // aren't events: they come in live on the active link and aren't kept. A device is matched across buttons by its
 // address. Each period's report is also kept for the map's locating (takeObs), until it takes them.
 const DEV_KIND = ["", "iTag", "button", "Apple", "Samsung", "Microsoft", "Google", "named"];
+// The entries of a hits item (kind 3, src/scan.h) from p to end: [[index, value]], from a list (index, value) or a
+// bitmap (u8 nb, nb bytes, then a value per index with news, in order).
+function hitsEntries(dv, p, end, bitmap) {
+  const out = [];
+  if (!bitmap) { for (; p + 2 <= end; p += 2) out.push([dv.getUint8(p), dv.getUint8(p + 1)]); return out; }
+  if (p >= end) return out;
+  const nb = dv.getUint8(p);
+  let v = p + 1 + nb;
+  for (let i = 0; i < nb * 8 && v < end; i++) if (dv.getUint8(p + 1 + (i >> 3)) & 1 << (i & 7)) out.push([i, dv.getUint8(v++)]);
+  return out;
+}
 const DEV_GONE_MS = 60000;  // a device none of the buttons has heard for this long is hidden (unless "Show gone")
 const devices = {
   origins: new Map(),  // origin -> { names: Map(idx -> {key, info, iv (ms, 0: not known)}), vals: Map(idx -> {dbm (null: gone), multi, t}) }
   askedAt: 0,
-  obs: new Map(),  // "origin/time" -> {node, t, cov (0-1, null: an older button's, not known), period (s), heard: [[key, dbm, count, iv ms, kind]]}
+  obs: new Map(),  // "origin/time" -> {node, t, cov (0-1, null: an older button's, not known), period (s), heard: [[key, dbm, count, iv ms, kind]],
+                   //   miss: [[key, adverts missed, iv ms, kind]], explicit (the button says hits and misses: no entry is no news)}
   // An address as people write it: on the air (and in the records) it's the other way round.
   key: (b, o) => [5, 4, 3, 2, 1, 0].map(k => b.getUint8(o + k).toString(16).toUpperCase().padStart(2, "0")).join(":"),
   org(origin) {
@@ -1403,7 +1415,7 @@ const devices = {
     let o = this.obs.get(k);
     if (!o) {
       const b = buttons.get(origin), period = b && b.cfg && b.cfg.reportDs ? b.cfg.reportDs / 10 : 1;
-      this.obs.set(k, o = { node: origin, t: performance.now(), cov, period, heard: [] });
+      this.obs.set(k, o = { node: origin, t: performance.now(), cov, period, heard: [], miss: [], explicit: false });
     }
     return o;
   },
@@ -1423,8 +1435,30 @@ const devices = {
       let age = nowDs === null ? 0 : ((nowDs - dv.getUint16(o + 4, true)) & 0xffff) * 100;
       if (age > 60000) age = 0;  // (clocks not agreed yet)
       if (kind === 1) { map.onRangeItem(origin, dv, o + 7, o + n, age); o += n; continue; }  // FTM ranges (map.js)
-      if (kind !== 0 && kind !== 2) { o += n; continue; }
+      if (kind !== 0 && kind !== 2 && kind !== 3) { o += n; continue; }
       const t16 = dv.getUint16(o + 4, true);
+      if (kind === 3) {  // devices with news: heard, or due adverts missed while listening (src/scan.h)
+        if (n < 8) { o += n; continue; }
+        const b7 = dv.getUint8(o + 7), ob = this.ob(origin, t16, Math.min(100, b7 & 127) / 100);
+        ob.explicit = true;
+        let p = o + 8;
+        for (let k = 0; k < names && p + 9 <= o + n; k++, p += 9) this.name(r, dv, p, 9);
+        for (const [idx, v] of hitsEntries(dv, p, o + n, !!(b7 & 128))) {
+          const nm = r.names.get(idx), at = t0 - age;
+          if (v & 128) {
+            const dbm = Locate.binDbm(v & 63);
+            r.vals.set(idx, { dbm, multi: !!(v & 64), t: at });
+            if (nm) ob.heard.push([nm.key, dbm, v & 64 ? 1 : 0, nm.iv, nm.info >> 2]);
+          } else {
+            const had = r.vals.get(idx);
+            r.vals.set(idx, had ? { ...had, missAt: at } : { dbm: null, multi: false, t: at, missAt: at });
+            if (nm) ob.miss.push([nm.key, v & 127, nm.iv, nm.info >> 2]);
+          }
+          if (!nm) unknown = true;
+        }
+        o += n;
+        continue;
+      }
       if (kind === 2) {  // every device heard this period: u8 listening %, 9-byte names, entries (bin << 2 | count)
         if (n < 8) { o += n; continue; }
         const ob = this.ob(origin, t16, Math.min(100, dv.getUint8(o + 7)) / 100);
@@ -1499,7 +1533,8 @@ const devices = {
       const kind = r.info === null ? "?" : DEV_KIND[r.info >> 2] || "", kb = r.info !== null && r.info >> 2 === 2;
       // A button's own advert: its node id is the address's last two bytes.
       const label = kb ? `button ${escHtml(bname(parseInt(r.key.slice(12, 14) + r.key.slice(15), 16)))}` : escHtml(kind);
-      const seen = r.seen.map(s => `<span class="${s === r.best ? "near" : ""}">${escHtml(bname(s.origin))} ${s.dbm === null ? "gone" : s.dbm}${s.multi ? "×" : ""}<span class="note">${ago(s.age)}</span></span>`).join(" · ");
+      // (A miss after its last reading: "missed", and how long ago.)
+      const seen = r.seen.map(s => `<span class="${s === r.best ? "near" : ""}">${escHtml(bname(s.origin))} ${s.dbm === null ? (s.missAt ? "" : "gone") : s.dbm}${s.multi ? "×" : ""}<span class="note">${ago(s.age)}</span>${s.missAt && s.missAt >= s.t ? `<span class="note"> missed${ago(performance.now() - s.missAt)}</span>` : ""}</span>`).join(" · ");
       return `<div class="dv${r.live ? "" : " muted"}"><span class="dk">${label}</span> <code>${escHtml(r.key)}</code><br>${seen}</div>`;
     }).join("") || `<p class="note">${net.up().length ? "Nothing heard yet." : "Not connected."}</p>`;
     const el = document.getElementById("dev-list");
