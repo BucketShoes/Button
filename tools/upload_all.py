@@ -17,77 +17,15 @@
 # Each board gets exactly what the normal Upload writes (bootloader, partition table, app, and the
 # audio partition per custom_audio, see audio_flash.py).
 #
-# The flash log: every successful write, by Upload All or the normal Upload, adds a line to
-# %USERPROFILE%utton-flash-log.csv (on this PC only, never in the repo): local time, the button's node ID
-# (as the page shows it), its MAC, the port, the firmware (git describe at build, "-dirty" included), the start
-# of the ELF hash (as the page and a core dump show it), and which upload it was. A failed write isn't logged.
+# The flash log: the upload command (the normal Upload's and each of Upload All's) runs through
+# tools/flash_logged.py, which logs every attempt, written or failed, with what was written, to
+# %USERPROFILE%\button-flash-log.csv (see there).
 Import("env")  # noqa: F821  (provided by PlatformIO)
 
-import csv
-import datetime
-import hashlib
 import os
 import re
 import subprocess
 import time
-
-FLASH_LOG = os.path.join(os.path.expanduser("~"), "button-flash-log.csv")
-FLASH_LOG_FIELDS = ["time", "node", "mac", "port", "firmware", "elf", "how"]
-
-
-def node_id(mac):
-    # The node ID is the low 16 bits of the BLE address, which is the base MAC (the USB serial number) + 2.
-    try:
-        return "%04X" % ((int(mac.replace(":", ""), 16) + 2) & 0xFFFF)
-    except ValueError:
-        return ""
-
-
-def build_info(env):
-    build = env.subst("$BUILD_DIR")
-    ver = ""
-    stamp = os.path.join(build, "fw_version.txt")  # (build_version.py: git describe when it was built)
-    if os.path.isfile(stamp):
-        ver = open(stamp).read().strip()
-    elf = ""
-    path = env.subst("$BUILD_DIR/${PROGNAME}.elf")
-    if os.path.isfile(path):
-        with open(path, "rb") as f:
-            elf = hashlib.sha256(f.read()).hexdigest()[:10]
-    return ver, elf
-
-
-def mac_of(port):
-    # The board resets after the write and its port may drop for a moment: look for a few seconds.
-    from serial.tools import list_ports
-
-    for _ in range(15):
-        for p in list_ports.comports():
-            if p.device == port and p.serial_number:
-                return p.serial_number
-        time.sleep(0.2)
-    return ""
-
-
-def log_flash(env, port, mac, how):
-    ver, elf = build_info(env)
-    row = {"time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "node": node_id(mac) if mac else "",
-           "mac": mac, "port": port, "firmware": ver, "elf": elf, "how": how}
-    try:
-        new = not os.path.isfile(FLASH_LOG)
-        with open(FLASH_LOG, "a", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=FLASH_LOG_FIELDS)
-            if new:
-                w.writeheader()
-            w.writerow(row)
-        print("Flash log: %s %s %s elf:%s" % (row["node"] or port, row["port"], ver, elf))
-    except OSError as e:
-        print("Flash log: not written (%s)" % e)
-
-
-def after_upload(source, target, env):
-    port = env.subst("$UPLOAD_PORT")
-    log_flash(env, port, mac_of(port), "upload")
 
 ESPRESSIF_VID = 0x303A
 WAIT_S = 30.0  # after the last upload, how long to wait for another board to appear
@@ -145,7 +83,7 @@ def upload_all(source, target, env):
             gone.append(name)
             continue
         e = env.Clone()
-        e.Replace(UPLOAD_PORT=p.device)
+        e.Replace(UPLOAD_PORT=p.device, UPLOAD_HOW="upload_all")
         cmd = e.subst("$UPLOADCMD", source=source, target=target)
         print("\n=== %s ===\n%s" % (name, cmd))
         if dry:
@@ -153,7 +91,6 @@ def upload_all(source, target, env):
             continue
         if subprocess.call(cmd, shell=True) == 0:
             ok.append(name)
-            log_flash(e, p.device, p.serial_number or "", "upload_all")
         elif not any(key(q) == key(p) for q in ports(min_com)):
             gone.append(name + ", unplugged during the upload")
         else:
@@ -170,7 +107,12 @@ def upload_all(source, target, env):
 # The app, and the bootloader and partition table the upload command also writes (so a clean build works).
 deps = ["$BUILD_DIR/${PROGNAME}.bin"] + [img for _, img in env.get("FLASH_EXTRA_IMAGES", [])]  # noqa: F821
 
-env.AddPostAction("upload", after_upload)  # noqa: F821  (only after a write that succeeded)
+# Every upload through the flash log (the command and its exit code are esptool's).
+env.Replace(  # noqa: F821
+    UPLOAD_HOW="upload",
+    UPLOADCMD='"$PYTHONEXE" "%s" $UPLOAD_HOW "$BUILD_DIR" -- ' % os.path.join(env.subst("$PROJECT_DIR"), "tools", "flash_logged.py")  # noqa: F821
+    + env.get("UPLOADCMD", ""),  # noqa: F821
+)
 
 env.AddCustomTarget(  # noqa: F821
     name="upload_all",
