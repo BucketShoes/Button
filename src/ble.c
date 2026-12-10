@@ -1251,6 +1251,28 @@ static void msys_sample(void)
     int f = os_msys_num_free();
     if (f < s_msys_min) s_msys_min = f;
 }
+// The host's count of free ACL buffers in the controller (NimBLE's own; host/src/ble_hs_hci.c). A frame waits in
+// the host's queues, holding msys buffers, until the controller has room for it.
+extern uint16_t ble_hs_hci_avail_pkts;
+int ble_acl_credits(void) { return ble_hs_hci_avail_pkts; }
+
+// 2026-12-10: a button's pool went to 0 free when a neighbour vanished (rebooted) and stayed there after that
+// link dropped: no scan reports, no frames either way, links up but silent, new links unanswered. Sending
+// stops at MSYS_RESERVE free, so queueing to a dead link can't take the rest; and a pool empty for
+// MSYS_STARVED_MS restarts the button (main.c), the network state being kept.
+#define MSYS_RESERVE    16
+#define MSYS_STARVED_MS 30000
+static uint32_t s_msys_low_since;
+bool ble_buf_starved(uint32_t now)
+{
+    if (os_msys_num_free() > 2) {
+        s_msys_low_since = 0;
+        return false;
+    }
+    if (!s_msys_low_since) s_msys_low_since = now ? now : 1;
+    return now - s_msys_low_since >= MSYS_STARVED_MS;
+}
+
 void ble_buf_stats(int *free_now, int *free_min, int *total, uint32_t *reports)
 {
     msys_sample();
@@ -1283,6 +1305,7 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
 {
     conn_t *c = conn_get(conn);
     if (!c) return BLE_HS_ENOTCONN;
+    if (os_msys_num_free() < MSYS_RESERVE) return BLE_HS_ENOMEM;  // (mesh.c keeps it and retries)
     int rc;
     if (c->central) {
         if (!c->net_h) return BLE_HS_ENOTCONN;

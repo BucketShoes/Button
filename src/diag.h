@@ -29,6 +29,7 @@ enum {
     DEV_VOL,        // b = volume applied
     DEV_OVER,       // a rest reading: a = readings under overdischarge in a row (0: this one ended the run; 255: the first since overdischarge, still under: back), b = mV
     DEV_REC,        // radio-start fault recovery (main.c, rec_*): a = DIAG_REC_*, b = faults in a row
+    DEV_STARVED,    // NimBLE's buffer pool empty 30 s, restarting: a = links, b = controller ACL credits left
 };
 enum {
     DIAG_REC_CLEAR = 0,  // the radio started after a fault in the current run (the count stays: a 10 min window)

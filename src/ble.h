@@ -49,6 +49,8 @@ void ble_publish_state(const void *p, size_t n);   // read value + notify subscr
 void ble_publish_config(const void *p, size_t n);  // read value + notify subscribers
 int ble_connections(void);
 // NimBLE buffers (msys) free now, the fewest free and the advert reports since the last call, and the pool size.
+int ble_acl_credits(void);
+bool ble_buf_starved(uint32_t now);
 void ble_buf_stats(int *free_now, int *free_min, int *total, uint32_t *reports);
 // This task gets a notification (xTaskNotifyGive) whenever a network event is queued.
 void ble_set_notify_task(void *task);
