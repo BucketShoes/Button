@@ -24,7 +24,7 @@ enum { PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2 };
                          //        phones know (design/map.md, "Where the map is"); without it (before 2026-12-09):
                          //        latitude and longitude, no longer used and dropped
 
-void ftm_init(void);  // at radio start: the Wi-Fi driver set up, not started
+void ftm_init(void);  // the Wi-Fi driver set up, not started: once the mesh has formed (mesh.c wifi_gate)
 void ftm_stop(void);  // before deep sleep
 void ftm_config(bool on);
 void ftm_softap_mac(uint8_t mac[6]);
