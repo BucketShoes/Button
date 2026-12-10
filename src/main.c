@@ -1643,6 +1643,7 @@ static bool s_dim, s_sparse;
 static esp_pm_lock_handle_t s_usb_lock;
 static bool s_usb_lock_held;
 static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
+static bool s_usb_as_battery;  // serial "u0": USB power doesn't keep it awake (testing light sleep; until a restart)
 
 static void startup_test(void);
 static uint16_t awake_permille(void);
@@ -1829,7 +1830,7 @@ static void usb_lock_update(uint32_t now)
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
     s_usb_seen = usb;
-    bool want = usb && s_pwr != PWR_OFF;
+    bool want = usb && !s_usb_as_battery && s_pwr != PWR_OFF;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
     diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
@@ -3829,8 +3830,10 @@ static void over_wake(bool by_usb)
 }
 
 // Serial commands on the USB console, for testing without the page. A line "f<0-7>" sets the scan flags
-// (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "r" restarts. Polled from the
-// game loop, straight from the USB block's receive FIFO (the console has no driver installed to read it).
+// (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "u0" lets it light-sleep on USB
+// power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts.
+// Polled from the game loop, straight from the USB block's receive FIFO (the console has no driver installed
+// to read it).
 static void serial_cmd_poll(uint32_t now)
 {
     static char line[16];
@@ -3850,11 +3853,14 @@ static void serial_cmd_poll(uint32_t now)
             cfg.scan_flags = (uint8_t)(line[1] - '0');
             ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
             apply_config(&cfg, now);
+        } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
+            s_usb_as_battery = line[1] == '0';
+            ESP_LOGW(TAG, "serial: USB power %s", s_usb_as_battery ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
         } else if (!strcmp(line, "r")) {
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, r restart", line);
         }
     }
 }
