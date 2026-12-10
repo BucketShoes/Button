@@ -18,6 +18,15 @@ static const char *TAG = "scan";
 #define NAME_TIMES 2      // a slot's name goes out in this many periods after it's taken (one may be lost)
 #define NAME_RR 2         // and this many others' each period, round the devices heard in the last minute
 #define ACTIVE_MS 60000
+// Hits and misses (design/locating.md): each advert a slow device is due, its window is checked.
+#define SLOW_MS 1000      // a device this slow or slower has its adverts checked one by one
+#define WIN_MS 50         // a due advert's window: this much either side of when it's due (plus the 10 ms delay)
+#define WIN_GROW_MS 3     // and this much more each side per advert missed since the last hit (the timing drifts)
+#define MISS_MAX 30       // after this many in a row, it's not expected any more (until it's heard again)
+#define LOUD_DBM (-70)    // a miss straight after a hit this loud is an error, not distance: not sent; two in a row
+                          // say the interval has changed (slowed to a multiple), so it's worked out again
+#define EVAL_MS 50        // windows are checked this often
+#define GAPS 8            // the scan's own recent stops kept (Coded scans, connect attempts, FTM)
 
 // A device this button hears. The host task (scan_seen) owns the slot's address and its readings; the game
 // loop (scan_tick) owns what's been sent. Fields both write are changed inside s_mux.
@@ -34,6 +43,11 @@ typedef struct {
     // the shortest is about the interval; the mean period is about 5 ms more), over the last GAP_WIN to 2 x GAP_WIN.
     uint16_t gmin, gmin_prev, iv;  // ms; iv 0: not known yet
     uint8_t gn;
+    // Due adverts (slow devices: one by one; fast ones: a whole period heard nothing): when the next is due (0: not
+    // expected), misses in a row, misses this period, and the last hit's RSSI.
+    uint32_t due;
+    uint8_t n_miss, miss_win, loud_miss;
+    int8_t last_rssi;
     // For the scan log (slog.c): this second's loudest and count, and the slot's device record.
     int8_t sec_peak;
     uint8_t sec_n;      // adverts this second (0: not heard; stops at 255)
@@ -49,6 +63,11 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_scanning, s_report;
 static uint32_t s_period = 1000;
 static uint32_t s_win_at, s_listen_ms, s_tick_at;
+// When the scan wasn't listening (its own stops), as the game loop saw it: the last GAPS spans, and one going on.
+static uint32_t s_gap_a[GAPS], s_gap_b[GAPS];
+static int s_gap_n;
+static bool s_off;
+static uint32_t s_off_from, s_seen_at, s_eval_at;
 static uint8_t s_seq;
 static bool s_seq_set;
 static int s_rr;
@@ -155,6 +174,9 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
         d->iv_sent = 0;
         d->gmin = d->gmin_prev = d->iv = 0;
         d->gn = 0;
+        d->due = 0;
+        d->n_miss = d->miss_win = d->loud_miss = 0;
+        d->last_rssi = rssi;
         d->sec_peak = rssi;
         d->sec_n = 1;
         d->log_due = true;
@@ -179,12 +201,15 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
                 d->gmin = 0;
                 d->gn = 0;
             }
-            if (d->gmin_prev) {
-                uint16_t m = d->gmin && d->gmin < d->gmin_prev ? d->gmin : d->gmin_prev;
-                d->iv = (uint16_t)(m + 5);
-            }
+            // (Until a whole window's been seen, the shortest so far, once there are two: provisional.)
+            uint16_t m = d->gmin_prev ? (d->gmin && d->gmin < d->gmin_prev ? d->gmin : d->gmin_prev) : d->gn >= 2 ? d->gmin : 0;
+            if (m) d->iv = (uint16_t)(m + 5);
         }
+        // A hit: the next is due an interval from now.
+        d->due = d->iv ? now + d->iv : 0;
+        d->n_miss = d->loud_miss = 0;
     }
+    if (!same || rssi > d->last_rssi) d->last_rssi = rssi;
     if (!d->sec_n || rssi > d->sec_peak) d->sec_peak = rssi;
     if (!same && d->sec_n < 255) d->sec_n++;
     meta_of(d, data, len);
@@ -232,6 +257,7 @@ typedef struct {
     uint16_t me;
     uint32_t net_ms;
     uint8_t listen_pct;
+    bool bitmap;  // this item's entries are a bitmap and values
     scan_emit_fn emit;
 } chunk_t;
 
@@ -262,8 +288,9 @@ static void chunk_flush(chunk_t *c)
     wr16(c->b + 1, c->me);
     c->b[3] = scan_seq();
     wr16(c->b + 4, (uint16_t)(c->net_ms / 100));
-    c->b[6] = (uint8_t)(SCAN_KIND_HEARD << 5 | c->names);
-    c->b[7] = c->listen_pct;
+    c->b[6] = (uint8_t)(SCAN_KIND_HITS << 5 | c->names);
+    c->b[7] = (uint8_t)(c->listen_pct | (c->bitmap ? 0x80 : 0));
+    c->bitmap = false;
     c->emit(c->b, (uint8_t)c->n);
     c->n = SCAN_HEARD_HDR;
     c->names = 0;
@@ -293,8 +320,73 @@ static void chunk_entry(chunk_t *c, int i, uint8_t v)
     c->b[c->n++] = v;
 }
 
+// Whether the scan was listening all through a..b, as far as this button knows: its own stops are known (to within
+// a pass of the game loop, taken the safe way); the radio's time on connection events and adverts isn't, so a miss
+// in a listened window can still be one of those (design/locating.md).
+static bool listened(uint32_t a, uint32_t b)
+{
+    if (s_off && (int32_t)(s_off_from - b) <= 0) return false;
+    for (int k = 0; k < GAPS && k < s_gap_n; k++)
+        if ((int32_t)(s_gap_a[k] - b) <= 0 && (int32_t)(s_gap_b[k] - a) >= 0) return false;
+    return true;
+}
+
+static void listen_track(bool listening, uint32_t t)
+{
+    if (!listening && !s_off) {
+        s_off = true;
+        s_off_from = s_seen_at ? s_seen_at : t;  // (from the pass before: it may have stopped just after it)
+    } else if (listening && s_off) {
+        s_off = false;
+        int k = s_gap_n++ % GAPS;
+        s_gap_a[k] = s_off_from;
+        s_gap_b[k] = t;
+    }
+    s_seen_at = t;
+}
+
+// Interval worked out again (slowed to a multiple, most likely): nothing expected until it's known.
+static void iv_reset(dev_t *d)
+{
+    d->gmin = d->gmin_prev = d->iv = 0;
+    d->gn = 0;
+    d->due = 0;
+    d->n_miss = d->loud_miss = 0;
+}
+
+// Closed windows of slow devices: no hit in one (a hit moves the next due time on) is a miss if the scan was
+// listening all through it, otherwise unknown.
+static void windows(uint32_t t)
+{
+    for (int i = 0; i < DEVS; i++) {
+        dev_t *d = &s_dev[i];
+        taskENTER_CRITICAL(&s_mux);
+        if (d->used && d->due && d->iv >= SLOW_MS) {
+            for (int guard = 0; guard < 4; guard++) {
+                uint32_t half = WIN_MS + WIN_GROW_MS * d->n_miss, a = d->due - half, b = d->due + half + 10;
+                if ((int32_t)(t - b) <= 0) break;
+                d->due += d->iv;
+                if (!listened(a, b)) continue;  // unknown
+                if (++d->n_miss >= MISS_MAX) { d->due = 0; break; }
+                if (d->last_rssi >= LOUD_DBM && d->loud_miss < 2) {
+                    if (++d->loud_miss >= 2) { iv_reset(d); break; }
+                    continue;
+                }
+                if (d->miss_win < 127) d->miss_win++;
+            }
+        }
+        taskEXIT_CRITICAL(&s_mux);
+    }
+}
+
 void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool listening, scan_emit_fn emit)
 {
+    uint32_t t = ms_now();  // (the adverts' clock)
+    listen_track(listening && s_scanning, t);
+    if (s_scanning && t - s_eval_at >= EVAL_MS) {
+        s_eval_at = t;
+        windows(t);
+    }
     uint32_t dt = s_tick_at ? now - s_tick_at : 0;
     s_tick_at = now;
     if (!s_report || !s_scanning || !allowed || !me) {
@@ -310,6 +402,7 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool li
     static chunk_t c;  // (static: the game loop is the only caller)
     c.n = SCAN_HEARD_HDR;
     c.names = c.sent = 0;
+    c.bitmap = false;
     c.me = me;
     c.net_ms = net_ms;
     c.emit = emit;
@@ -340,21 +433,52 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool li
         put++;
     }
 
-    // Entries: every device heard this period.
+    // Entries: every device with news this period: heard (its loudest, and whether more than once), or missed (how
+    // many due adverts, while listening). A fast device has missed when a whole period that should have had two or
+    // more of its adverts had none (unless its last was loud: then it's a sign the interval changed).
+    static uint8_t ent_slot[DEVS], ent_val[DEVS];
+    int ne = 0, top = -1;
     for (int i = 0; i < DEVS; i++) {
         dev_t *d = &s_dev[i];
         if (!d->used) continue;
         taskENTER_CRITICAL(&s_mux);
-        uint8_t n_win = d->n_win;
+        uint8_t n_win = d->n_win, miss = d->miss_win;
         int8_t peak = d->peak;
         d->n_win = 0;
+        d->miss_win = 0;
+        if (!n_win && d->iv && d->iv < SLOW_MS && t - d->last_ms < ACTIVE_MS) {
+            uint32_t expect = (span * c.listen_pct / 100 + d->iv / 2) / d->iv;
+            if (expect >= 2) {
+                if (d->last_rssi >= LOUD_DBM) {
+                    if (++d->loud_miss >= 2) iv_reset(d);
+                } else miss = (uint8_t)(expect > 127 ? 127 : expect);
+            }
+        } else if (n_win && d->iv && d->iv < SLOW_MS) d->loud_miss = 0;
         taskEXIT_CRITICAL(&s_mux);
-        if (!n_win) continue;
-        uint8_t cnt = n_win >= 5 ? 3 : n_win >= 3 ? 2 : n_win - 1;
-        chunk_entry(&c, i, (uint8_t)(scan_rssi_bin(peak) << 2 | cnt));
+        if (!n_win && !miss) continue;
+        ent_slot[ne] = (uint8_t)i;
+        ent_val[ne++] = n_win ? (uint8_t)(0x80 | (n_win > 1 ? 0x40 : 0) | scan_rssi_bin(peak)) : miss;
+        top = i;
     }
-    // Always at least one item a period, even empty: it carries the listening time, and the others tell "nothing
-    // heard" from "not arriving".
+    // A bitmap of the slots with news and a byte each, or a slot number and a byte each: whichever is shorter (the
+    // bitmap only when it fits in this item).
+    int nb = top / 8 + 1, bm_len = 1 + nb + ne;
+    if (ne && bm_len < 2 * ne && c.n + bm_len <= SCAN_ITEM_MAX) {
+        uint8_t *p = c.b + c.n;
+        p[0] = (uint8_t)nb;
+        memset(p + 1, 0, nb);
+        for (int k = 0; k < ne; k++) {
+            p[1 + ent_slot[k] / 8] |= (uint8_t)(1u << (ent_slot[k] % 8));
+            p[1 + nb + k] = ent_val[k];
+        }
+        c.n += bm_len;
+        c.bitmap = true;
+        chunk_flush(&c);
+    } else {
+        for (int k = 0; k < ne; k++) chunk_entry(&c, ent_slot[k], ent_val[k]);
+    }
+    // Always at least one item a period, even with no news: it carries the listening time, and the others tell
+    // "nothing to say" from "not arriving".
     if (c.n > SCAN_HEARD_HDR || !c.sent) chunk_flush(&c);
 }
 
@@ -398,8 +522,9 @@ void scan_take(const uint8_t *item, uint8_t n)
 {
     if (n < SCAN_ITEM_HDR || !SCAN_ITEM_NAMES(item)) return;
     int kind = SCAN_ITEM_KIND(item), names = SCAN_ITEM_NAMES(item);
-    if (kind != SCAN_KIND_DEVICES && kind != SCAN_KIND_HEARD) return;
-    int hdr = kind == SCAN_KIND_HEARD ? SCAN_HEARD_HDR : SCAN_ITEM_HDR, len = kind == SCAN_KIND_HEARD ? SCAN_NAME2_LEN : SCAN_NAME_LEN;
+    if (kind != SCAN_KIND_DEVICES && kind != SCAN_KIND_HEARD && kind != SCAN_KIND_HITS) return;
+    bool v2 = kind != SCAN_KIND_DEVICES;
+    int hdr = v2 ? SCAN_HEARD_HDR : SCAN_ITEM_HDR, len = v2 ? SCAN_NAME2_LEN : SCAN_NAME_LEN;
     if (hdr + names * len > n) return;
     cache_t *c = cache_for(rd16(item + 1), ms_now());
     if (!c) return;

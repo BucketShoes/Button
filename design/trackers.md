@@ -41,11 +41,11 @@ hear.
   each).
 - **Slots are reused** when a device hasn't been heard for a minute (or 15 s if all 256 are busier than that), so
   the rotating addresses of phones don't fill the table.
-- **Each period (1 s by default) a button sends every device it heard in it** (from 2026-12-09; before, only what
-  changed): the period's loudest reading, in the scan log's bins, and how many adverts (1, 2, 3–4, 5+). However
-  fast a device advertises, it's one entry a period. Every item also says how much of the period the scanner was
-  listening (not held for a Coded scan, a connect attempt or FTM), so a device with no entry wasn't heard while the
-  button was listening. A period with nothing heard still sends an item (8 bytes).
+- **Each period (1 s by default) a button sends every device it has news of** (from 2026-12-10): heard (the loudest,
+  and whether more than once) or missed (adverts that were due while the scan was listening, and didn't come). No
+  entry is no news. Every item also says how much of the period the scan was listening (not held for a Coded scan,
+  a connect attempt or FTM), for the devices the button has no timing for. A period with no news still sends an item
+  (8 bytes). (2026-12-09 only: every device heard, with a count, and no misses; before that, only what changed.)
 - **The advert interval:** each button estimates each device's, from the shortest gap between its adverts over
   the last 8–16 (adverts closer than 15 ms are one advert, heard on two channels), and sends it in the device's
   name record, again whenever it changes by about 12 %. With it, the page knows how many adverts each node should

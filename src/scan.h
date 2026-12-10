@@ -4,9 +4,12 @@
 // the address until the slot is reused, so a report entry is 2 bytes (index, value), and the address goes in a
 // name record (9 bytes) only when the slot is taken, when its advert interval changes, and now and then after
 // (for anyone who missed it).
-// Each report period the button sends every device it heard in that period (its loudest and how many adverts),
-// and how much of the period it was listening: a device not in a period's report wasn't heard, so the page can
-// count the adverts it expected and didn't get. However fast a device advertises, it's one entry per period.
+// Each report period the button sends every device it has news of: heard (its loudest, and whether more than once),
+// or missed: an advert was due (the button keeps each device's interval and when it last heard it) and the scan
+// was listening all through its window, but it didn't come. A device with no entry had no news: nothing was due,
+// or the scan was stopped when it was. Each item also says how much of the period the scan was listening, for the
+// devices this button has no timing for (never heard, or not lately). However fast a device advertises, it's one
+// entry per period.
 // ble.c calls scan_seen from the host task for every advert heard; the game loop (mesh.c) calls the rest.
 #pragma once
 #include <stdbool.h>
@@ -28,7 +31,14 @@ enum {
 // Report item, as carried in a scan frame (and as kept in the relay ring):
 //   u8 len (the bytes after it), u16 origin, u8 seq, u16 time (network ms / 100, low 16 bits: the end of the
 //   period), u8 kind and names (bits 0-4 names, 5-7 the item's kind: SCAN_KIND_*), then by kind:
-//   - SCAN_KIND_HEARD (sent from 2026-12-09): u8 listening (0-100 % of the period), names x (u8 index, u8 info:
+//   - SCAN_KIND_HITS (sent from 2026-12-10): u8 bits 0-6 listening (0-100 % of the period; only the scan's own
+//     stops are known, not the radio's time on connection events and adverts), bit 7 the entries are a bitmap;
+//     names as SCAN_KIND_HEARD's; then the entries: either a list to the end of u8 index, u8 value, or (bit 7) u8 nb,
+//     u8[nb] bitmap of the indexes with news (bit k of byte j: index 8j + k), and a u8 value each in index order.
+//     A value: bit 7 set: heard: bits 0-5 the loudest (scan_rssi_bin), bit 6 more than once; bit 7 clear: missed,
+//     bits 0-6 how many due adverts didn't come while it was listening. Misses straight after a loud hit aren't
+//     sent (they're errors, and say the interval may have changed);
+//   - SCAN_KIND_HEARD (sent 2026-12-09 only): u8 listening (0-100 % of the period), names x (u8 index, u8 info:
 //     bits 0-1 address type, 2-7 kind; u8[6] address; u8 advert interval: scan_iv_code), then entries to the end:
 //     u8 index, u8 value (bits 2-7 the period's loudest, as scan_rssi_bin; bits 0-1 the adverts: 1, 2, 3-4, 5+);
 //     every device heard in the period, none for one that wasn't;
@@ -45,6 +55,7 @@ enum {
 #define SCAN_KIND_DEVICES 0
 #define SCAN_KIND_RANGES 1
 #define SCAN_KIND_HEARD 2
+#define SCAN_KIND_HITS 3
 #define SCAN_ITEM_KIND(item) ((item)[6] >> 5)
 #define SCAN_ITEM_NAMES(item) ((item)[6] & 31)
 
