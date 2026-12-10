@@ -53,6 +53,8 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "hal/gpio_ll.h"
+#include "hal/wdt_hal.h"
+#include "soc/rtc.h"
 #include "soc/gpio_struct.h"
 
 #include "audio.h"
@@ -1942,6 +1944,7 @@ static void batt_check_rest(uint32_t now)
 //   overdischarge  USB appearing only: no timer, no press (the pull-ups are off too)
 // BOOT (IO9) isn't an LP pin, so it can't wake deep sleep.
 static void sleep_now(deep_t kind, bool back);
+static void lp_wdt_set(bool on);
 static void deep_sleep(deep_t kind)
 {
     if (kind == DEEP_DEAD && over_confirmed()) kind = DEEP_OVER;  // (see OVER_CONFIRM_N)
@@ -2037,6 +2040,7 @@ static void sleep_now(deep_t kind, bool back)
             esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS : DEAD_CHECK_MS) * 1000);
         if (kind == DEEP_LOW) esp_sleep_enable_timer_wakeup((uint64_t)LOW_DEEP_CHECK_MS * 1000);
     }
+    lp_wdt_set(false);  // (it would cut the deep sleep short)
     esp_deep_sleep_start();
 }
 
@@ -2068,6 +2072,30 @@ static int batt_deep(bool off)
 // return at once ("already peek"), so nothing was powered or shown and it went back to sleep when let go (since
 // 43486d8, 2026-11-22; startup-fault-investigation-notes.md, open item 2).
 static bool s_pwr_unset;
+// The LP watchdog (RWDT), armed while on, peeking or auto-off, fed every loop pass (the loop runs at least once a
+// second then): a button whose loop stops for LP_WDT_MS is reset, light sleep included (the timer groups' watchdogs
+// stop with the clocks; 2026-12-10 one froze 12 min into light sleep, deaf to taps, and stayed so for 10 min until
+// a replug). Its reset keeps RTC RAM, so the diag record says where it stopped. Off, the loop sleeps up to an hour:
+// not armed. (IDF arms it around each light sleep's entry and exit only when it isn't already enabled.)
+#define LP_WDT_MS 15000
+static bool s_lp_wdt;
+static void lp_wdt_set(bool on)
+{
+    wdt_hal_context_t w = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&w);
+    if (on && !s_lp_wdt) {
+        wdt_hal_init(&w, WDT_RWDT, 0, false);
+        wdt_hal_config_stage(&w, WDT_STAGE0, (uint32_t)((uint64_t)LP_WDT_MS * rtc_clk_slow_freq_get_hz() / 1000),
+                             WDT_STAGE_ACTION_RESET_SYSTEM);
+        wdt_hal_enable(&w);
+    } else if (!on && s_lp_wdt) {
+        wdt_hal_disable(&w);
+    }
+    s_lp_wdt = on;
+    if (on) wdt_hal_feed(&w);
+    wdt_hal_write_protect_enable(&w);
+}
+
 static void power_set(pwr_t to, uint32_t now)
 {
     if (to == s_pwr && !s_pwr_unset) return;
@@ -4313,6 +4341,7 @@ void app_main(void)
                                             (s_pwr_en_level ? DIAG_F_PWREN : 0) | (s_last_sound == now ? DIAG_F_AUDIO : 0) |
                                             (s_radio ? DIAG_F_RADIO : 0) | (s_usb_lock_held ? DIAG_F_USB_LOCK : 0) |
                                             (usb_serial_jtag_is_connected() ? DIAG_F_USB_HOST : 0)));
+        lp_wdt_set(s_pwr != PWR_OFF);
         int test = diag_test_take();
         if (test) diag_test_run(test);
     }
