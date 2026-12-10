@@ -482,7 +482,8 @@ static void adv_configure(void)
     p.tx_power = pwr;
     p.sid = ADV_LEGACY;
     s_adv_period_ms[ADV_LEGACY] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;  // mean interval + mean 0-10 ms delay
-    int rc = ble_gap_ext_adv_configure(ADV_LEGACY, &p, NULL, gap_event, NULL);
+    int8_t sel_legacy = 127, sel_coded = 127;  // the power the controller chose for each set (HCI's answer)
+    int rc = ble_gap_ext_adv_configure(ADV_LEGACY, &p, &sel_legacy, gap_event, NULL);
     if (rc) {
         ESP_LOGE(TAG, "legacy adv configure: %d", rc);
         return;
@@ -511,11 +512,12 @@ static void adv_configure(void)
     p.tx_power = pwr;
     p.sid = ADV_CODED;
     s_adv_period_ms[ADV_CODED] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;
-    rc = ble_gap_ext_adv_configure(ADV_CODED, &p, NULL, gap_event, NULL);
+    rc = ble_gap_ext_adv_configure(ADV_CODED, &p, &sel_coded, gap_event, NULL);
     if (rc) {
         ESP_LOGE(TAG, "coded adv configure: %d", rc);
         return;
     }
+    ESP_LOGI(TAG, "adv tx power: asked %d dBm, set to %d (legacy) and %d (Coded)", pwr, sel_legacy, sel_coded);
     f.name = r.name;
     f.name_len = r.name_len;
     f.name_is_complete = 1;
