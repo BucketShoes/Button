@@ -39,6 +39,12 @@ time and a list of nodes every node works out the same way.
   link (the low-power timer drifts while it's off), and nodes are usually still being put in place then. So a node
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
   it has 3 links and isn't still searching for more (the Coded scan or a connect attempt), or 60 s.
+- **No Wi-Fi at all before the mesh forms:** the Wi-Fi driver isn't even initialised (`esp_wifi_init`, which ties
+  it into light sleep) until the mesh has 3 links and 1 s more, or 30 s after boot (`wifi_gate` in `mesh.c`). It
+  used to be initialised at radio start and left stopped; both core dumps of 2026-12-10 (059a, 1052) were IDF's
+  `vTaskStepTick` assert after an automatic light sleep ran past its wake time, every few seconds after a start, in
+  that state (Espressif's advisory AR2024-006 describes resets from Wi-Fi initialised but not started with auto
+  light sleep on the C6, in older IDF versions). Whether this stops them is to be seen on the buttons.
 - **Per node:** Wi-Fi is started 300 ms before its first turn in a round and stopped after its last; as a responder
   its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
   150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and

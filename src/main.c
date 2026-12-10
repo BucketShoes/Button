@@ -3785,8 +3785,7 @@ static void radio_start(void)
     else default_name(name, sizeof name);
     ESP_LOGI(TAG, "radio on (%s)", PWR_NAME[s_pwr]);
     diag_radio(DIAG_RADIO_START);  // (arms the guard: see diag.h)
-    ble_init(name);
-    ftm_init();
+    ble_init(name);  // (Wi-Fi, for FTM, waits for the mesh: wifi_gate in mesh.c)
     slog_init();
     scan_apply();
     diag_radio(DIAG_RADIO_MESH);
