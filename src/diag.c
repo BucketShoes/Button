@@ -5,6 +5,9 @@
 #include <string.h>
 #include "esp_attr.h"
 #include "esp_brownout.h"
+#include "esp_core_dump.h"
+#include "esp_flash.h"
+#include "esp_partition.h"
 #include "esp_task_wdt.h"
 #include "esp_log.h"
 #include "esp_private/esp_clk.h"
@@ -70,6 +73,7 @@ _Static_assert(offsetof(diag_t, ev) == 16 && offsetof(diag_t, hb) == 400 && offs
 static RTC_NOINIT_ATTR diag_t s_diag;
 static bool s_persist;
 static esp_timer_handle_t s_guard;
+static uint32_t s_boot_count;  // (diag_init)
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static const uint32_t HANG_REGS[8] = {
@@ -135,6 +139,7 @@ void diag_init(int reset_reason, uint32_t boot_count)
     s_persist = reset_reason == ESP_RST_BROWNOUT || reset_reason == ESP_RST_PANIC || reset_reason == ESP_RST_INT_WDT ||
                 reset_reason == ESP_RST_TASK_WDT || reset_reason == ESP_RST_WDT;
     s_diag.boot_reset = (uint32_t)reset_reason;
+    s_boot_count = boot_count;
     s_diag.hb.step = 0;
     diag_ev(DEV_BOOT, (uint8_t)reset_reason, (uint16_t)boot_count);
     esp_brownout_register_callback(diag_bod);
@@ -157,23 +162,87 @@ typedef struct {
 } fault_t;
 
 // Core dumps: the coredump partition holds one, and every panic used to erase and rewrite it (64 KB) with no
-// limit. Now only the first DUMP_MAX since the last clear are written (the first is the one that shows how a
-// fault started); after that the guard and the task watchdog reset the same way, with the same reset reason,
-// but without a dump. Counted in NVS ("cd") at the start after each such reset; diag_clear resets the count (the
-// dump itself stays until the next one overwrites it).
+// limit. Now only the first DUMP_MAX since the last clear are written by the guard (the first is the one that shows
+// how a fault started); after that it resets the same way, with the same reset reason, but without a dump. Counted
+// in NVS ("cd") at the start after each such reset; diag_clear resets the count (the dump itself stays until the
+// next one overwrites it). Other panics (an assert, a bad access) still write one each, over whatever was there.
+//
+// The task watchdog keeps its own: its first dump since the last clear is copied, at the next start, from the
+// coredump partition to the "wdtdump" partition (WDT_HDR bytes of header, then the dump image as the coredump
+// partition holds it), where later panics don't reach it. Until that copy is there, the watchdog writes a dump each
+// time; once it is, it resets without one. Read it with esptool read-flash 0x610000 0x10000 and skip the header.
 #define DUMP_MAX 1
-static bool s_dump_ok = true;
+#define WDT_DUMP_SUBTYPE 0x43
+#define WDT_DUMP_MAGIC 0xD0D7A5C1u
+#define WDT_MARK 0x7D0D7A5Eu
+#define WDT_HDR 16
+typedef struct {
+    uint32_t magic, size, lp_ms, boot;  // boot: the boot count of the start that copied it
+} wdt_hdr_t;
+static bool s_dump_ok = true;      // the guard may write a dump
+static bool s_wdt_dump_ok = true;  // the task watchdog may write one (its own copy is still empty)
+static RTC_NOINIT_ATTR uint32_t s_wdt_mark;  // WDT_MARK: the watchdog's reset wrote a dump (copied at the next start)
+
+static const esp_partition_t *wdt_part(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)WDT_DUMP_SUBTYPE, "wdtdump");
+}
+
+static bool wdt_kept(const esp_partition_t *p)
+{
+    wdt_hdr_t h;
+    return p && esp_partition_read(p, 0, &h, sizeof h) == ESP_OK && h.magic == WDT_DUMP_MAGIC;
+}
+
+// The dump the watchdog's reset just wrote, into its own partition: the data first, the header last, so a copy cut
+// short doesn't read as kept.
+static bool wdt_copy(const esp_partition_t *p)
+{
+    size_t addr = 0, size = 0;
+    if (esp_core_dump_image_check() != ESP_OK || esp_core_dump_image_get(&addr, &size) != ESP_OK || !size ||
+        size > p->size - WDT_HDR) {
+        ESP_LOGW(TAG, "task watchdog reset: no usable core dump to keep");
+        return false;
+    }
+    uint32_t span = (WDT_HDR + size + 4095) & ~4095u;
+    if (esp_partition_erase_range(p, 0, span) != ESP_OK) return false;
+    uint8_t *buf = malloc(1024);
+    if (!buf) return false;
+    bool ok = true;
+    for (size_t off = 0; ok && off < size; off += 1024) {
+        size_t n = size - off < 1024 ? size - off : 1024;
+        ok = esp_flash_read(NULL, buf, addr + off, n) == ESP_OK && esp_partition_write(p, WDT_HDR + off, buf, n) == ESP_OK;
+    }
+    free(buf);
+    wdt_hdr_t h = {.magic = WDT_DUMP_MAGIC, .size = (uint32_t)size, .lp_ms = lp_ms(), .boot = s_boot_count};
+    if (ok) ok = esp_partition_write(p, 0, &h, sizeof h) == ESP_OK;
+    ESP_LOGW(TAG, "task watchdog reset: core dump (%u bytes) %s", (unsigned)size, ok ? "kept in wdtdump" : "copy FAILED");
+    return ok;
+}
+
 static void dump_count(void)
 {
     int r = (int)s_diag.boot_reset;
     uint8_t n = 0;
     config_blob_load("cd", &n, 1);
-    if ((r == ESP_RST_PANIC || r == ESP_RST_TASK_WDT || r == ESP_RST_INT_WDT) && n < DUMP_MAX) {
+    if ((r == ESP_RST_PANIC || r == ESP_RST_INT_WDT) && n < DUMP_MAX) {
         n++;
         config_blob_save("cd", &n, 1);
     }
     s_dump_ok = n < DUMP_MAX;
-    if (!s_dump_ok) ESP_LOGI(TAG, "core dump already kept: later faults reset without one");
+    if (!s_dump_ok) ESP_LOGI(TAG, "core dump already kept: later guard resets go without one");
+    const esp_partition_t *p = wdt_part();
+    bool kept = wdt_kept(p);
+    if (p && !kept && r == ESP_RST_TASK_WDT && s_wdt_mark == WDT_MARK) kept = wdt_copy(p);
+    s_wdt_mark = 0;
+    s_wdt_dump_ok = p && !kept;
+    if (kept) ESP_LOGI(TAG, "task watchdog core dump already kept: later watchdog resets go without one");
+}
+
+static void wdt_dump_forget(void)
+{
+    const esp_partition_t *p = wdt_part();
+    if (p && wdt_kept(p)) esp_partition_erase_range(p, 0, 4096);
 }
 // A reset that reads as the one it stands for (as IDF's brown-out ISR does it), without a dump.
 static void IRAM_ATTR reset_no_dump(esp_reset_reason_t why)
@@ -184,7 +253,8 @@ static void IRAM_ATTR reset_no_dump(esp_reset_reason_t why)
 // IDF's task watchdog calls this (if defined) just before its panic.
 void IRAM_ATTR esp_task_wdt_isr_user_handler(void)
 {
-    if (!s_dump_ok) reset_no_dump(ESP_RST_TASK_WDT);
+    if (!s_wdt_dump_ok) reset_no_dump(ESP_RST_TASK_WDT);
+    s_wdt_mark = WDT_MARK;  // (the panic writes the dump: the next start keeps it)
 }
 
 void diag_persist(const uint8_t *wlog, size_t wlog_len)
@@ -228,6 +298,8 @@ void diag_clear(void)
     config_blob_erase("diag");  // (the single copy before the list)
     config_blob_erase("cd");
     s_dump_ok = true;  // (the dump itself is left: the next fault's overwrites it)
+    wdt_dump_forget();
+    s_wdt_dump_ok = wdt_part() != NULL;
     ESP_LOGI(TAG, "diagnostics and the fault list cleared");
 }
 
