@@ -74,3 +74,23 @@ process, C6 STA RX in modem state, MIC-error disconnects.
   so only slow mode's +6 is lost.
 - 22:04: 1052 and 3D42 on f543d000e3 (5.5.6), 059A to get aaed568e5e (5.5.1), 5DFE on 9470e3810a (no data cable).
   Mesh formed in about 20 s.
+
+## 22:30 to 23:30: the deadlock, and overnight
+
+- **Found: a mutual TX deadlock.** Under the stress test (`s1`: fast adverts, 30-50 ms button links), 059A and 1052
+  each had all 24 controller ACL buffers full of frames for the other (`acl=0`). A frame in the controller holds
+  its msys buffer, and frames over 128 B use the 24 large (320 B) ones, which the controller also needs to take
+  in a link's large packets: neither could receive, so neither could ever finish sending. Links stayed up and
+  nothing moved, for good. Any burst sets it off: a catch-up, a link going silent, a phone or PC connecting.
+  Fixed (de64e2e652, cab33e9653): at most 4 frames in flight per link and 12 in all (half the large buffers
+  stay for receiving); 30 s with no controller room or an empty pool restarts the button. With that, 5 min of
+  stress plus random restarts: pool never under 75 free, controller never under 12 free.
+- A starvation restart now keeps the game, as a watchdog reset does (a8789c29d5); the page's reboot and `r` still
+  start fresh. A restore from flash (no RTC copy) still pauses the clocks except in teams mode.
+- Still open: under stress, links fail to set up (0x23e), time out (0x208) and connects go unanswered ~10 s.
+  Overnight test to tell contention from a fault: phases with scanning/FTM on and off.
+- Serial `c`: the whole event log to every button link again (a far-behind button's catch-up, as load).
+- Overnight (scratchpad `overnight.py`, results in `logs/overnight.log`): 15 min phases, repeating: normal f7;
+  normal f0; catch-up load each minute f0; the same f7; stress f7; stress + catch-up. No restarts.
+  1052 and 3D42 (8d92dc074b, 5.5.6) take serial commands; 059A (cab33e9653, no data cable) and 5DFE
+  (9470e3810a: its port wouldn't open for flashing) only get the scan flags over BLE.
