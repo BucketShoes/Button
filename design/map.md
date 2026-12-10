@@ -40,7 +40,8 @@ time and a list of nodes every node works out the same way.
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
   it has 3 links and isn't still searching for more (the Coded scan or a connect attempt), or 60 s.
 - **No Wi-Fi at all before the mesh forms:** the Wi-Fi driver isn't even initialised (`esp_wifi_init`, which ties
-  it into light sleep) until the mesh has 3 links and 1 s more, or 30 s after boot (`wifi_gate` in `mesh.c`). It
+  it into light sleep) until the mesh has 3 links and 1 s more, or 30 s after boot, and not at all while ranging
+  is switched off in the settings (`wifi_gate` in `mesh.c`; once set up it stays so if ranging is switched off). It
   used to be initialised at radio start and left stopped; both core dumps of 2026-12-10 (059a, 1052) were IDF's
   `vTaskStepTick` assert after an automatic light sleep ran past its wake time, every few seconds after a start, in
   that state (Espressif's advisory AR2024-006 describes resets from Wi-Fi initialised but not started with auto

@@ -279,6 +279,8 @@ void ftm_config(bool on)
     s_on = on;
 }
 
+bool ftm_enabled(void) { return s_on; }
+
 void ftm_round_at(int64_t net_ms) { s_req_at = net_ms; }
 
 // ---- ranges kept ----------------------------------------------------------------------
