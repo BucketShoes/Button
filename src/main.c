@@ -47,6 +47,7 @@
 #include "esp_rtc_time.h"
 #include "driver/usb_serial_jtag.h"
 #include "hal/usb_serial_jtag_ll.h"
+#include "esp_private/rtc_clk.h"
 #include "diag.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
@@ -1641,6 +1642,7 @@ static uint32_t s_last_sound;  // while on: the last loop pass with a sound play
 static bool s_dim, s_sparse;
 static esp_pm_lock_handle_t s_usb_lock;
 static bool s_usb_lock_held;
+static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
 
 static void startup_test(void);
 static uint16_t awake_permille(void);
@@ -1813,38 +1815,31 @@ static bool countdown_running(void)
     return s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner) && !s_cfg.count_up;
 }
 
-// USB power alone (a power bank) shouldn't keep the chip awake; a USB host (the serial console,
-// flashing) does. IDF holds its own no-light-sleep lock for as long as the host is sending USB
-// frames (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION). But light sleep takes the USB pad down, so a host
-// only gets to enumerate if the chip stays awake for a moment first. While on (or peeking) this
-// lock gives it USB_PLUG_MS after a boot, after turning on with USB there, and after USB power
-// appears; a BOOT press gives USB_BOOT_PRESS_MS. While off (or auto-off) it never holds.
-#define USB_PLUG_MS       30000
-#define USB_BOOT_PRESS_MS (5 * 60 * 1000)
-static uint32_t s_usb_enum_until;
-static bool s_usb_seen;
-static bool usb_lock_mode(void) { return s_pwr == PWR_ON || s_pwr == PWR_PEEK; }
-
-static void usb_enum_window(uint32_t now, uint32_t ms)
-{
-    if ((int32_t)(s_usb_enum_until - (now + ms)) >= 0) return;  // a longer window is already open
-    s_usb_enum_until = now + ms;
-    ESP_LOGI(TAG, "USB: staying awake %lu s for a host to connect", (unsigned long)(ms / 1000));
-}
-
+// USB power keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on,
+// peeking or auto-off; switched off it never does. IDF's own lock (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION) wasn't
+// enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
+// and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
+// and it lets go of both its lock and the BBPLL. The CPU's next drop to 40 MHz then turns the BBPLL off, the USB
+// block stops, it never sees another frame, and the port is dead until a replug (2026-12-10: ports died seconds
+// to minutes after plugging in or opening them, every button). The BBPLL count is IDF's (esp_private/rtc_clk.h);
+// its tick hook changes it from an interrupt, so ours is changed with interrupts off.
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
-    if (usb && !s_usb_seen && usb_lock_mode()) usb_enum_window(now, USB_PLUG_MS);
     s_usb_seen = usb;
-    bool want = usb_lock_mode() && usb && (int32_t)(s_usb_enum_until - now) > 0;
+    bool want = usb && s_pwr != PWR_OFF;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
     diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
+    ESP_LOGI(TAG, "USB: %s", want ? "staying awake (USB power)" : "light sleep allowed again");
     if (want) esp_pm_lock_acquire(s_usb_lock);
-    else esp_pm_lock_release(s_usb_lock);
+    portDISABLE_INTERRUPTS();
+    if (want) rtc_clk_bbpll_add_consumer();
+    else rtc_clk_bbpll_remove_consumer();
+    portENABLE_INTERRUPTS();
+    if (!want) esp_pm_lock_release(s_usb_lock);
 }
 
 // PWR_EN also closes QBAT1, the charger's (TP4057 on VSYS) only full path into the cell: with it open the
@@ -2129,7 +2124,6 @@ static void power_set(pwr_t to, uint32_t now)
             AUDIO_PLAY(SLOT_EVENT, SND_BATT);
         } else {
             if (from != PWR_AUTO) startup_test();  // back from auto-off: as if it had stayed on
-            if (on_usb()) usb_enum_window(now, USB_PLUG_MS);
             activity(now);
             s_next_batt_warn = now;
         }
@@ -3834,6 +3828,37 @@ static void over_wake(bool by_usb)
     sleep_now(DEEP_OVER, true);
 }
 
+// Serial commands on the USB console, for testing without the page. A line "f<0-7>" sets the scan flags
+// (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "r" restarts. Polled from the
+// game loop, straight from the USB block's receive FIFO (the console has no driver installed to read it).
+static void serial_cmd_poll(uint32_t now)
+{
+    static char line[16];
+    static int n;
+    uint8_t c;
+    while (usb_serial_jtag_ll_rxfifo_data_available() && usb_serial_jtag_ll_read_rxfifo(&c, 1) == 1) {
+        if (c != '\r' && c != '\n') {
+            if (n < (int)sizeof line - 1) line[n++] = (char)c;
+            continue;
+        }
+        line[n] = 0;
+        int len = n;
+        n = 0;
+        if (!len) continue;
+        if (line[0] == 'f' && line[1] >= '0' && line[1] <= '7' && !line[2]) {
+            config_t cfg = s_cfg;
+            cfg.scan_flags = (uint8_t)(line[1] - '0');
+            ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
+            apply_config(&cfg, now);
+        } else if (!strcmp(line, "r")) {
+            ESP_LOGW(TAG, "serial: restart");
+            esp_restart();
+        } else {
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), r restart", line);
+        }
+    }
+}
+
 void app_main(void)
 {
     s_reset_reason = (uint8_t)esp_reset_reason();
@@ -4104,7 +4129,6 @@ void app_main(void)
                 boot_skip_press = s_in[IN_BOOT].press_ms;  // that press only stops the clip
             }
             else if (e > 0 && i == IN_BOOT && s_pwr != PWR_OFF) AUDIO_PLAY(SLOT_DIAG, SND_OFF_WARN);
-            if (e > 0 && i == IN_BOOT && on_usb() && s_pwr != PWR_OFF) usb_enum_window(now, USB_BOOT_PRESS_MS);
             if (e < 0 && i == IN_BOOT && s_boot_off_done != s_in[IN_BOOT].press_ms) audio_stop(SLOT_DIAG);
         }
         // BOOT held: "HoLd" / "oFF" with a falling tone, off at 3 s (no need to
@@ -4234,6 +4258,7 @@ void app_main(void)
             if (s_periph_on || s_usb) s_vbus_mv = sense_vbus_mv();
         }
         usb_lock_update(now);
+        serial_cmd_poll(now);
         if (s_pwr == PWR_OFF) power_tick_off(now);
         else if (s_pwr == PWR_AUTO) power_tick_auto(now);
         else power_tick_on(now);

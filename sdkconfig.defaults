@@ -52,6 +52,9 @@ CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=9
 CONFIG_BT_NIMBLE_GATT_MAX_PROCS=8
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+# NimBLE logs warnings and errors only: at info it logged every GATT procedure (each notify and write), lines a
+# second per link, burying the firmware's own log on the USB console.
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 # NimBLE's own connection re-attempt off: it re-advertises after a failed incoming connection from a copy of one
 # advert set's data, through an mbuf it doesn't check (NULL when the pool is short: a crash in ble_gap_ext_adv_set_data,
 # seen 2026-12-09 while a network formed), and it only knows one of our sets. ble.c re-advertises itself.
