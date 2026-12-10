@@ -182,6 +182,11 @@ typedef struct {
 static bool s_dump_ok = true;      // the guard may write a dump
 static bool s_wdt_dump_ok = true;  // the task watchdog may write one (its own copy is still empty)
 static RTC_NOINIT_ATTR uint32_t s_wdt_mark;  // WDT_MARK: the watchdog's reset wrote a dump (copied at the next start)
+// The checksum (its last 4 bytes) of the dump the coredump partition held at the last start: a watchdog reset's
+// dump is copied only if the one there now is new, so a dump write that failed doesn't pass the one before it (an
+// assert's, say) off as the watchdog's. (A watchdog panic records no reason text to tell them apart by.)
+#define SEEN_CHECK 0x5EE4D0C5u
+static RTC_NOINIT_ATTR uint32_t s_dump_seen, s_dump_seen_check;
 
 static const esp_partition_t *wdt_part(void)
 {
@@ -192,6 +197,21 @@ static bool wdt_kept(const esp_partition_t *p)
 {
     wdt_hdr_t h;
     return p && esp_partition_read(p, 0, &h, sizeof h) == ESP_OK && h.magic == WDT_DUMP_MAGIC;
+}
+
+static uint32_t dump_sum(void)
+{
+    size_t addr = 0, size = 0;
+    uint32_t sum = 0;
+    if (esp_core_dump_image_get(&addr, &size) != ESP_OK || size < 8 || esp_flash_read(NULL, &sum, addr + size - 4, 4) != ESP_OK)
+        return 0;
+    return sum ? sum : 1;
+}
+
+static void dump_seen_note(uint32_t sum)
+{
+    s_dump_seen = sum;
+    s_dump_seen_check = sum ^ SEEN_CHECK;
 }
 
 // The dump the watchdog's reset just wrote, into its own partition: the data first, the header last, so a copy cut
@@ -233,8 +253,14 @@ static void dump_count(void)
     if (!s_dump_ok) ESP_LOGI(TAG, "core dump already kept: later guard resets go without one");
     const esp_partition_t *p = wdt_part();
     bool kept = wdt_kept(p);
-    if (p && !kept && r == ESP_RST_TASK_WDT && s_wdt_mark == WDT_MARK) kept = wdt_copy(p);
+    uint32_t sum = dump_sum();
+    bool fresh = sum && (s_dump_seen_check != (s_dump_seen ^ SEEN_CHECK) || sum != s_dump_seen);
+    if (p && !kept && r == ESP_RST_TASK_WDT && s_wdt_mark == WDT_MARK) {
+        if (fresh) kept = wdt_copy(p);
+        else ESP_LOGW(TAG, "task watchdog reset: its core dump wasn't written (the partition holds the one before)");
+    }
     s_wdt_mark = 0;
+    dump_seen_note(sum);
     s_wdt_dump_ok = p && !kept;
     if (kept) ESP_LOGI(TAG, "task watchdog core dump already kept: later watchdog resets go without one");
 }
@@ -300,6 +326,7 @@ void diag_clear(void)
     s_dump_ok = true;  // (the dump itself is left: the next fault's overwrites it)
     wdt_dump_forget();
     s_wdt_dump_ok = wdt_part() != NULL;
+    dump_seen_note(dump_sum());
     ESP_LOGI(TAG, "diagnostics and the fault list cleared");
 }
 
