@@ -239,8 +239,14 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 - **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
 - **Scan reports:** report items, each starting with its own length, as many as fit: `u8 len` (the bytes after it),
   `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8` kind and names (bits
-  0–4 the number of names, 5–7 the kind: 2 devices heard, 1 FTM ranges, 0 devices from buttons before
-  2026-12-09). A devices-heard item (kind 2) then has `u8` listening (0–100 % of the period), that many name
+  0–4 the number of names, 5–7 the kind: 3 hits and misses, 1 FTM ranges; 2 and 0 from older buttons).
+  A hits-and-misses item (kind 3, from 2026-12-10) has `u8`: bits 0–6 listening (0–100 % of the period, as far as
+  the button knows: its own scan stops), bit 7 the entries are a bitmap; name records as kind 2's; then either a
+  list of `u8 index, u8 value` to the end, or (bit 7) `u8 nb`, `u8[nb]` bitmap of the indexes with news (bit k of
+  byte j: index 8j + k) and a `u8 value` per set bit in index order, whichever is shorter. A value with bit 7 set
+  is a hit: bits 0–5 the loudest, in the scan log's bins, bit 6 more than once; bit 7 clear is a miss: bits 0–6
+  how many due adverts didn't come while the scan was listening (`design/locating.md`). A device with no entry
+  had no news. A devices-heard item (kind 2, sent 2026-12-09 only) has `u8` listening (0–100 % of the period), that many name
   records (`u8 index, u8 info` (bits 0–1 the address type, 2–7 the kind: 0 unknown, 1 iTag, 2 button, 3 Apple,
   4 Samsung, 5 Microsoft, 6 Google, 7 something else with a name), `u8[6] address` as on air, least significant
   byte first, `u8` advert interval: 0 not known, else 20 ms × 1.03^(code − 1)), then entries to the end:
