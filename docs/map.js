@@ -227,13 +227,20 @@ const map = (() => {
       if (hint) {
         if (p.mode === PLACE_LOCKED) lockAt.set(id, hint);
         else if (!sol.has(id)) sol.set(id, { ...hint });
+      } else if (p && p.mode === PLACE_LOCKED && pos.has(id)) {
+        // Locked, but with no place this page can use (an older button keeps a latitude and longitude, and drops
+        // the x/y it's sent): it stays where it is rather than moving with the layout.
+        lockAt.set(id, { ...pos.get(id) });
       }
     }
     for (const id of [...sol.keys()]) if (!ids.includes(id)) sol.delete(id);
     // A locked node being dragged (or just dropped, until its new place comes back as an event) is held where the
     // finger has it, and everything else fits round it.
     for (const [id, q] of heldAt) {
-      if (performance.now() > q.until) heldAt.delete(id);
+      // Dropped: held until its new place comes back as an event (or a minute: it didn't), so it doesn't jump back
+      // to the old one meanwhile.
+      const p = pl.get(id), back = q.until !== Infinity && p && p.pos && Math.hypot(p.pos.x - q.x, p.pos.y - q.y) < 0.05;
+      if (performance.now() > q.until || back) heldAt.delete(id);
       else if (lockAt.has(id)) lockAt.set(id, { x: q.x, y: q.y });
     }
     for (const [id, q] of lockAt) sol.set(id, { ...q });
@@ -352,8 +359,11 @@ const map = (() => {
     const x = c.getContext("2d"), im = x.createImageData(g.nx, g.ny);
     let top = 0;
     for (const v of loc.selP) top = Math.max(top, v);
+    // Against an even spread (every cell alike: nothing known), on a log scale: so a device that could be anywhere
+    // shows nothing, rather than the whole grid at full strength.
+    const N = loc.selP.length, span = Math.log(Math.max(3, top * N));
     for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
-      const a = Math.sqrt(loc.selP[j * g.nx + i] / (top || 1)), o = ((g.ny - 1 - j) * g.nx + i) * 4;
+      const a = Math.max(0, Math.min(1, Math.log(Math.max(1e-12, loc.selP[j * g.nx + i] * N)) / span)), o = ((g.ny - 1 - j) * g.nx + i) * 4;
       im.data[o] = 255; im.data[o + 1] = 200; im.data[o + 2] = 0; im.data[o + 3] = Math.round(a * 200);
     }
     x.putImageData(im, 0, 0);
@@ -366,12 +376,28 @@ const map = (() => {
     const cx = sx(d.mx), cy = sy(d.my);
     return `<ellipse class="${cls}" cx="${cx}" cy="${cy}" rx="${k * Math.sqrt(l1) * view.scale}" ry="${k * Math.sqrt(l2) * view.scale}" transform="rotate(${-th} ${cx} ${cy})" style="fill:${col}"/>`;
   }
+  // A dot-sized symbol shaped like the device's uncertainty (locate.js, comps): two circles when it could be in either
+  // of two places (the larger, filled, is the likelier, here; the other points the way to the second place); a ring
+  // when it's somewhere round one node; otherwise an ellipse along its spread (up to 4:1), the size of a dot.
+  function symbol(d, a, col, big) {
+    const r0 = big ? 5 : 3.5, X = sx(a.x), Y = sy(a.y), c = d.comps && d.comps[0];
+    if (c && d.comps.length > 1 && d.comps[1].m >= 0.3 * c.m) {
+      const o = d.comps[1], dx = sx(o.x) - sx(c.x), dy = sy(o.y) - sy(c.y), L = Math.hypot(dx, dy) || 1, share = c.m / (c.m + o.m);
+      const r1 = r0 * (0.7 + 0.6 * share), r2 = r0 * (0.7 + 0.6 * (1 - share)), k = (r1 + r2 + 1) / L;
+      return `<circle class="mdev" cx="${X}" cy="${Y}" r="${r1.toFixed(1)}" fill="${col}"/><circle class="mdev mring2" cx="${X + dx * k}" cy="${Y + dy * k}" r="${r2.toFixed(1)}" style="stroke:${col}"/>`;
+    }
+    if (c && c.ring) return `<circle class="mdev mring2" cx="${X}" cy="${Y}" r="${r0 + 0.5}" style="stroke:${col}"/>`;
+    if (!c) return `<circle class="mdev" cx="${X}" cy="${Y}" r="${r0}" fill="${col}"/>`;
+    const m = (c.xx + c.yy) / 2, q = Math.sqrt(((c.xx - c.yy) / 2) ** 2 + c.xy * c.xy), l1 = m + q, l2 = Math.max(1e-6, m - q);
+    const asp = Math.min(4, Math.sqrt(Math.max(1, l1 / l2))), th = 0.5 * Math.atan2(2 * c.xy, c.xx - c.yy) * 180 / Math.PI;
+    return `<ellipse class="mdev" cx="${X}" cy="${Y}" rx="${(r0 * Math.sqrt(asp)).toFixed(1)}" ry="${(r0 / Math.sqrt(asp)).toFixed(1)}" transform="rotate(${(-th).toFixed(0)} ${X} ${Y})" fill="${col}"/>`;
+  }
   function drawDevices(name) {
     const kinds = el("map-dev").value;
     if (kinds === "none") return "";
-    let out = "";
-    const sd = selDev && loc.res.get(selDev);
-    if (sd && heat()) {
+    let out = "", defs = "", gid = 0;
+    const sd = selDev && loc.res.get(selDev), locators = look === "locators";
+    if (locators && sd && heat()) {
       const g = loc.grid;
       out += `<image href="${loc.heat}" x="${sx(g.x0)}" y="${sy(g.y0 + g.ny * g.cell)}" width="${g.nx * g.cell * view.scale}" height="${g.ny * g.cell * view.scale}" preserveAspectRatio="none" opacity="0.7"/>`;
     }
@@ -382,30 +408,52 @@ const map = (() => {
       if (look === "blobs") out += (d.key === selDev ? ell(d, 2.15, "mblob90", KIND_COL[d.kind] || "#999") : "") + ell(d, 1.18, "mblob", KIND_COL[d.kind] || "#999");
     }
     for (const k of [...shown.keys()]) if (!at.has(k)) shown.delete(k);
-    // The selected one's readings: a line to each node that heard it lately, opaque at the device and fading
-    // towards the node, thicker for louder; a hollow ring on each node that should have heard it and didn't.
-    if (sd && at.has(sd.key)) {
-      const a = at.get(sd.key);
-      let defs = "";
-      sd.seen.forEach(([node, dbm, age], k) => {
-        const p = pos.get(node);
-        if (!p || age > 6000) return;
-        const w = 1 + 4 * Math.max(0, Math.min(1, (dbm + 100) / 50));
-        defs += `<linearGradient id="mlg${k}" gradientUnits="userSpaceOnUse" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}"><stop offset="0" stop-color="#fd4" stop-opacity="0.95"/><stop offset="1" stop-color="#fd4" stop-opacity="0.05"/></linearGradient>`;
-        out += `<line class="mline" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p.x)}" y2="${sy(p.y)}" stroke="url(#mlg${k})" stroke-width="${w.toFixed(1)}"><title>${escHtml(name(node))}: ${dbm} dBm</title></line>`;
-      });
-      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} expected it and didn't hear it</title></circle>`; }
-      out = `<defs>${defs}</defs>` + out;
+    // A line from (x, y) towards the node at p: opacity o at the device, falling to a tenth of it by fade px, and a
+    // tenth from there to the node.
+    const line = (x, y, p, o, fade, cls, w) => {
+      const X = sx(x), Y = sy(y), NX = sx(p.x), NY = sy(p.y), L = Math.hypot(NX - X, NY - Y) || 1, f = Math.min(1, fade / L), id = `mg${gid++}`;
+      defs += `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${X}" y1="${Y}" x2="${NX}" y2="${NY}"><stop offset="0" stop-color="#fd4" stop-opacity="${o.toFixed(2)}"/><stop offset="${f.toFixed(3)}" stop-color="#fd4" stop-opacity="${(o / 10).toFixed(3)}"/><stop offset="1" stop-color="#fd4" stop-opacity="${(o / 10).toFixed(3)}"/></linearGradient>`;
+      return `<line class="${cls}" x1="${X}" y1="${Y}" x2="${NX}" y2="${NY}" stroke="url(#${id})"${w ? ` stroke-width="${w}"` : ""}/>`;
+    };
+    // Each reading counts for less as it ages (the device may have moved since), so its line fades: by about a
+    // third every 6 s. Louder readings are more opaque.
+    const strength = (dbm, age) => Math.max(0.2, Math.min(1, (dbm + 100) / 45)) * Math.exp(-age / 6000);
+    if (look === "hairy") {
+      for (const d of loc.res.values()) {
+        const a = at.get(d.key);
+        if (!a) continue;
+        for (const [node, dbm, age] of d.seen) {
+          const p = pos.get(node), o = strength(dbm, age);
+          if (p && o >= 0.04) out += line(a.x, a.y, p, o, 50, "mhair");
+        }
+        // A node that should have heard it and didn't: a short broken piece of line towards it, 20 to 30 px out.
+        for (const node of d.missed) {
+          const p = pos.get(node);
+          if (!p) continue;
+          const X = sx(a.x), Y = sy(a.y), dx = sx(p.x) - X, dy = sy(p.y) - Y, L = Math.hypot(dx, dy) || 1;
+          if (L > 32) out += `<line class="mstub" x1="${X + dx / L * 20}" y1="${Y + dy / L * 20}" x2="${X + dx / L * 30}" y2="${Y + dy / L * 30}"/>`;
+        }
+      }
     }
-    // Every device as a solid dot (so they can be counted), under the nodes (so a tap near a node is the node's).
+    // Locators: the selected device's readings as lines all the way to the nodes, thicker for louder; a hollow ring
+    // on each node that should have heard it and didn't.
+    if (locators && sd && at.has(sd.key)) {
+      const a = at.get(sd.key);
+      for (const [node, dbm, age] of sd.seen) {
+        const p = pos.get(node), o = strength(dbm, age);
+        if (p && o >= 0.04) out += line(a.x, a.y, p, Math.min(1, o * 1.2), 100000, "mline", (1 + 4 * Math.max(0, Math.min(1, (dbm + 100) / 50))).toFixed(1));
+      }
+      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} expected it and didn't hear it</title></circle>`; }
+    }
+    // Every device as a solid, dot-sized symbol (so they can be counted), under the nodes (so a tap near a node is the node's).
     for (const d of loc.res.values()) {
       const a = at.get(d.key);
       if (!a) continue;
       const col = KIND_COL[d.kind] || "#999", big = d.kind === 1;
-      out += `<g class="mdevg${d.key === selDev ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(a.x)}" cy="${sy(a.y)}" r="9"/><circle class="mdev" cx="${sx(a.x)}" cy="${sy(a.y)}" r="${big ? 5 : 3.5}" fill="${col}"/><title>${DEV_KIND[d.kind] || "?"} ${d.key}: give or take ${d.sd.toFixed(0)} m</title></g>`;
+      out += `<g class="mdevg${d.key === selDev ? " sel" : ""}" data-key="${d.key}"><circle class="mhit" cx="${sx(a.x)}" cy="${sy(a.y)}" r="9"/>${symbol(d, a, col, big)}<title>${DEV_KIND[d.kind] || "?"} ${d.key}: give or take ${d.sd.toFixed(0)} m</title></g>`;
       if (big) out += `<text class="mdevl" x="${sx(a.x) + 7}" y="${sy(a.y) + 4}">${d.key.slice(-5)}</text>`;
     }
-    return { under: out, over: "" };
+    return { under: `<defs>${defs}</defs>` + out, over: "" };
   }
 
   // ---- calibrating trackers: all of them in a sack, shaken about beside a node (or among a few) ----------------
@@ -871,7 +919,7 @@ const map = (() => {
     if (!h) return;
     if ((places().get(d.id) || {}).mode === PLACE_LOCKED) {
       setPlace(d.id, PLACE_LOCKED, { x: h.x, y: h.y });
-      h.until = performance.now() + 10000;
+      h.until = performance.now() + 60000;
     } else heldAt.delete(d.id);
   }
   function wheel(e) {
