@@ -443,6 +443,19 @@ static int set_adv_fields(uint8_t inst, const struct ble_hs_adv_fields *f, bool 
 }
 
 // Configures both sets with the current speed and name. They must not be running.
+// Stress test (serial "s1", until a restart): adverts 30-40 ms (legacy) and 100-120 ms (Coded), button links made
+// at 30-50 ms; the button links up now are dropped to be remade so. More radio events per minute for a soak.
+static bool s_stress;
+static void restart_adverts(void);
+void ble_set_stress(bool on)
+{
+    if (on == s_stress) return;
+    s_stress = on;
+    restart_adverts();
+    for (int i = 0; i < MAX_CONN; i++)
+        if (s_conn[i].used && s_conn[i].kind == LINK_BUTTON) ble_gap_terminate(s_conn[i].h, BLE_ERR_REM_USER_CONN_TERM);
+}
+
 static void adv_configure(void)
 {
     s_adv_ready = false;
@@ -463,8 +476,8 @@ static void adv_configure(void)
     p.own_addr_type = s_own_addr_type;
     p.primary_phy = BLE_HCI_LE_PHY_1M;
     p.secondary_phy = BLE_HCI_LE_PHY_1M;
-    p.itvl_min = s_slow ? BLE_GAP_ADV_ITVL_MS(2000) : BLE_GAP_ADV_ITVL_MS(100);
-    p.itvl_max = s_slow ? BLE_GAP_ADV_ITVL_MS(2500) : BLE_GAP_ADV_ITVL_MS(150);
+    p.itvl_min = s_slow ? BLE_GAP_ADV_ITVL_MS(2000) : s_stress ? BLE_GAP_ADV_ITVL_MS(30) : BLE_GAP_ADV_ITVL_MS(100);
+    p.itvl_max = s_slow ? BLE_GAP_ADV_ITVL_MS(2500) : s_stress ? BLE_GAP_ADV_ITVL_MS(40) : BLE_GAP_ADV_ITVL_MS(150);
     p.tx_power = pwr;
     p.sid = ADV_LEGACY;
     s_adv_period_ms[ADV_LEGACY] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;  // mean interval + mean 0-10 ms delay
@@ -492,8 +505,8 @@ static void adv_configure(void)
     p.own_addr_type = s_own_addr_type;
     p.primary_phy = BLE_HCI_LE_PHY_CODED;
     p.secondary_phy = BLE_HCI_LE_PHY_CODED;
-    p.itvl_min = BLE_GAP_ADV_ITVL_MS(500);  // (not used while off)
-    p.itvl_max = BLE_GAP_ADV_ITVL_MS(550);
+    p.itvl_min = s_stress ? BLE_GAP_ADV_ITVL_MS(100) : BLE_GAP_ADV_ITVL_MS(500);  // (not used while off)
+    p.itvl_max = s_stress ? BLE_GAP_ADV_ITVL_MS(120) : BLE_GAP_ADV_ITVL_MS(550);
     p.tx_power = pwr;
     p.sid = ADV_CODED;
     s_adv_period_ms[ADV_CODED] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;
@@ -710,8 +723,8 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
         .scan_window = BLE_GAP_SCAN_WIN_MS(100),
-        .itvl_min = BTN_ITVL_MIN,
-        .itvl_max = BTN_ITVL_MAX,
+        .itvl_min = s_stress ? 24 : BTN_ITVL_MIN,  // (stress: 30-50 ms)
+        .itvl_max = s_stress ? 40 : BTN_ITVL_MAX,
         .latency = BTN_LATENCY,
         .supervision_timeout = CONN_SUPERVISION,
     };

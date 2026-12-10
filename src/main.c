@@ -3893,11 +3893,14 @@ static void serial_cmd_poll(uint32_t now)
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
             s_usb_as_battery = line[1] == '0';
             ESP_LOGW(TAG, "serial: USB power %s", s_usb_as_battery ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
+        } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
+            ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
+            ble_set_stress(line[1] == '1');
         } else if (!strcmp(line, "r")) {
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, s1 BLE stress, r restart", line);
         }
     }
 }
