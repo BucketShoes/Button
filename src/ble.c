@@ -1269,7 +1269,8 @@ static void msys_sample(void)
 }
 // The host's count of free ACL buffers in the controller (NimBLE's own; host/src/ble_hs_hci.c). A frame waits in
 // the host's queues, holding msys buffers, until the controller has room for it. (A global only with
-// CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC off, ESP-IDF 5.5.2 on: -1 where it isn't one.)
+// CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC off, ESP-IDF 5.5.2 on: -1 where it isn't one.) Private, like the per-link
+// counts below: see LINK_INFLIGHT_MAX for an alternative with public API only.
 extern uint16_t ble_hs_hci_avail_pkts __attribute__((weak));
 int ble_acl_credits(void) { return &ble_hs_hci_avail_pkts ? ble_hs_hci_avail_pkts : -1; }
 
@@ -1283,6 +1284,15 @@ int ble_acl_credits(void) { return &ble_hs_hci_avail_pkts ? ble_hs_hci_avail_pkt
 // being reflashed) and every other link stalls behind it, its queue filling the msys pool. So each link may have at
 // most LINK_INFLIGHT_MAX frames in the controller or waiting for room there; past that, ble_send_frame says busy
 // and mesh.c retries. NimBLE's own per-link counts (host/src/ble_hs_conn_priv.h: private, read under its lock).
+// An alternative with public API only, if these internals change again (ESP-IDF 5.5.2 already hid
+// ble_hs_hci_avail_pkts unless CONFIG_BT_NIMBLE_STATIC_TO_DYNAMIC is off): build each frame in an mbuf pool of our
+// own (os_mempool_init + os_mbuf_pool_init) and send it with ble_gatts_notify_custom / ble_gattc_write_no_rsp, which
+// take the mbuf and free it back to its own pool once the controller is done with it (ble_send_frame now copies the
+// frame into msys: ble_gattc_write_no_rsp_flat, ble_hs_mbuf_from_flat). Sending then can't take the msys buffers that receiving needs, and a pool of
+// LINK_INFLIGHT_MAX blocks per link caps what each link has queued or in the controller, with no NimBLE counts read.
+// Not tried. To check first: whether anything on the way down still takes msys (ACL fragmentation of a frame larger
+// than the controller's ACL buffer), and that our blocks leave room in front for the ATT, L2CAP and ACL headers
+// (otherwise each prepend takes a second block from our pool).
 #define LINK_INFLIGHT_MAX 4
 void ble_hs_lock(void);
 void ble_hs_unlock(void);
