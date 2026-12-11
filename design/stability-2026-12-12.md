@@ -32,8 +32,11 @@ changing versions isn't needed for trackers on a map). Test scripts and logs in 
   tested in f0 (50 min, including ~20 min of auto-off) and f4 (50 min) on 059A, plus 10 min of each on both.
 - With scanning on, `AWAKE_WHILE_ON` costs nothing extra: the CPU can't sleep anyway. It only matters with
   scanning off, and there light sleep ran clean (FTM on or off) in the current code.
-- The two earlier light-sleep hangs (12 min on 5.5.1, ~7 s on 5.5.6) came before the Wi-Fi gate
-  (9b987e4b23, 49f8577931); neither came back here. Root cause still not found.
+- The two earlier light-sleep hangs (12-10, 12 min on 5.5.1, ~7 s on 5.5.6) both came after the Wi-Fi gate
+  (9b987e4b23 15:04, 49f8577931 19:30), so the gate isn't what's different. Neither came back here, but these
+  tests never had light sleep allowed while the Wi-Fi driver was being set up (both buttons had been up for
+  hours, Wi-Fi set up while held awake, before `u0`). The 5.5.6 hang came at about 30 s uptime, `u0` at 22 s:
+  the moment the gate sets Wi-Fi up. Root cause still not found.
 - Not covered: light sleep on battery (only `u0` on USB power), more than two sleeping buttons, longer than
   ~50 min per setting.
 
