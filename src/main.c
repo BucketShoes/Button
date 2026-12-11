@@ -1831,7 +1831,7 @@ static bool countdown_running(void)
 // changes with the radio running. 2026-12-10: light sleep with BLE running hung a button for good twice (12 min in
 // on ESP-IDF 5.5.1, about 7 s in on 5.5.6, caught by the LP watchdog); held awake, 3 buttons ran clean throughout.
 // The cost is battery current while on (not measured yet). Serial "u0" still lets it sleep, for testing.
-#define AWAKE_WHILE_ON 1
+#define AWAKE_WHILE_ON 1 //this is a temporary hack because we found crashes with sleep. this should be removed once thats diagnosed and fixed
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
