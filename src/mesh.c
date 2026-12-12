@@ -125,6 +125,7 @@ typedef struct {
     uint32_t seen;    // bit k: seq - k has come
     int8_t up;        // the link its reports come from (-1: none yet)
     uint16_t muted;   // links this button has muted for it
+    uint16_t unmute_pend;  // links an unmute for it was refused on: sent again each tick until it goes
     uint32_t last_new, mute_at, gap;  // local ms; its usual gap between periods (smoothed)
 } so_t;
 static so_t s_so[SO_N];
@@ -267,16 +268,21 @@ static bool fb_item(fb_t *f, uint16_t origin, uint8_t stream, uint32_t ver, cons
     return true;
 }
 
-static bool fb_send(link_t *l, const fb_t *f)
+// control: a small one-off frame (hello, heartbeat, event summary, mute): it may use room the stream can't
+// (ble_send_frame). Everything sent is resent from what's held here if refused, never queued as bytes.
+static bool fb_send_as(link_t *l, const fb_t *f, bool control)
 {
-    int rc = ble_send_frame(l->conn, f->b, f->n);
+    int rc = ble_send_frame(l->conn, f->b, f->n, control);
     if (rc == 0) {
         stats_frame(l->kind == K_BUTTON ? STATS_KIND_BUTTON : STATS_KIND_PHONE, f->b[1], false, f->n);
         return true;
     }
-    if (rc != BLE_HS_ENOMEM && rc != BLE_HS_EBUSY) ESP_LOGW(TAG, "conn %d: send frame type %d: %d", l->conn, f->b[1], rc);
+    if (rc != BLE_HS_ENOMEM && rc != BLE_HS_EBUSY && rc != BLE_HS_ENOTCONN)  // (not yet discovered: tried again)
+        ESP_LOGW(TAG, "conn %d: send frame type %d: %d", l->conn, f->b[1], rc);
     return false;
 }
+static bool fb_send(link_t *l, const fb_t *f) { return fb_send_as(l, f, false); }
+static bool fb_send_ctl(link_t *l, const fb_t *f) { return fb_send_as(l, f, true); }
 
 static void send_hello(link_t *l)
 {
@@ -286,7 +292,7 @@ static void send_hello(link_t *l)
     f.b[HDR + 2] = K_BUTTON;
     f.b[HDR + 3] = 0;
     f.n = HDR + 4;
-    if (fb_send(l, &f)) l->hello_sent = true;
+    if (fb_send_ctl(l, &f)) l->hello_sent = true;  // (else the tick sends it again: a page needs it to know us)
 }
 
 static void send_heartbeat(link_t *l)
@@ -295,7 +301,7 @@ static void send_heartbeat(link_t *l)
     fb_start(&f, F_HEARTBEAT, 32);
     wr32(f.b + HDR, l->kind == K_BUTTON ? digest() : 0);
     f.n = HDR + 4;
-    if (fb_send(l, &f)) l->last_hb = s_now;
+    if (fb_send_ctl(l, &f)) l->last_hb = s_now;
 }
 
 // ---- events -----------------------------------------------------------------------
@@ -382,7 +388,7 @@ static bool send_evsum(link_t *l)
         }
         bool last = s >= TLOG_ORIGINS;
         if (last) f.b[HDR] |= 2;
-        if (!fb_send(l, &f)) return false;
+        if (!fb_send_ctl(l, &f)) return false;
         first = false;
         if (last) break;
     }
@@ -401,7 +407,7 @@ void mesh_pretend_behind(void)
         fb_start(&f, F_EVSUM, 32);
         f.b[HDR] = 1 | 2;  // first and last part, no origins listed
         f.n = HDR + 1;
-        fb_send(l, &f);
+        fb_send_ctl(l, &f);
     }
 }
 
@@ -642,14 +648,14 @@ static int so_new(so_t *o, uint8_t seq)
     return SEQ_NEWEST;
 }
 
-static void send_mute(link_t *l, uint16_t origin, uint8_t secs)
+static bool send_mute(link_t *l, uint16_t origin, uint8_t secs)
 {
     fb_t f;
     fb_start(&f, F_MUTE, 32);
     wr16(f.b + HDR, origin);
     f.b[HDR + 2] = secs;
     f.n = HDR + 3;
-    fb_send(l, &f);  // (lost: the copies keep coming, and it's tried again)
+    return fb_send_ctl(l, &f);  // (a mute lost: the copies keep coming, and it's tried again; an unmute: unmute_pend)
 }
 
 // Lets every link muted for this origin send it again (its reports stopped coming the way they came).
@@ -657,7 +663,8 @@ static void so_unmute(so_t *o, const char *why)
 {
     if (!o->muted) return;
     for (int k = 0; k < MAX_LINKS; k++)
-        if ((o->muted & (1u << k)) && s_l[k].used && s_l[k].ready && s_l[k].kind == K_BUTTON) send_mute(&s_l[k], o->origin, 0);
+        if ((o->muted & (1u << k)) && s_l[k].used && s_l[k].ready && s_l[k].kind == K_BUTTON && !send_mute(&s_l[k], o->origin, 0))
+            o->unmute_pend |= (uint16_t)(1u << k);
     ESP_LOGI(TAG, "reports from %04X: %s, unmuting the other links", o->origin, why);
     o->muted = 0;
     o->up = -1;
@@ -690,6 +697,7 @@ static void on_scan(link_t *l, const uint8_t *p, size_t n)
                 } else if (o->up < 0) {
                     o->up = (int8_t)li;
                 } else if (o->up != li && (!(o->muted & bit) || s_now - o->mute_at >= MUTE_AGAIN_MS)) {
+                    o->unmute_pend &= (uint16_t)~bit;  // (muted again: an unmute still waiting is out of date)
                     send_mute(l, origin, MUTE_S);
                     o->muted |= bit;
                     o->mute_at = s_now;
@@ -936,6 +944,12 @@ static void scan_tick_links(void)
     ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready(), own_report);
     for (int k = 0; k < SO_N; k++) {
         so_t *o = &s_so[k];
+        for (int j = 0; o->used && o->unmute_pend && j < MAX_LINKS; j++) {
+            uint16_t b = (uint16_t)(1u << j);
+            if (!(o->unmute_pend & b)) continue;
+            link_t *u = &s_l[j];
+            if (!u->used || !u->ready || u->kind != K_BUTTON || send_mute(u, o->origin, 0)) o->unmute_pend &= (uint16_t)~b;
+        }
         if (!o->used || !o->muted) continue;
         uint32_t gap = o->gap * 3 > GAP_MIN_MS ? o->gap * 3 : GAP_MIN_MS;
         if (s_now - o->last_new > gap) so_unmute(o, "stopped coming");
@@ -995,7 +1009,8 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
     } else {
         return;
     }
-    if (!l->hello_sent || kind == K_ADMIN) send_hello(l);
+    if (kind == K_ADMIN) l->hello_sent = false;  // (a page's hello always gets ours back: it may be a new page)
+    if (!l->hello_sent) send_hello(l);
 }
 
 static void on_frame(link_t *l, const uint8_t *p, size_t n)
@@ -1160,6 +1175,7 @@ void mesh_tick(uint32_t now)
     scan_tick_links();
     for (int k = 0; k < MAX_LINKS; k++) {
         link_t *l = &s_l[k];
+        if (l->used && !l->hello_sent) send_hello(l);  // (refused, or not yet discovered: until it goes)
         if (!l->used || !l->ready) continue;
         if (l->want_sum && l->kind == K_BUTTON) send_evsum(l);
         uint32_t gap = ble_conn_itvl_ms(l->conn);

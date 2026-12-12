@@ -1315,6 +1315,16 @@ static int link_inflight(uint16_t h)
 // 22:35 (stress test): two buttons' controllers held 24 frames each (acl=0) for each other and neither could take
 // in the other's: stuck for good, links up, nothing moving. Half the large buffers stay for receiving.
 #define TX_INFLIGHT_MAX 12
+// Those caps are for the stream: events (live and catch-up), scan reports, names, ranges and the scan log, which
+// mesh.c resends from what it holds when refused. Small one-off frames (hello, heartbeat, event summary, mute) may
+// go past them, up to the CONTROL caps: behind the stream's 4 per link they were refused most of the time, and a
+// hello refused was never sent again (2026-12-12: pages connected with every button "not heard from"). Only frames
+// of CONTROL_SMALL_MAX bytes or less: they sit in the small (128 B) msys blocks, so even at the control caps the
+// large blocks that receiving needs stay as the stream's caps leave them (half free). A larger control frame (a
+// long event summary) counts as stream.
+#define LINK_INFLIGHT_CONTROL 8
+#define TX_INFLIGHT_CONTROL   18
+#define CONTROL_SMALL_MAX     64
 int ble_tx_inflight(void)
 {
     int n = 0;
@@ -1365,12 +1375,15 @@ uint16_t ble_node_id(void) { return s_synced ? s_node_id : 0; }
 
 bool ble_poll_event(ble_ev_t *e) { return s_evq && xQueueReceive(s_evq, e, 0) == pdTRUE; }
 
-int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n)
+int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n, bool control)
 {
     conn_t *c = conn_get(conn);
     if (!c) return BLE_HS_ENOTCONN;
     if (os_msys_num_free() < MSYS_RESERVE) return BLE_HS_ENOMEM;  // (mesh.c keeps it and retries)
-    if (link_inflight(conn) >= LINK_INFLIGHT_MAX || ble_tx_inflight() >= TX_INFLIGHT_MAX) return BLE_HS_EBUSY;
+    bool small = control && n <= CONTROL_SMALL_MAX;
+    if (link_inflight(conn) >= (small ? LINK_INFLIGHT_CONTROL : LINK_INFLIGHT_MAX) ||
+        ble_tx_inflight() >= (small ? TX_INFLIGHT_CONTROL : TX_INFLIGHT_MAX))
+        return BLE_HS_EBUSY;
     int rc;
     if (c->central) {
         if (!c->net_h) return BLE_HS_ENOTCONN;

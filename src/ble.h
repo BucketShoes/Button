@@ -73,7 +73,9 @@ void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s
 // Network transport (for mesh.c, called from the game loop).
 uint16_t ble_node_id(void);  // last two bytes of the BT MAC (as in "Button-XXXX"); 0 until the stack is up
 bool ble_poll_event(ble_ev_t *e);
-int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n);  // 0 or a NimBLE error (BLE_HS_ENOMEM: retry later)
+// 0 or a NimBLE error (BLE_HS_ENOMEM / BLE_HS_EBUSY: retry later). control: a small one-off frame (hello, heartbeat,
+// event summary, mute) that may use the room the stream (events, reports, names, ranges, scan log) leaves.
+int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n, bool control);
 size_t ble_frame_max(uint16_t conn);                            // largest frame worth sending on this link
 uint32_t ble_conn_itvl_ms(uint16_t conn);                       // 0 if not connected
 bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);
