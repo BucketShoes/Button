@@ -79,3 +79,13 @@ changing versions isn't needed for trackers on a map). Test scripts and logs in 
 - A fresh page connecting to 059A every 30 s from +10 s: in every time (5 to 10 s per attempt), hello every time
   (8 of 8, within 1 s), events within 5 s of now in 4 of 8 twenty-second windows (6 to 19 s behind in the others).
 - One trial only, at a few metres, two of the four on old firmware: not the field case yet.
+
+## Stay awake while on: a setting
+
+- `AWAKE_WHILE_ON` is now the setting "Stay awake while on" (scan flags bit 3, `CONFIG_SLEEP_ON`, set = light sleep
+  allowed; clear, the default and what older pages write, = stays awake). A crash (panic, a watchdog, the LP
+  watchdog) with light sleep allowed while on puts it back to stay awake, saved (diag event 16). Serial `u0` now only
+  stops USB power holding it awake; to test light sleep on USB, turn the setting off as well.
+- Still a workaround: main never needed it, and what in this branch makes it needed isn't known. Last night's run
+  didn't find it (the scanning phases hardly slept) and a run without a failure proves nothing. Next overnight:
+  the conditions of the two hangs, and the variety of conditions asked for, with the setting off.

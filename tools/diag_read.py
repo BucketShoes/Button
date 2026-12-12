@@ -52,6 +52,7 @@ def event(kind, a, b):
     if kind == 13: return 'rest %d mV: %s' % (b, 'first reading since overdischarge still under it: back' if a == 255 else 'under overdischarge, reading %d in a row' % a if a else 'at or over it: run ended')
     if kind == 14: return 'radio recovery: %s, faults in a row %d' % (name(REC, a), b)
     if kind == 15: return 'BLE BUFFERS STARVED 30 s, restarting: %d links, %d controller credits' % (a, b)
+    if kind == 16: return 'CRASH (reset reason %d) with light sleep allowed while on: stay awake while on set again' % a
     return 'kind %d: %d %d' % (kind, a, b)
 
 

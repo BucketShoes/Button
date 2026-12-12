@@ -451,6 +451,7 @@
         <label title="Listens for Bluetooth devices (trackers, phones, headphones, other buttons) while on or auto-off. Uses more battery: the radio receives nearly all the time.">Scan for devices</label><input type="checkbox" class="f-scan">
         <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
         <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
+        <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
         <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
       </div>
@@ -789,7 +790,8 @@ function parseConfig(dv) {
     name: new TextDecoder().decode(new Uint8Array(name)),
     // minutes: half the LEDs, dim, auto-off, off (0 = never)
     idle: [0, 1, 2, 3].map(i => v4 ? dv.getUint8(o[3] + i) : dv.getUint16(o[3] + 2 * i, true)),
-    // bit0 scan for devices, bit1 send them to the network, bit2 range (FTM); how often, in 100 ms (before version 6: the defaults)
+    // bit0 scan for devices, bit1 send them to the network, bit2 range (FTM), bit3 light sleep allowed while on (0: stays
+    // awake); how often, in 100 ms (before version 6: the defaults)
     scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 7, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
     // this node's own FTM offset, metres (version 7; the page takes it off every range the node is in)
     ftmOffset: dv.getUint8(0) >= 7 ? dv.getInt16(48, true) / 100 : 0,
@@ -1931,6 +1933,7 @@ class Btn {
     $(e, ".f-scan").checked = !!(c.scan & 1);
     $(e, ".f-report").checked = !!(c.scan & 2);
     $(e, ".f-ftm").checked = !!(c.scan & 4);
+    $(e, ".f-stay").checked = !(c.scan & 8);
     $(e, ".f-period").value = c.reportDs / 10;
     $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
@@ -1961,7 +1964,8 @@ class Btn {
       dur: [d0, d1], colour: [$(e, ".f-col0").value, $(e, ".f-col1").value], name: $(e, ".f-name").value.trim(),
       volume: Math.round(+$(e, ".f-vol").value), ledLevel: Math.round(+$(e, ".f-led").value * 2.55),
       awake: $(e, ".f-awake").checked,
-      scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0),
+      scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0) |
+        ($(e, ".f-stay").checked ? 0 : 8),
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       ftmOffset: +$(e, ".f-ftmoff").value || 0,
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
