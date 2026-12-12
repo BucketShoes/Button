@@ -70,3 +70,12 @@ changing versions isn't needed for trackers on a map). Test scripts and logs in 
 - Not this: the page sitting on "reconnecting". The field test's firmware (0370151c97, 12-10 15:29) predates the
   caps, so it had no hello bug, but it had none of the buffer fixes either (the deadlock, the silent-link backlog
   taking every controller buffer, the starvation restart: all found later that evening).
+
+## All four restarted at once (11:42, one trial; `startup.py`)
+
+- 059A and 1052 on a61a9a9f71 (serial `r`), 3D42 (fac92ec971, 5.5.6) and 5DFE (64b1f0b226) restarted over BLE in
+  the same second. Mesh: every link up 11 to 16 s after the restart; no link between buttons dropped in the 4 min,
+  no restart. Pool never under 77 of 84 free, controller never under 12 free (after BLE start).
+- A fresh page connecting to 059A every 30 s from +10 s: in every time (5 to 10 s per attempt), hello every time
+  (8 of 8, within 1 s), events within 5 s of now in 4 of 8 twenty-second windows (6 to 19 s behind in the others).
+- One trial only, at a few metres, two of the four on old firmware: not the field case yet.
