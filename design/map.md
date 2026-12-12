@@ -27,14 +27,23 @@ time and a list of nodes every node works out the same way.
 - **The list:** every node whose place event says it can range (setting on, with its SoftAP MAC), that isn't known to
   be off (its power events), and that another node lists among its links in its latest status. The last rule leaves
   out buttons from an old log that nobody's linked to any more. In node-id order.
-- **A full round** every 3 minutes of network time (on each multiple of 180 s), and when a page asks ("Range now",
-  3 s ahead): every pair once. Node j (in list order) is the responder for a slot in which nodes 0..j−1 each range it
-  in a turn of their own, one after another. So a round is n(n−1)/2 turns. A turn is 2 s for now (debugging; the
-  aim was 200 ms, 10 nodes in about 9 s), until sessions are seen to work and how long they really take is known.
+- **A full round** every 3 minutes of network time (from each multiple of 180 s): every pair once, n(n−1)/2 turns.
+  Node j (in list order) is ranged by nodes 0..j−1, each in a turn of its own. The turns are spread evenly through
+  the 3 minutes (2026-12-13; 4 nodes: one every 30 s, 10 nodes: every 4 s), so no node's scan or links lose a long
+  stretch at once and the network has no ranging hole; Wi-Fi is up only around a node's own turns. A turn is never
+  closer than the 2 s turn length: past about 19 nodes the round runs over 3 minutes and the next is skipped.
+  **Range now** (a page, 3 s ahead) does every pair back to back instead, in place of what's left of the spread round.
+- **A turn is 2 s.** IDF starts a session about 0.9 s after it's asked for (non-ASAP), then two bursts 100 ms apart:
+  asking to result took 1.07 s median, 1.37 s at the 95th percentile and 2.15 s at most over 1829 sessions on four
+  buttons (2026-12-11/12). (The aim was 200 ms turns; on the first hardware test IDF negotiated every session as
+  non-ASAP, so every 200 ms turn missed.) Both nodes in a turn are busy for all of it: the initiator's station and
+  the responder's AP are both up, and both hold their device scan.
 - **A mobile round** every 15 s (half-way between multiples of 15 s): each mobile node in turn is the responder,
   and each of the others ranges it, if it has heard that node's BLE advert in the last 30 s (otherwise its turn goes
-  unused). One mobile node and 10 others is 2 s with 200 ms turns (20 s with the debugging 2 s turns, which then
-  run past the next mobile round: test without mobile nodes until the turn is short again).
+  unused). A spread full round's turns keep clear of the mobile rounds (a turn that would meet one waits for its
+  end). If the mobile rounds leave no room between them (with 2 s turns, about 6 or more fixed nodes per mobile
+  node), the full round runs back to back as before and the mobile rounds wait for it. A mobile round that's still
+  running when the next comes due makes that one wait too.
 - **Not straight after starting:** the rounds are at network times, which a node only has once it has a button
   link (the low-power timer drifts while it's off), and nodes are usually still being put in place then. So a node
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
@@ -46,7 +55,8 @@ time and a list of nodes every node works out the same way.
   `vTaskStepTick` assert after an automatic light sleep ran past its wake time, every few seconds after a start, in
   that state (Espressif's advisory AR2024-006 describes resets from Wi-Fi initialised but not started with auto
   light sleep on the C6, in older IDF versions). Whether this stops them is to be seen on the buttons.
-- **Per node:** Wi-Fi is started 300 ms before its first turn in a round and stopped after its last; as a responder
+- **Per node:** Wi-Fi is started 300 ms before each of its turns and stopped after (kept up between turns that close
+  up, as in Range now); as a responder
   its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
   150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and
   no Coded scan starts then). Channel 11 keeps clear of BLE's advertising channels.

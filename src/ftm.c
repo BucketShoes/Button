@@ -13,10 +13,13 @@ static const char *TAG = "ftm";
 
 // The schedule (design/map.md, "Ranging"). Every node works it out the same way from the same list of nodes,
 // so it needs no messages: the list is every node whose place event says it can range, not known to be off.
-#define FTM_ROUND_MS 180000   // a full round (every pair) on each multiple of this network time
+#define FTM_ROUND_MS 180000   // a full round (every pair) from each multiple of this network time, its turns spread
+                              // evenly through it ("Range now": back to back)
 #define FTM_MOBILE_MS 15000   // a mobile round half-way between multiples of this
-#define SESSION_MS 2000       // one initiator's turn with one responder. For debugging: IDF starts a session about
-                              // 1 s after asking (non-ASAP), then two bursts 100 ms apart. Every node must agree.
+#define SESSION_MS 2000       // one initiator's turn with one responder. IDF starts a session about 0.9 s after asking
+                              // (non-ASAP), then two bursts 100 ms apart: asking to result took 1.07 s median, 1.37 s
+                              // at the 95th percentile and 2.15 s at most (1829 sessions, 2026-12-11/12). Every node
+                              // must agree.
 #define AP_LEAD_MS 150        // a responder's AP is up this long before its slot (clocks agree only so well)
 #define AP_LAG_MS 150         // and after
 #define WIFI_LEAD_MS 300      // Wi-Fi is started this long before this node's first turn in a round
@@ -26,7 +29,8 @@ static const char *TAG = "ftm";
 #define FRM_COUNT 16          // FTM frames asked for per session (IDF made it 2 bursts of 8 on hardware)
 #define FTM_TX_QDBM 40        // +10 dBm
 #define MAX_NODES 32
-#define MAX_ACTS 40
+#define MAX_ACTS 64
+#define TURN_GUARD_MS (AP_LEAD_MS + AP_LAG_MS + END_GRACE_MS)  // a full-round turn kept this far from a mobile round
 #define RANGES 256
 
 #define NB_MAX 10
@@ -46,11 +50,10 @@ typedef struct {
     uint32_t asked_ms;  // local ms the session was asked for
     uint16_t peer;
     uint8_t role, state;
-} act_t;
+} act_t;  // (the turns of a full round and of mobile rounds, side by side)
 static act_t s_act[MAX_ACTS];
 static int s_nact;
-static bool s_in_phase;
-static int64_t s_phase_end, s_wifi_from, s_wifi_to;
+static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last turn's end (every node works out the same); a "Range now"'s
 static int64_t s_next_full, s_next_mobile, s_req_at;
 
 static bool s_inited, s_on;
@@ -348,68 +351,113 @@ static void act_add(int64_t start, int64_t end, uint16_t peer, uint8_t role)
     s_act[s_nact++] = (act_t){.start = start, .end = end, .peer = peer, .role = role};
 }
 
-// This node's turns in a round starting at t0 (full: every pair; else the mobile nodes').
-static void plan(bool full, int64_t t0)
+static void acts_clear(void)
+{
+    for (int k = 0; k < s_nact; k++)
+        if (s_act[k].state == ST_RUNNING) esp_wifi_ftm_end_session();
+    s_nact = 0;
+}
+
+// The mobile and fixed nodes of a node list, and this node's place among the fixed (-1: not one).
+static void split_mobile(const uint16_t *ids, int n, uint16_t *mob, int *nm, uint16_t *fix, int *nf, int *my_f)
+{
+    *nm = *nf = 0, *my_f = -1;
+    for (int k = 0; k < n; k++) {
+        const peer_t *p = peer_get(ids[k], false);
+        uint8_t mode = ids[k] == s_me ? s_self_mode : p ? p->mode : PLACE_FREE;
+        if (mode == PLACE_MOBILE) mob[(*nm)++] = ids[k];
+        else {
+            if (ids[k] == s_me) *my_f = *nf;
+            fix[(*nf)++] = ids[k];
+        }
+    }
+}
+
+// The start of a full-round turn at t or after, clear of the mobile rounds (each len long, half-way between multiples
+// of FTM_MOBILE_MS), so the two never share the radio. Every node works it out the same way.
+static int64_t clear_of_mobile(int64_t t, int64_t len)
+{
+    if (!len) return t;
+    for (;;) {
+        // The latest mobile round starting before this turn (and its guard) would end.
+        int64_t x = t + SESSION_MS + TURN_GUARD_MS - FTM_MOBILE_MS / 2;
+        int64_t w0 = (x >= 0 ? x / FTM_MOBILE_MS : (x - FTM_MOBILE_MS + 1) / FTM_MOBILE_MS) * FTM_MOBILE_MS + FTM_MOBILE_MS / 2;
+        if (t >= w0 + len + TURN_GUARD_MS) return t;
+        t = w0 + len + TURN_GUARD_MS;
+    }
+}
+
+// A full round from t0: every pair once. Responder j is ranged by nodes 0..j-1, each in a turn of its own. Spread:
+// the turns evenly through the round (around the mobile rounds), so no node's scan or links lose a long stretch at
+// once; burst ("Range now"): back to back.
+static void plan_full(int64_t t0, bool burst)
 {
     uint16_t ids[MAX_NODES];
     int n = node_list(ids), me = -1;
-    s_nact = 0;
     for (int k = 0; k < n; k++)
         if (ids[k] == s_me) me = k;
-    if (full) {
-        // Who's in the round and why the others aren't: every node has to work out the same list.
-        char why[160];
-        int w = 0;
-        for (int k = 0; k < MAX_NODES && w < (int)sizeof why - 16; k++) {
-            const peer_t *p = &s_peer[k];
-            if (!p->used || p->id == s_me) continue;
-            const char *r = !p->place ? "no place event" : !(p->flags & PLACE_FTM) ? "doesn't range" : p->off ? "off"
-                          : !linked_by_other(p->id) ? "nobody links it" : "in";
-            w += snprintf(why + w, sizeof why - w, " %04X %s;", p->id, r);
-        }
-        why[w < (int)sizeof why ? w : (int)sizeof why - 1] = 0;
-        ESP_LOGI(TAG, "full round: %d in the list%s,%s", n, me < 0 ? " (not this node: ranging off)" : "", w ? why : " no others known");
+    // Who's in the round and why the others aren't: every node has to work out the same list.
+    char why[160];
+    int w = 0;
+    for (int k = 0; k < MAX_NODES && w < (int)sizeof why - 16; k++) {
+        const peer_t *p = &s_peer[k];
+        if (!p->used || p->id == s_me) continue;
+        const char *r = !p->place ? "no place event" : !(p->flags & PLACE_FTM) ? "doesn't range" : p->off ? "off"
+                      : !linked_by_other(p->id) ? "nobody links it" : "in";
+        w += snprintf(why + w, sizeof why - w, " %04X %s;", p->id, r);
     }
-    if (me < 0 || n < 2) return;
-    int64_t end = t0;
-    if (full) {
-        // Responder j's slot: the j nodes before it range it, one after another.
-        for (int j = 1; j < n; j++) {
-            int64_t slot = t0 + (int64_t)j * (j - 1) / 2 * SESSION_MS;
-            if (j == me) act_add(slot - AP_LEAD_MS, slot + (int64_t)j * SESSION_MS + AP_LAG_MS, 0, ROLE_AP);
-            else if (j > me) act_add(slot + (int64_t)me * SESSION_MS, slot + (int64_t)(me + 1) * SESSION_MS, ids[j], ROLE_INIT);
-        }
-        end = t0 + (int64_t)n * (n - 1) / 2 * SESSION_MS;
-    } else {
+    why[w < (int)sizeof why ? w : (int)sizeof why - 1] = 0;
+    ESP_LOGI(TAG, "full round: %d in the list%s,%s", n, me < 0 ? " (not this node: ranging off)" : "", w ? why : " no others known");
+    if (n < 2) return;
+    int turns = n * (n - 1) / 2;
+    int64_t gap = SESSION_MS, mlen = 0;
+    if (!burst) {
         uint16_t mob[MAX_NODES], fix[MAX_NODES];
-        int nm = 0, nf = 0, my_f = -1;
-        for (int k = 0; k < n; k++) {
-            const peer_t *p = peer_get(ids[k], false);
-            uint8_t mode = ids[k] == s_me ? s_self_mode : p ? p->mode : PLACE_FREE;
-            if (mode == PLACE_MOBILE) mob[nm++] = ids[k];
-            else {
-                if (ids[k] == s_me) my_f = nf;
-                fix[nf++] = ids[k];
-            }
+        int nm, nf, my_f;
+        split_mobile(ids, n, mob, &nm, fix, &nf, &my_f);
+        if (nm && nf) mlen = (int64_t)nm * nf * SESSION_MS + 2 * TURN_GUARD_MS;
+        if (mlen && mlen + SESSION_MS + 2 * TURN_GUARD_MS >= FTM_MOBILE_MS) {
+            // The mobile rounds leave no room between them: back to back, as before, the mobile rounds waiting.
+            ESP_LOGW(TAG, "full round back to back: the mobile rounds (%lld ms) leave no room", (long long)mlen);
+            burst = true, mlen = 0;
+        } else if (FTM_ROUND_MS / turns > gap) {
+            gap = FTM_ROUND_MS / turns;  // (a turn that would meet a mobile round waits for its end; the rest keep time)
         }
-        if (!nm || !nf) return;
-        for (int k = 0; k < nm; k++) {
-            int64_t slot = t0 + (int64_t)k * nf * SESSION_MS;
-            if (mob[k] == s_me) act_add(slot - AP_LEAD_MS, slot + (int64_t)nf * SESSION_MS + AP_LAG_MS, 0, ROLE_AP);
-            else if (my_f >= 0 && scan_heard_node(mob[k], MOBILE_HEARD_MS))
-                act_add(slot + (int64_t)my_f * SESSION_MS, slot + (int64_t)(my_f + 1) * SESSION_MS, mob[k], ROLE_INIT);
+    }
+    int mine = 0, k = 0;
+    int64_t t = t0;
+    for (int j = 1; j < n; j++)
+        for (int i = 0; i < j; i++, k++) {
+            t = clear_of_mobile(t0 + k * gap > t ? t0 + k * gap : t, mlen);
+            if (j == me) act_add(t - AP_LEAD_MS, t + SESSION_MS + AP_LAG_MS, 0, ROLE_AP), mine++;
+            else if (i == me) act_add(t, t + SESSION_MS, ids[j], ROLE_INIT), mine++;
+            s_full_end = t + SESSION_MS + AP_LAG_MS;
+            t += SESSION_MS;
         }
-        end = t0 + (int64_t)nm * nf * SESSION_MS;
+    if (burst) s_burst_end = s_full_end;
+    ESP_LOGI(TAG, "full round: %d nodes, %d turns (%d of mine), %s every %lld ms, %lld ms", n, turns, mine,
+             burst ? "back to back" : "spread", (long long)gap, (long long)(s_full_end - t0));
+}
+
+// A mobile round from t0: each mobile node in turn is the responder, ranged by every fixed node that heard it.
+static void plan_mobile(int64_t t0)
+{
+    uint16_t ids[MAX_NODES], mob[MAX_NODES], fix[MAX_NODES];
+    int n = node_list(ids), me = -1, nm, nf, my_f;
+    for (int k = 0; k < n; k++)
+        if (ids[k] == s_me) me = k;
+    if (me < 0 || n < 2) return;
+    split_mobile(ids, n, mob, &nm, fix, &nf, &my_f);
+    if (!nm || !nf) return;
+    s_mobile_end = t0 + (int64_t)nm * nf * SESSION_MS + AP_LAG_MS;  // (the next waits for it: every node works it out the same)
+    int mine = 0;
+    for (int k = 0; k < nm; k++) {
+        int64_t slot = t0 + (int64_t)k * nf * SESSION_MS;
+        if (mob[k] == s_me) act_add(slot - AP_LEAD_MS, slot + (int64_t)nf * SESSION_MS + AP_LAG_MS, 0, ROLE_AP), mine++;
+        else if (my_f >= 0 && scan_heard_node(mob[k], MOBILE_HEARD_MS))
+            act_add(slot + (int64_t)my_f * SESSION_MS, slot + (int64_t)(my_f + 1) * SESSION_MS, mob[k], ROLE_INIT), mine++;
     }
-    if (!s_nact) return;
-    s_in_phase = true;
-    s_phase_end = end + AP_LAG_MS;
-    s_wifi_from = INT64_MAX, s_wifi_to = 0;
-    for (int k = 0; k < s_nact; k++) {
-        if (s_act[k].start - WIFI_LEAD_MS < s_wifi_from) s_wifi_from = s_act[k].start - WIFI_LEAD_MS;
-        if (s_act[k].end + END_GRACE_MS > s_wifi_to) s_wifi_to = s_act[k].end + END_GRACE_MS;
-    }
-    ESP_LOGI(TAG, "%s round: %d nodes, %d turns of mine, %lld ms", full ? "full" : "mobile", n, s_nact, (long long)(end - t0));
+    if (mine) ESP_LOGI(TAG, "mobile round: %d nodes, %d turns of mine, %lld ms", n, mine, (long long)nm * nf * SESSION_MS);
 }
 
 static int64_t next_boundary(int64_t net, int64_t every, int64_t offset)
@@ -437,9 +485,9 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
         taskEXIT_CRITICAL(&s_mux);
         uint16_t peer = peer_of_mac(r.mac);
         uint32_t took = 0;
-        for (int k = 0; k < s_nact; k++)
-            if (s_act[k].role == ROLE_INIT && s_act[k].peer == peer) {
-                if (s_act[k].state == ST_RUNNING) took = ms_now() - s_act[k].asked_ms;
+        for (int k = 0; k < s_nact; k++)  // (the running one only: the same peer may have a later turn)
+            if (s_act[k].role == ROLE_INIT && s_act[k].peer == peer && s_act[k].state == ST_RUNNING) {
+                took = ms_now() - s_act[k].asked_ms;
                 s_act[k].state = ST_DONE;
             }
         if (!peer) continue;
@@ -468,7 +516,12 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
 
 static void run(int64_t net)
 {
-    if (net >= s_wifi_from && net <= s_wifi_to) wifi_up();
+    // Wi-Fi only around this node's own turns: up WIFI_LEAD_MS before each, down after (kept up between turns that
+    // close up, as in "Range now").
+    bool wifi = false;
+    for (int k = 0; k < s_nact; k++)
+        if (net >= s_act[k].start - WIFI_LEAD_MS && net <= s_act[k].end + END_GRACE_MS) wifi = true;
+    if (wifi) wifi_up();
     else wifi_down();
     bool ap = false, busy = false;
     for (int k = 0; k < s_nact; k++) {
@@ -509,6 +562,11 @@ static void run(int64_t net)
     }
     ap_set(ap);
     hold_scan(busy);
+    // Turns long past go (a session is ended END_GRACE_MS after its turn, so none is still running by then).
+    int keep = 0;
+    for (int k = 0; k < s_nact; k++)
+        if (s_act[k].state == ST_RUNNING || net <= s_act[k].end + END_GRACE_MS + 1000) s_act[keep++] = s_act[k];
+    s_nact = keep;
 }
 
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit)
@@ -516,38 +574,34 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
     (void)now;
     s_me = me;
     if (!s_inited || !s_on || !allowed || !me) {
-        if (s_in_phase || s_started) ESP_LOGI(TAG, "ranging stopped");
-        s_in_phase = false;
+        if (s_nact || s_started) ESP_LOGI(TAG, "ranging stopped");
+        acts_clear();
         ap_set(false);
         wifi_down();
         hold_scan(false);
         s_next_full = s_next_mobile = 0;
+        s_full_end = s_burst_end = s_mobile_end = 0;
         return;
     }
     drain(net_ms, emit);
     if (!s_next_full || net_ms - s_next_full > LATE_MS) s_next_full = next_boundary(net_ms, FTM_ROUND_MS, 0);
     if (!s_next_mobile || net_ms - s_next_mobile > LATE_MS) s_next_mobile = next_boundary(net_ms, FTM_MOBILE_MS, FTM_MOBILE_MS / 2);
-    if (!s_in_phase) {
-        if (s_req_at && net_ms >= s_req_at) {
-            if (net_ms - s_req_at <= LATE_MS) plan(true, s_req_at);
-            s_req_at = 0;
-        } else if (net_ms >= s_next_full) {
-            plan(true, s_next_full);
-            s_next_full += FTM_ROUND_MS;
-        } else if (net_ms >= s_next_mobile) {
-            plan(false, s_next_mobile);
-            s_next_mobile += FTM_MOBILE_MS;
+    if (s_req_at && net_ms >= s_req_at) {
+        // "Range now": every pair back to back, in place of what's left of the spread round.
+        if (net_ms - s_req_at <= LATE_MS) {
+            acts_clear();
+            plan_full(s_req_at, true);
         }
+        s_req_at = 0;
     }
-    if (!s_in_phase) return;
-    run(net_ms);
-    if (net_ms > s_phase_end) {
-        s_in_phase = false;
-        ap_set(false);
-        wifi_down();
-        hold_scan(false);
-        // Rounds that came due meanwhile are skipped (the next of each is planned from now).
-        s_next_full = next_boundary(net_ms, FTM_ROUND_MS, 0);
-        s_next_mobile = next_boundary(net_ms, FTM_MOBILE_MS, FTM_MOBILE_MS / 2);
+    if (net_ms >= s_next_full) {
+        // (A round still going, longer than FTM_ROUND_MS with many nodes, or a "Range now": this one is skipped.)
+        if (net_ms >= s_full_end) plan_full(s_next_full, false);
+        s_next_full += FTM_ROUND_MS;
     }
+    if (net_ms >= s_next_mobile) {
+        if (net_ms >= s_burst_end && net_ms >= s_mobile_end) plan_mobile(s_next_mobile);  // (not during a back-to-back round)
+        s_next_mobile += FTM_MOBILE_MS;
+    }
+    if (s_nact || s_started) run(net_ms);
 }
