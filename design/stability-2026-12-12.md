@@ -51,3 +51,22 @@ changing versions isn't needed for trackers on a map). Test scripts and logs in 
 - 059A's panic (12-11 10:31, reset reason 4): game restored (it was idle). 059A's USB reset (12-11 11:43,
   reason 11): restored, running, 21 s away counted. Every software restart in the logs was the page's reboot,
   serial `r` or a flash, all fresh by design. The starvation restart (keeps the game) has never fired.
+
+## Pages connected, every button "not heard from" (10:30)
+
+- The page connected to 059A, events and the battery graph arrived, but every row (059A's own too) stayed "not
+  heard from" and a capture showed no clock. The page counts a button as reachable only once it has that button's
+  hello (its node ID), and builds the rest from neighbour lists. The button's hello was sent once; refused by the
+  frame caps (4 per link, 12 in all, de64e2e652 / cab33e9653, 12-10 22:34) it was never sent again. Main could only
+  refuse a frame with the pool empty, so this came with the caps. PC test (`hellotest.py`): 1 of 8 connects to
+  059A got no hello.
+- a61a9a9f71: hello, heartbeat, event summary and mute frames of 64 B or less may use up to 8 per link and 18 in
+  all (they sit in the small msys blocks: the large ones stay half free for receiving); the hello is retried every
+  pass until it goes, and a refused unmute likewise. Flashed to 059A and 1052 (11:33, after a replug: `u0` had
+  stopped their USB, and a software restart didn't bring the port back for Windows). 18 of 18 connects got the
+  hello; heartbeats to a page 9 per 8 s (3 to 6 before).
+- Likely also behind rows greying out or vanishing: heartbeats behind the stream's 4 per link, a neighbour unheard
+  for 3 s drops out of the neighbour list (and a status event goes out); not checked in the logs.
+- Not this: the page sitting on "reconnecting". The field test's firmware (0370151c97, 12-10 15:29) predates the
+  caps, so it had no hello bug, but it had none of the buffer fixes either (the deadlock, the silent-link backlog
+  taking every controller buffer, the starvation restart: all found later that evening).
