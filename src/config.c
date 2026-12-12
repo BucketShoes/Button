@@ -85,7 +85,7 @@ void config_sanitise(config_t *c)
     if (c->initial_owner > 2) c->initial_owner = 0;
     if (c->default_capture > 2) c->default_capture = 0;
     c->spare = 0;
-    c->scan_flags &= CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM;
+    c->scan_flags &= CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM | CONFIG_SLEEP_ON;
     if (c->report_ds < 1) c->report_ds = 10;
     if (c->report_ds > 100) c->report_ds = 100;
 #define IDLE_CLAMP(f)     if (c->f > CONFIG_IDLE_MAX_MIN) c->f = CONFIG_IDLE_MAX_MIN
