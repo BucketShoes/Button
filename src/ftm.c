@@ -492,14 +492,19 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
 
 void ftm_set_notify_task(void *task) { s_notify = task; }
 
+// (diagnostics for a slot sat out: when the game loop last asked, and what it was told, on network time)
+static int64_t s_asked_at = -1, s_asked_for = -1, s_ticked_at = -1;
+
 int32_t ftm_wake_in(int64_t net_ms)
 {
     if (!s_inited || !s_on || !s_period) return -1;
+    s_asked_at = net_ms;
     int64_t t;
     if (!s_win) t = (net_ms / s_period + 1) * s_period;  // the next zero
     else if (s_sess == SESS_WAIT && net_ms < s_win + s_call_ms) t = s_win + s_call_ms;
     else t = s_win_end;
     int64_t d = t - net_ms;
+    s_asked_for = t;
     return d < 1 ? 1 : d > INT32_MAX ? INT32_MAX : (int32_t)d;
 }
 
@@ -540,12 +545,15 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
             s_resp = responder_of(slot, ids, n);
             if (net_ms - zero > START_LATE_MS) {
                 s_last_win = zero;
-                ESP_LOGW(TAG, "slot %llu at net %lld: sat out, %lld ms late", (unsigned long long)slot, (long long)zero,
-                         (long long)(net_ms - zero));
+                ESP_LOGW(TAG, "slot %llu at net %lld: sat out, %lld ms late (last pass at %lld ms, the loop last asked at %lld ms "
+                         "and was told %lld ms; all from zero)", (unsigned long long)slot, (long long)zero,
+                         (long long)(net_ms - zero), (long long)(s_ticked_at - zero), (long long)(s_asked_at - zero),
+                         (long long)(s_asked_for - zero));
             } else {
                 win_start(zero, net_ms, slot, n);
             }
         }
     }
     if (s_win && s_sess == SESS_WAIT && net_ms >= s_win + s_call_ms && s_ready) call();
+    s_ticked_at = net_ms;
 }
