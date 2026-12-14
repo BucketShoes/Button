@@ -349,12 +349,15 @@ int ftm_ranges(int *pos, uint8_t *out, int max)
 
 // ---- the schedule ------------------------------------------------------------------------
 
-static int node_list(uint16_t *ids)
+// all: every node whose place event says it can range, off or not, linked or not (test rounds: on a bench, where the
+// nodes' views of who's off and linked were seen to differ for minutes, and every node must make the same list).
+static int node_list_of(uint16_t *ids, bool all)
 {
     int n = 0;
     for (int k = 0; k < MAX_NODES; k++) {
         const peer_t *p = &s_peer[k];
-        if (!p->used || !p->place || !(p->flags & PLACE_FTM) || p->off || p->id == s_me || !linked_by_other(p->id)) continue;
+        if (!p->used || !p->place || !(p->flags & PLACE_FTM) || p->id == s_me) continue;
+        if (!all && (p->off || !linked_by_other(p->id))) continue;
         if (n < MAX_NODES - 1) ids[n++] = p->id;
     }
     if (s_on) ids[n++] = s_me;  // (this node from what it knows of itself, not from its events)
@@ -366,6 +369,8 @@ static int node_list(uint16_t *ids)
         }
     return n;
 }
+
+static int node_list(uint16_t *ids) { return node_list_of(ids, false); }
 
 static void act_add_test(int64_t start, int64_t end, uint16_t peer, uint8_t role, uint8_t test)
 {
@@ -492,7 +497,7 @@ static void plan_mobile(int64_t t0)
 static void plan_test(int64_t t0)
 {
     uint16_t ids[MAX_NODES];
-    int n = node_list(ids), me = -1;
+    int n = node_list_of(ids, true), me = -1;
     for (int k = 0; k < n; k++)
         if (ids[k] == s_me) me = k;
     if (me < 0 || n < 2) return;
@@ -512,7 +517,9 @@ static void plan_test(int64_t t0)
         act_add_test(go, go + TEST_TURN_MS, ids[j], ROLE_INIT, (uint8_t)(pat | ask_code << 2 | (k > 15 ? 15 : k) << 4)), mine++;
     }
     s_test_end = t0 + n * (slot_len + TEST_GAP_MS);
-    ESP_LOGI(TAG, "test round: %d nodes, %s, asking %lld ms after the AP, slots of %lld ms, %lld ms", n,
+    char who[MAX_NODES * 5 + 1];
+    for (int k = 0; k < n; k++) snprintf(who + 5 * k, 6, " %04X", ids[k]);
+    ESP_LOGI(TAG, "test round: %d nodes (%s), %s, asking %lld ms after the AP, slots of %lld ms, %lld ms", n, who + 1,
              pat == 1 ? "all at once" : "one at a time", (long long)ask, (long long)slot_len, (long long)(s_test_end - t0));
 }
 
