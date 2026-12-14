@@ -249,7 +249,6 @@ void ftm_config(bool on)
 }
 
 bool ftm_enabled(void) { return s_on; }
-bool ftm_inited(void) { return s_inited; }
 
 // ---- ranges kept ----------------------------------------------------------------------
 
@@ -520,14 +519,6 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
 {
     (void)now;
     s_me = me;
-    if (s_inited && !s_on) {  // switched off: Wi-Fi down altogether (set up but stopped, it stopped light sleep)
-        if (s_win) win_end();
-        hold_scan(false);
-        s_period = 0;
-        ftm_stop();
-        ESP_LOGI(TAG, "Wi-Fi taken down (ranging switched off)");
-        return;
-    }
     if (!s_inited || !s_on || !allowed || !me || net_ms < 0) {
         if (s_win) win_end();
         if (s_started) {
