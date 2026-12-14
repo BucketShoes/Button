@@ -1260,6 +1260,27 @@ static uint32_t since_restart_s(void) { return (uint32_t)((esp_rtc_get_time_us()
 #define BOOT_CHECK 0x5A3CB007u
 static uint32_t s_factory_off_at;  // OP_FACTORY_OFF: when to go (0 = not asked)
 static uint32_t s_reboot_at;       // OP_REBOOT: when to go (0 = not asked)
+static uint32_t s_usb_detach_at;   // OP_REBOOT: when to take the USB D+ pull-up off (0 = not asked)
+static uint32_t s_usb_attach_at;   // and when to put it back (0 = it's on)
+// The reboot command looks like an unplug and replug to the PC: the D+ pull-up is taken off for USB_REPLUG_MS
+// before the restart, then put back. A restart alone keeps the pull-up on, so a PC that marked the port as failed
+// (light sleep with "u0" stops the USB serial/JTAG) keeps it failed until the cable is replugged; the disconnect
+// makes it enumerate the port again. The restart waits for the pull-up to be back on.
+#define USB_REPLUG_MS 300
+static void usb_replug(uint32_t now)
+{
+    if (s_usb_detach_at && (int32_t)(now - s_usb_detach_at) >= 0) {
+        s_usb_detach_at = 0;
+        const usb_serial_jtag_pull_override_vals_t off = {0};  // D+ and D- neither pulled up nor down
+        usb_serial_jtag_ll_phy_enable_pull_override(&off);
+        s_usb_attach_at = (now + USB_REPLUG_MS) | 1;
+        ESP_LOGW(TAG, "USB: off the bus for %d ms before the restart", USB_REPLUG_MS);
+    }
+    if (s_usb_attach_at && (int32_t)(now - s_usb_attach_at) >= 0) {
+        s_usb_attach_at = 0;
+        usb_serial_jtag_ll_phy_disable_pull_override();
+    }
+}
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
 static volatile bool s_awake_led;     // debug: red LED lit while out of light sleep (see pm_init)
 static uint8_t s_reset_reason;
@@ -3046,6 +3067,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         // A moment first, so the network passes the action on (and the write response goes out).
         ESP_LOGW(TAG, "reboot requested from the page");
         s_reboot_at = (now + 1500) | 1;
+        s_usb_detach_at = (now + 1000) | 1;  // (usb_replug)
         break;
     case OP_SHOW_BATTERY:
         s_batt_until = now + BATT_SHOW_MS;
@@ -4329,7 +4351,8 @@ void app_main(void)
                 tl_status(false);
             }
         }
-        if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0) {
+        usb_replug(now);
+        if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0 && !s_usb_detach_at && !s_usb_attach_at) {
             mesh_flush();
             slog_flush();
             esp_restart();
