@@ -154,10 +154,11 @@ const slog = (() => {
           slots.set(u[r], d);
           const iv = n > 11 + u[r + 10] ? Locate.ivMs(u[r + 11 + u[r + 10]]) : 0;  // (from 2026-12-09)
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},slot,${u[r]} ${addr} (type ${u[r + 1] & 3}) ${d.kind} ${d.company} ${nm}${iv ? ` every ${Math.round(iv)} ms` : ""}`);
-        } else if (type === 4 && n >= 18) {  // FTM
-          const g = o => dv.getUint16(r + o, true);
+        } else if (type === 4 && n >= 15) {  // FTM (slog_ftm_t: 15 bytes, 16 from 2026-12-14 with the round it was in)
+          const g = o => dv.getUint16(r + o, true), x = n >= 16 ? u[r + 15] : 0;
+          const round = !(x & 3) ? "" : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} asked ${[200, 20, 500, 900][x >> 2 & 3]} ms after the AP`;
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
-            `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 10]} valid ${u[r + 11]} rssi ${dv.getInt8(r + 12)} spread ${u[r + 13] * 5} cm ${g(14)} ms`);
+            `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 9]} valid ${u[r + 10]} rssi ${dv.getInt8(r + 11)} spread ${u[r + 12] * 5} cm ${g(13)} ms${round}`);
         } else if (type === 5) {  // LINKS
           const ls = [];
           for (let k = 0; k + 4 <= n; k += 4) ls.push(`${hex4(dv.getUint16(r + k, true))} ${dv.getInt8(r + k + 2)} dBm ${["", "1M", "2M", "Coded"][u[r + k + 3]] || u[r + k + 3]}`);

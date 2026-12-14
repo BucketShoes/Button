@@ -23,7 +23,8 @@ typedef struct __attribute__((packed)) {
     uint8_t initial_owner : 2;    //    bits 2-3: after reset: 0 uncaptured, 1 team 1, 2 team 2
     uint8_t default_capture : 2;  //    bits 4-5: first capture of an uncaptured button (no taps): 0 random, 1, 2
     uint8_t awake_led : 1;        //    bit6: debug: red LED lit while out of light sleep
-    uint8_t spare : 1;            //    bit7: 0
+    uint8_t sta_kept : 1;         //    bit7: debug: the Wi-Fi station kept started while ranging is on (to see whether
+                                  //    an idle station lets the chip sleep), not only around its own turns
     uint8_t volume;               //  4 master volume, percent: 0..100 = -40..0 dB, up to 125 = +10 dB
     uint16_t hold_ms;             //  5 hold to capture
     uint8_t led_level;            //  7 0..255 LED brightness scale
@@ -39,7 +40,10 @@ typedef struct __attribute__((packed)) {
     uint8_t scan_flags;           // 46 bit0: scan for devices (1), bit1: send what it hears to the network (1),
                                   //    bit2: range other nodes with Wi-Fi FTM, for the map (1; design/map.md),
                                   //    bit3: light sleep allowed while on, peeking or auto-off (0: stays awake;
-                                  //    main.c usb_lock_update. Cleared after a crash caught with it allowed)
+                                  //    main.c usb_lock_update. Cleared after a crash caught with it allowed),
+                                  //    bits 4-5: FTM test rounds in place of the usual ones (CONFIG_FTM_TEST_*; ftm.c),
+                                  //    bits 6-7: when the test's initiators ask, after the responder's AP comes up
+                                  //    (CONFIG_FTM_ASK_*)
     uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100)
     // Version 7: this node's own FTM offset (its radio's delays: its share of every range it's in), in cm, set by
     // the page's Calibrate or by hand. The page takes it off; ranges are reported raw. Kept through Defaults: it's
@@ -51,6 +55,10 @@ typedef struct __attribute__((packed)) {
 #define CONFIG_REPORT 2
 #define CONFIG_FTM 4
 #define CONFIG_SLEEP_ON 8  // (0, the default and what older pages write: stays awake while on)
+#define CONFIG_FTM_TEST_SHIFT 4  // 0: off, 1: every initiator at once, 2: one at a time, 3: the two in alternate rounds
+#define CONFIG_FTM_TEST_MASK (3 << CONFIG_FTM_TEST_SHIFT)
+#define CONFIG_FTM_ASK_SHIFT 6   // 0: 200 ms, 1: 20 ms, 2: 500 ms, 3: 900 ms
+#define CONFIG_FTM_ASK_MASK (3 << CONFIG_FTM_ASK_SHIFT)
 #define CONFIG_V5_LEN 46
 #define CONFIG_V6_LEN 48
 

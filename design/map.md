@@ -70,6 +70,15 @@ time and a list of nodes every node works out the same way.
 - **To measure on hardware:** how long a session really takes (the turn length), how well the clocks agree
   (the AP's lead), the distance bias (the page has an offset to take off), and what the scan pause and Wi-Fi do to
   the BLE links. The constants are at the top of `src/ftm.c`.
+- **Test rounds** (the page's "FTM test" setting, config byte 46 bits 4-7, the same on every node): in place of the
+  usual rounds, every 30 s each node in turn runs its AP for a slot and every other node ranges it, the order
+  starting from the node after it. All at once: every initiator asks a set time after the AP comes up (20, 200, 500
+  or 900 ms); one at a time: the first then, each next one a beacon interval (1024 ms) later; alternate: the two in
+  turn, round by round. Wi-Fi starts 1.5 s ahead (a start is sometimes 0.5 or 1 s late being ready). Each session's
+  scan-log record says which (slog_ftm_t.test), and the bench's `ftmtest.py` compares success rates and timings.
+  What it's for: whether a responder serves several initiators at once, and whether asking straight after the AP
+  comes up catches its first beacon instead of waiting a second. "Wi-Fi kept on" (config byte 3 bit 7) keeps the
+  station started while ranging is on, to see with the Awake LED whether an idle station lets the chip sleep.
 
 ## Where a node is (the place event)
 

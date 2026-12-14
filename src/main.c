@@ -1317,6 +1317,8 @@ static void scan_apply(void)
     bool on = s_cfg.scan_flags & CONFIG_SCAN;
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
+    ftm_test((s_cfg.scan_flags & CONFIG_FTM_TEST_MASK) >> CONFIG_FTM_TEST_SHIFT,
+             (s_cfg.scan_flags & CONFIG_FTM_ASK_MASK) >> CONFIG_FTM_ASK_SHIFT, s_cfg.sta_kept);
     if (s_radio) ble_set_scan(on);
 }
 
@@ -3905,7 +3907,7 @@ static void serial_cmd_poll(uint32_t now)
         if (!len) continue;
         if (line[0] == 'f' && line[1] >= '0' && line[1] <= '7' && !line[2]) {
             config_t cfg = s_cfg;
-            cfg.scan_flags = (uint8_t)((cfg.scan_flags & CONFIG_SLEEP_ON) | (line[1] - '0'));  // (the stay-awake setting kept)
+            cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~(CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM)) | (line[1] - '0'));  // (the rest kept)
             ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
             apply_config(&cfg, now);
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {

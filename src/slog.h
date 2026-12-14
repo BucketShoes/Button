@@ -32,6 +32,11 @@ typedef struct __attribute__((packed)) {
     int8_t rssi;        // dBm, average over the valid entries (0: none)
     uint8_t spread;     // half the range of the round trips, as distance, 5 cm units (255: unknown)
     uint16_t ms;        // from asking to the result
+    // From 2026-12-14: the round it was in. Bits 0-1: 0 a usual round, 1 a test round with every initiator asking at
+    // once, 2 one at a time; bits 2-3: when it asked after the responder's AP came up (0: 200 ms, 1: 20 ms, 2: 500 ms,
+    // 3: 900 ms; test rounds only); bits 4-7: its place in the order (one at a time: it asked that many beacon
+    // intervals, 1024 ms, later).
+    uint8_t test;
 } slog_ftm_t;
 
 void slog_init(void);

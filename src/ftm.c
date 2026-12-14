@@ -32,6 +32,15 @@ static const char *TAG = "ftm";
 #define MAX_ACTS 64
 #define TURN_GUARD_MS (AP_LEAD_MS + AP_LAG_MS + END_GRACE_MS)  // a full-round turn kept this far from a mobile round
 #define RANGES 256
+// Test rounds (ftm_test): every TEST_EVERY_MS of network time (or as soon after as the last one has ended), each
+// node in turn is the responder for a slot, and every other node ranges it, all asking at once or one a beacon
+// interval after another.
+#define TEST_EVERY_MS 30000
+#define BEACON_MS 1024        // the AP's beacon interval (1000 TU)
+#define TEST_TURN_MS 1400     // an initiator's turn from asking (a beacon interval's wait at most, two bursts, slack)
+#define TEST_GAP_MS 300       // between one responder's AP going down and the next one's coming up
+#define TEST_WIFI_LEAD_MS 1500  // Wi-Fi started this long before a test turn: a start sometimes takes 0.5 or 1 s to be
+                                // ready (138 of 376 on 059A, 2026-12), which would make the ask late
 
 #define NB_MAX 10
 typedef struct {
@@ -50,11 +59,16 @@ typedef struct {
     uint32_t asked_ms;  // local ms the session was asked for
     uint16_t peer;
     uint8_t role, state;
+    uint8_t test;  // slog_ftm_t.test
 } act_t;  // (the turns of a full round and of mobile rounds, side by side)
 static act_t s_act[MAX_ACTS];
 static int s_nact;
 static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last turn's end (every node works out the same); a "Range now"'s
 static int64_t s_next_full, s_next_mobile, s_req_at;
+static uint8_t s_test, s_ask;  // the test settings (ftm_test)
+static bool s_sta_kept;
+static int64_t s_next_test, s_test_end;
+static const uint16_t ASK_MS[4] = {200, 20, 500, 900};
 
 static bool s_inited, s_on;
 static bool s_started, s_ap, s_hold;
@@ -83,6 +97,7 @@ typedef struct {
 } range_t;
 static range_t s_rng[RANGES];
 
+static void acts_clear(void);
 static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -286,6 +301,16 @@ bool ftm_enabled(void) { return s_on; }
 
 void ftm_round_at(int64_t net_ms) { s_req_at = net_ms; }
 
+void ftm_test(uint8_t pattern, uint8_t ask, bool sta_kept)
+{
+    pattern &= 3, ask &= 3;
+    if (pattern != s_test || ask != s_ask || sta_kept != s_sta_kept)
+        ESP_LOGI(TAG, "test rounds: %s, asking %u ms after the AP; station %s", (const char *[]){"off", "all at once",
+                 "one at a time", "alternate"}[pattern], ASK_MS[ask], sta_kept ? "kept on" : "only around turns");
+    if (pattern != s_test) acts_clear(), s_next_test = s_test_end = s_full_end = s_burst_end = s_mobile_end = 0;
+    s_test = pattern, s_ask = ask, s_sta_kept = sta_kept;
+}
+
 // ---- ranges kept ----------------------------------------------------------------------
 
 static void range_put(uint16_t a, uint16_t b, uint16_t cm, uint8_t spread)
@@ -345,11 +370,13 @@ static int node_list(uint16_t *ids)
     return n;
 }
 
-static void act_add(int64_t start, int64_t end, uint16_t peer, uint8_t role)
+static void act_add_test(int64_t start, int64_t end, uint16_t peer, uint8_t role, uint8_t test)
 {
     if (s_nact >= MAX_ACTS) return;
-    s_act[s_nact++] = (act_t){.start = start, .end = end, .peer = peer, .role = role};
+    s_act[s_nact++] = (act_t){.start = start, .end = end, .peer = peer, .role = role, .test = test};
 }
+
+static void act_add(int64_t start, int64_t end, uint16_t peer, uint8_t role) { act_add_test(start, end, peer, role, 0); }
 
 static void acts_clear(void)
 {
@@ -460,6 +487,36 @@ static void plan_mobile(int64_t t0)
     if (mine) ESP_LOGI(TAG, "mobile round: %d nodes, %d turns of mine, %lld ms", n, mine, (long long)nm * nf * SESSION_MS);
 }
 
+// A test round from t0: each node in the list in turn is the responder for a slot (its AP up for all of it), and
+// every other node ranges it, starting with the one after it in the list. All at once: they all ask s_ask's time
+// after the AP comes up; one at a time: the first then, each next one a beacon interval later. Alternate: all at
+// once in even rounds (t0 / TEST_EVERY_MS), one at a time in odd ones. Every node works out the same.
+static void plan_test(int64_t t0)
+{
+    uint16_t ids[MAX_NODES];
+    int n = node_list(ids), me = -1;
+    for (int k = 0; k < n; k++)
+        if (ids[k] == s_me) me = k;
+    if (me < 0 || n < 2) return;
+    uint8_t pat = s_test == 3 ? ((t0 / TEST_EVERY_MS) & 1 ? 2 : 1) : s_test;
+    int64_t ask = ASK_MS[s_ask], last = pat == 2 ? n - 2 : 0;
+    int64_t slot_len = ask + last * BEACON_MS + TEST_TURN_MS + END_GRACE_MS + 100;
+    int mine = 0;
+    for (int j = 0; j < n; j++) {
+        int64_t s = t0 + j * (slot_len + TEST_GAP_MS);
+        if (j == me) {
+            act_add_test(s, s + slot_len, 0, ROLE_AP, pat), mine++;
+            continue;
+        }
+        int k = pat == 2 ? (me - j - 1 + n) % n : 0;  // (its place among the initiators, from the one after the responder)
+        int64_t go = s + ask + k * BEACON_MS;
+        act_add_test(go, go + TEST_TURN_MS, ids[j], ROLE_INIT, (uint8_t)(pat | s_ask << 2 | (k > 15 ? 15 : k) << 4)), mine++;
+    }
+    s_test_end = t0 + n * (slot_len + TEST_GAP_MS);
+    ESP_LOGI(TAG, "test round: %d nodes, %s, asking %lld ms after the AP, slots of %lld ms, %lld ms", n,
+             pat == 1 ? "all at once" : "one at a time", (long long)ask, (long long)slot_len, (long long)(s_test_end - t0));
+}
+
 static int64_t next_boundary(int64_t net, int64_t every, int64_t offset)
 {
     int64_t b = (net - offset) / every * every + offset;
@@ -485,16 +542,19 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
         taskEXIT_CRITICAL(&s_mux);
         uint16_t peer = peer_of_mac(r.mac);
         uint32_t took = 0;
+        uint8_t test = 0;
         for (int k = 0; k < s_nact; k++)  // (the running one only: the same peer may have a later turn)
             if (s_act[k].role == ROLE_INIT && s_act[k].peer == peer && s_act[k].state == ST_RUNNING) {
                 took = ms_now() - s_act[k].asked_ms;
+                test = s_act[k].test;
                 s_act[k].state = ST_DONE;
             }
         if (!peer) continue;
         slog_ftm_t lr = {.peer = peer, .status = r.status, .cm = (uint16_t)(r.cm > 0xFFFF ? 0xFFFF : r.cm),
                          .rtt_raw = (uint16_t)(r.rtt_raw > 0xFFFF ? 0xFFFF : r.rtt_raw),
                          .rtt_est = (uint16_t)(r.rtt_est > 0xFFFF ? 0xFFFF : r.rtt_est), .frames = r.frames,
-                         .valid = r.valid, .rssi = r.rssi, .spread = r.spread, .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took)};
+                         .valid = r.valid, .rssi = r.rssi, .spread = r.spread, .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took),
+                         .test = test};
         slog_ftm(&lr);
         uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
         if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);
@@ -518,9 +578,10 @@ static void run(int64_t net)
 {
     // Wi-Fi only around this node's own turns: up WIFI_LEAD_MS before each, down after (kept up between turns that
     // close up, as in "Range now").
-    bool wifi = false;
+    bool wifi = s_sta_kept;  // (debug: kept started)
     for (int k = 0; k < s_nact; k++)
-        if (net >= s_act[k].start - WIFI_LEAD_MS && net <= s_act[k].end + END_GRACE_MS) wifi = true;
+        if (net >= s_act[k].start - (s_act[k].test ? TEST_WIFI_LEAD_MS : WIFI_LEAD_MS) && net <= s_act[k].end + END_GRACE_MS)
+            wifi = true;
     if (wifi) wifi_up();
     else wifi_down();
     bool ap = false, busy = false;
@@ -548,18 +609,23 @@ static void run(int64_t net)
             } else {
                 a->state = ST_RUNNING;
                 a->asked_ms = ms_now();
+                if (a->test && net - a->start > 20) ESP_LOGW(TAG, "range to %04X: asked %lld ms late", a->peer, (long long)(net - a->start));
             }
         } else if (a->state == ST_RUNNING && net > a->end + END_GRACE_MS) {
             esp_wifi_ftm_end_session();
             ESP_LOGI(TAG, "range to %04X: no result in its turn", a->peer);
             a->state = ST_DONE;
             slog_ftm_t lr = {.peer = a->peer, .status = 0xFE, .cm = 0xFFFF, .spread = 255,
-                             .ms = (uint16_t)(ms_now() - a->asked_ms)};
+                             .ms = (uint16_t)(ms_now() - a->asked_ms), .test = a->test};
             slog_ftm(&lr);
         } else if (a->state == ST_WAIT && net > a->end) {
             a->state = ST_DONE;  // (Wi-Fi wasn't up in time)
         }
     }
+    if (ap && !s_ap && s_started)
+        for (int k = 0; k < s_nact; k++)
+            if (s_act[k].role == ROLE_AP && net >= s_act[k].start && net <= s_act[k].end)
+                ESP_LOGI(TAG, "AP up, %lld ms into its slot", (long long)(net - s_act[k].start));
     ap_set(ap);
     hold_scan(busy);
     // Turns long past go (a session is ended END_GRACE_MS after its turn, so none is still running by then).
@@ -579,11 +645,22 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         ap_set(false);
         wifi_down();
         hold_scan(false);
-        s_next_full = s_next_mobile = 0;
-        s_full_end = s_burst_end = s_mobile_end = 0;
+        s_next_full = s_next_mobile = s_next_test = 0;
+        s_full_end = s_burst_end = s_mobile_end = s_test_end = 0;
         return;
     }
     drain(net_ms, emit);
+    if (s_test) {
+        // Test rounds only (no usual ones, no "Range now").
+        s_req_at = 0;
+        if (!s_next_test || net_ms - s_next_test > LATE_MS) s_next_test = next_boundary(net_ms, TEST_EVERY_MS, 0);
+        if (net_ms >= s_next_test) {
+            if (net_ms >= s_test_end) plan_test(s_next_test);  // (the last one still going: this one is skipped)
+            s_next_test += TEST_EVERY_MS;
+        }
+        if (s_nact || s_started || s_sta_kept) run(net_ms);
+        return;
+    }
     if (!s_next_full || net_ms - s_next_full > LATE_MS) s_next_full = next_boundary(net_ms, FTM_ROUND_MS, 0);
     if (!s_next_mobile || net_ms - s_next_mobile > LATE_MS) s_next_mobile = next_boundary(net_ms, FTM_MOBILE_MS, FTM_MOBILE_MS / 2);
     if (s_req_at && net_ms >= s_req_at) {
@@ -603,5 +680,5 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         if (net_ms >= s_burst_end && net_ms >= s_mobile_end) plan_mobile(s_next_mobile);  // (not during a back-to-back round)
         s_next_mobile += FTM_MOBILE_MS;
     }
-    if (s_nact || s_started) run(net_ms);
+    if (s_nact || s_started || s_sta_kept) run(net_ms);
 }
