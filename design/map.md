@@ -72,13 +72,17 @@ time and a list of nodes every node works out the same way.
   the BLE links. The constants are at the top of `src/ftm.c`.
 - **Test rounds** (the page's "FTM test" setting, config byte 46 bit 4, or serial `t1`/`t0`; the same on every
   node): in place of the usual rounds, every 30 s each node in turn runs its AP for a slot and every other node
-  ranges it, all asking at once, 600, 300 or 100 ms before the AP comes up or 20 ms after, the AP beaconing every
-  100 TU (IDF's least and default); each round tries the next ask time. Wi-Fi starts 1.5 s ahead. Each session's scan-log record
+  ranges it, all asking at once, 20, 10-20, 50-70 or 100 ms after the AP comes up (each initiator its own random
+  time in a range), the AP beaconing every 100 TU (IDF's least and default); each round tries the next ask time. Wi-Fi starts 1.5 s ahead. Each session's scan-log record
   says which (slog_ftm_t.test), and the bench's `ftmtest.py`, `ftmlog.py` and `ftmphase.py` compare success rates
   and when the first bursts came. Found on 2026-12-14 (1000 TU beacons, 4 nodes, about 1400 sessions, 98-99 % in
   every case): a session's first burst comes 10-20 ms after one of the responder's beacon times (AP up + k x 1024
   ms), never the AP's first, since the responder answers only once its AP is up; three initiators asking at once
   are all served, their first bursts about 340 ms apart; the two directions of a pair read the same within 30 cm.
+  With 300 and 100 TU beacons the spacing shrank to about 100 and 35 ms. Asking before the AP is up is answered
+  only by the initiator's retry, about 500 ms after its first ask (asking 1000 ms early mostly failed); asking 20 ms
+  after it, with 100 TU, all three results came by about 300 ms after the AP came up (94 % ok). At most 15 of the
+  16 frames give readings, typically 13-15, the same with the initiators overlapping or not.
   "Wi-Fi kept on" (config byte 3 bit 7, serial `k1`/`k0`) keeps the station started while ranging is on, to see
   with the Awake LED whether an idle station lets the chip sleep.
 - **Timing in auto-off:** the game loop wakes for each of ranging's steps (`ftm_wake_in`) and when a result comes

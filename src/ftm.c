@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -72,11 +73,17 @@ static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last 
 static int64_t s_next_full, s_next_mobile, s_req_at;
 static bool s_test, s_sta_kept;  // the test settings (ftm_test)
 static int64_t s_next_test, s_test_end;
-static const int16_t ASK_MS[4] = {-600, -300, -100, 20};  // before (or just after) the AP comes up (-1000 mostly failed)
+// When the initiators ask, after the AP comes up, plus up to ASK_JITTER_MS more at random (each initiator its own). Asking
+// before it costs a retry about 500 ms later (2026-12-14, 100 TU: -600/-300/-100 ms gave first bursts at +450/+280/
+// +450 ms median, +20 ms at +147 ms but 94 % against 97-99 %).
+static const int16_t ASK_MS[4] = {20, 10, 50, 100};
+static const int16_t ASK_JITTER_MS[4] = {0, 10, 20, 0};
 static const uint16_t BEACON_TU[4] = {1000, 300, 100, 100};  // (slog_ftm_t.test bits 4-5)
 #define TEST_BEACON 2  // the test rounds' beacon interval, BEACON_TU[TEST_BEACON]
 static uint16_t s_beacon_tu = 1000;  // the AP's next beacon interval (a test round's slot sets it)
 static void *s_notify;  // the game loop's task: woken when a result comes in (ftm_wake_in)
+static volatile uint32_t s_ap_started_ms;  // IDF's AP_START event came (local ms; 0: not since the AP was asked for)
+static uint32_t s_ap_asked_ms;
 
 static bool s_inited, s_on;
 static bool s_started, s_ap, s_hold;
@@ -121,6 +128,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (err != ESP_OK) ESP_LOGW(TAG, "channel: %s", esp_err_to_name(err));
         s_ready = true;
         if (s_notify) xTaskNotifyGive((TaskHandle_t)s_notify);  // (a turn may be waiting to ask)
+    } else if (id == WIFI_EVENT_AP_START) {
+        s_ap_started_ms = ms_now();  // (logged by run(), against when it was asked for)
     } else if (id == WIFI_EVENT_STA_STOP) {
         s_ready = false;
     } else if (id == WIFI_EVENT_FTM_REPORT) {
@@ -512,21 +521,22 @@ static void plan_test(int64_t t0)
     if (me < 0 || n < 2) return;
     int64_t r = t0 / TEST_EVERY_MS;
     uint8_t ask_code = (uint8_t)(r % 4), bcode = TEST_BEACON;
-    int64_t ask = ASK_MS[ask_code], after = ask > 0 ? ask : 0;
+    int64_t ask = ASK_MS[ask_code], after = (ask > 0 ? ask : 0) + ASK_JITTER_MS[ask_code];
     int64_t turn = TEST_TURN_MS + (int64_t)(n - 2) * TEST_EACH_MS;
     int64_t slot_len = after + turn + END_GRACE_MS + 100;
     uint8_t test = (uint8_t)(1 | ask_code << 2 | bcode << 4);
     for (int j = 0; j < n; j++) {
         int64_t s = t0 + j * (slot_len + TEST_GAP_MS);
         if (j == me) act_add_test(s, s + slot_len, 0, ROLE_AP, test);
-        else act_add_test(s + ask, s + after + turn, ids[j], ROLE_INIT, test);
+        else act_add_test(s + ask + (ASK_JITTER_MS[ask_code] ? esp_random() % (ASK_JITTER_MS[ask_code] + 1) : 0),
+                          s + after + turn, ids[j], ROLE_INIT, test);
     }
     s_test_end = t0 + n * (slot_len + TEST_GAP_MS);
     char who[MAX_NODES * 5 + 1];
     for (int k = 0; k < n; k++) snprintf(who + 5 * k, 6, " %04X", ids[k]);
     ESP_LOGI(TAG, "test round at net %lld: %d nodes (%s), all at once, asking %lld ms after the AP, beacons every %u TU, "
-             "slots of %lld ms, %lld ms", (long long)t0, n, who + 1, (long long)ask, BEACON_TU[bcode], (long long)slot_len,
-             (long long)(s_test_end - t0));
+             "slots of %lld ms, %lld ms (ask jitter %d ms)", (long long)t0, n, who + 1, (long long)ask, BEACON_TU[bcode],
+             (long long)slot_len, (long long)(s_test_end - t0), ASK_JITTER_MS[ask_code]);
 }
 
 static int64_t next_boundary(int64_t net, int64_t every, int64_t offset)
@@ -570,7 +580,7 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
         slog_ftm(&lr);
         uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
         if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);
-        else ESP_LOGI(TAG, "range to %04X: %u cm (spread %u cm)", peer, cm, r.spread * 5u);
+        else ESP_LOGI(TAG, "range to %04X: %u cm (spread %u cm), %u of %u readings valid", peer, cm, r.spread * 5u, r.valid, r.frames);
         range_put(s_me, peer, cm, r.spread);
         wr16(b + n, peer);
         wr16(b + n + 2, cm);
@@ -640,7 +650,12 @@ static void run(int64_t net)
                 s_beacon_tu = s_act[k].test ? BEACON_TU[s_act[k].test >> 4 & 3] : 1000;
                 ESP_LOGI(TAG, "AP up, %lld ms into its slot", (long long)(net - s_act[k].start));
             }
+    if (ap && !s_ap && s_started) s_ap_started_ms = 0, s_ap_asked_ms = ms_now();
     ap_set(ap);
+    if (s_ap_asked_ms && s_ap_started_ms) {
+        ESP_LOGI(TAG, "AP started (IDF's event) %ld ms after it was asked for", (long)(s_ap_started_ms - s_ap_asked_ms));
+        s_ap_asked_ms = 0;
+    }
     hold_scan(busy);
     // Turns long past go (a session is ended END_GRACE_MS after its turn, so none is still running by then).
     int keep = 0;
