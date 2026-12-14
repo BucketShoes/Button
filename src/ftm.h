@@ -1,11 +1,8 @@
 // Ranging between nodes with Wi-Fi FTM (fine timing measurement), for the map (design/map.md).
-// Nodes range each other in rounds at network times everyone knows, so nobody runs an AP for long:
-//  - a full round every FTM_ROUND_MS (and when a page asks): every pair once. In node-id order, each node in
-//    turn is the responder (its SoftAP up, FTM responder on) for a slot, and the nodes before it in the order
-//    each range it in a session of their own, one after another;
-//  - a mobile round every FTM_MOBILE_MS: each mobile node is the responder for a slot, and the others range it
-//    (those that have heard its BLE advert lately).
-// Wi-Fi is started only around this node's own sessions and slot, and the BLE device scan is held meanwhile.
+// Nodes range each other in slots back to back on network time (ftm.c): each slot starts with a Wi-Fi window in
+// which one node is the responder (its SoftAP up, FTM responder on) and every other node ranges it, all at once;
+// then 8 s of BLE device scanning with Wi-Fi stopped. Responders: the next fixed node and the next mobile node, in
+// turn. Wi-Fi runs only in the windows, and the BLE device scan is held for all of each window.
 // Results go out as range items (scan.h, SCAN_KIND_RANGES) through the same spreading as scan reports.
 // Everything but the Wi-Fi event handler runs on the game loop (ftm_tick).
 #pragma once
@@ -34,16 +31,10 @@ void ftm_peer_place(uint16_t id, uint8_t mode, uint8_t flags, const uint8_t mac[
 void ftm_peer_power(uint16_t id, bool on);
 void ftm_peer_links(uint16_t id, const uint16_t *ids, int n);  // its latest status's links
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
-// Test rounds in place of the usual ones (debug, config.h CONFIG_FTM_TEST): every initiator asking at once, 20, 10-20,
-// 50-70 or 100 ms after the AP comes up, with beacons every 100 TU (ftm.c plan_test).
-// sta_kept: the station kept started while ranging is on (debug).
-void ftm_test(bool on, bool sta_kept);
-// A page asked for a full round at this network time.
-void ftm_round_at(int64_t net_ms);
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
-// How long until ranging next needs ftm_tick (ms; -1: nothing planned): the game loop wakes then, so its turns keep
-// time in auto-off too (which otherwise waits up to a second between passes: asks went out up to 0.9 s late). A
-// result coming in, or the station starting, wakes the task given here (xTaskNotifyGive).
+// How long until ranging next needs ftm_tick (ms; -1: nothing planned): the game loop wakes then, so the windows keep
+// time in auto-off too (which otherwise waits up to a second between passes). A result coming in, or the station
+// starting, wakes the task given here (xTaskNotifyGive).
 int32_t ftm_wake_in(int64_t net_ms);
 void ftm_set_notify_task(void *task);
 // Range items going through (anyone's): kept, latest per pair, for a page that asks.

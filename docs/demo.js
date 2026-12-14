@@ -139,7 +139,6 @@
         case OP.POWER_OFF: s.power = 2; s.running = false; break;
         case OP.POWER_ON: s.power = 0; break;
         case OP.SET_PLACE: { const f = v.getUint8(2) & 5; sim.place = { mode: v.getUint8(1), flags: f & 4 ? f : 0, x: f & 4 ? v.getInt32(3, true) : 0, y: f & 4 ? v.getInt32(7, true) : 0 }; placeEv(); break; }
-        case OP.RANGE_AT: rangeSoon = true; break;
         case OP.FTM_OFFSET: cfg.ftmOffset = v.getInt16(1, true) / 100; snapshot(3, admin); break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
         case OP.RESTORE: {  // a rewind: the state as it was, into a game pause
@@ -407,16 +406,16 @@
 
   // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Catapult, walking up and down beside the
   // others) from each fixed one every 5 s, as range items from the initiator; the true distance with a little noise.
-  let rangeSoon = false, lastFull = -1e9, lastMob = -1e9;
+  let lastFull = -1e9, lastMob = -1e9;
   const rangesKept = new Map();  // "a>b" -> {a, b, cm, at}
   setInterval(() => {
     const now = performance.now(), w = POS[0xB005];
     const k = (Math.sin(now / 20000) + 1) / 2;
     w[0] = 15 + 70 * k; w[1] = 70;
     const mob = sims.filter(x => x.place.mode === 2).map(x => x.id), fixed = sims.filter(x => x.place.mode !== 2).map(x => x.id);
-    const full = rangeSoon || now - lastFull > 20000, mobile = now - lastMob > 5000;
+    const full = now - lastFull > 20000, mobile = now - lastMob > 5000;
     if (!full && !mobile) return;
-    if (full) { lastFull = now; rangeSoon = false; }
+    if (full) lastFull = now;
     if (mobile) lastMob = now;
     const out = new Map();
     const pair = (a, b) => {

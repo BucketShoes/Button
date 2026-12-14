@@ -9,7 +9,7 @@
 // Record types (u8 type, u8 len, then len bytes). 0xFF is erased flash: the end of a sector's records.
 enum {
     SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SEC record's start
-    SLOG_SEC = 2,    // a second of scanning (1000 ms after the previous TIME or SEC): u8 listening % (0..100),
+    SLOG_SEC = 2,    // a second of scanning (SLOG_SEC_MS after the previous TIME or SEC): u8 listening % (0..100),
                      // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
                      // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average)
@@ -37,8 +37,13 @@ typedef struct __attribute__((packed)) {
     // ms, +200 until 12:50; 1: +20, 2: +500, 3: +900), bits 4-7 its place in the order (one at a time: that many beacon
     // intervals, 1024 ms, later). From then: bits 2-3 -1000, -300, -100, +20 ms (-600 for -1000 from 15:45; from 16:15
     // +20, +10-20, +50-70, +100 ms); bits 4-5 the beacon interval (0: 1000 TU, 1: 300, 2: 100).
+    // From 2026-12-15 (slots, ftm.c): bits 0-1 3; bits 2-3 a tuning build's call time (FTM_SWEEP: 40, 70, 100, 150 ms
+    // after the window's start; 0 otherwise); ms: from the call to the result.
     uint8_t test;
 } slog_ftm_t;
+
+// A SEC record's span: from a multiple of this on network time (so ranging's windows, ftm.c, fill whole ones).
+#define SLOG_SEC_MS 1000
 
 void slog_init(void);
 // Every game-loop pass: a SEC record each second while scanning; LINKS each minute. allowed: on or auto-off

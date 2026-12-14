@@ -27,23 +27,23 @@ time and a list of nodes every node works out the same way.
 - **The list:** every node whose place event says it can range (setting on, with its SoftAP MAC), that isn't known to
   be off (its power events), and that another node lists among its links in its latest status. The last rule leaves
   out buttons from an old log that nobody's linked to any more. In node-id order.
-- **A full round** every 3 minutes of network time (from each multiple of 180 s): every pair once, n(n−1)/2 turns.
-  Node j (in list order) is ranged by nodes 0..j−1, each in a turn of its own. The turns are spread evenly through
-  the 3 minutes (2026-12-13; 4 nodes: one every 30 s, 10 nodes: every 4 s), so no node's scan or links lose a long
-  stretch at once and the network has no ranging hole; Wi-Fi is up only around a node's own turns. A turn is never
-  closer than the 2 s turn length: past about 19 nodes the round runs over 3 minutes and the next is skipped.
-  **Range now** (a page, 3 s ahead) does every pair back to back instead, in place of what's left of the spread round.
-- **A turn is 2 s.** IDF starts a session about 0.9 s after it's asked for (non-ASAP), then two bursts 100 ms apart:
-  asking to result took 1.07 s median, 1.37 s at the 95th percentile and 2.15 s at most over 1829 sessions on four
-  buttons (2026-12-11/12). (The aim was 200 ms turns; on the first hardware test IDF negotiated every session as
-  non-ASAP, so every 200 ms turn missed.) Both nodes in a turn are busy for all of it: the initiator's station and
-  the responder's AP are both up, and both hold their device scan.
-- **A mobile round** every 15 s (half-way between multiples of 15 s): each mobile node in turn is the responder,
-  and each of the others ranges it, if it has heard that node's BLE advert in the last 30 s (otherwise its turn goes
-  unused). A spread full round's turns keep clear of the mobile rounds (a turn that would meet one waits for its
-  end). If the mobile rounds leave no room between them (with 2 s turns, about 6 or more fixed nodes per mobile
-  node), the full round runs back to back as before and the mobile rounds wait for it. A mobile round that's still
-  running when the next comes due makes that one wait too.
+- **Slots:** back to back on network time from 0, each a Wi-Fi window then 8 s (`SLOT_LISTEN_MS`) of BLE device
+  scanning with Wi-Fi stopped: a tracker advertising every 3.5 s is heard twice between windows. A window is 700 ms
+  plus 100 ms per initiator, in whole scan-log seconds (`SLOG_SEC_MS`, 1 s), so 1 s with 2-4 nodes and a slot is
+  9 s. The window's start ("zero") is a multiple of the slot on network time, so it's also a scan-log second's
+  start: every node in it holds its BLE device scan from zero to the window's end, and the scan log's seconds are
+  each all scanning or all not.
+- **In a window:** one node is the responder and every other node ranges it, all at once. At zero the responder
+  calls `esp_wifi_start()` as an AP only (hidden, channel 11, beacons every 100 TU, FTM responder on) and each
+  initiator `esp_wifi_start()` as a station; each initiator calls `esp_wifi_ftm_initiate_session()` (16 frames) a
+  set time after zero (`FTM_CALL_MS`), or when its station has started if that's later. At the window's end every
+  node ends a session still going (counted as cut off), calls `esp_wifi_stop()` and lets the scan go. A node that
+  comes to a window more than 100 ms after zero (woken late, or the clock jumped) sits it out.
+- **Who responds:** fixed and mobile nodes in turn: even slots the next fixed node (in id order, round and round),
+  odd slots the next mobile node; with only one kind, just those in turn.
+- **The log:** one console line per window per node, every time from zero on its own clock: `esp_wifi_start()`'s
+  own time, IDF's `AP_START` or `STA_START`, the call, the result and its status, the stop and `esp_wifi_stop()`'s
+  own time. Each session's scan-log record has the time from the call to the result.
 - **Not straight after starting:** the rounds are at network times, which a node only has once it has a button
   link (the low-power timer drifts while it's off), and nodes are usually still being put in place then. So a node
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
@@ -55,38 +55,23 @@ time and a list of nodes every node works out the same way.
   `vTaskStepTick` assert after an automatic light sleep ran past its wake time, every few seconds after a start, in
   that state (Espressif's advisory AR2024-006 describes resets from Wi-Fi initialised but not started with auto
   light sleep on the C6, in older IDF versions). Whether this stops them is to be seen on the buttons.
-- **Per node:** Wi-Fi is started 300 ms before each of its turns and stopped after (kept up between turns that close
-  up, as in Range now); as a responder
-  its SoftAP (hidden, channel 11, beacons once a second, FTM responder on) is up from 150 ms before its slot to
-  150 ms after, since the clocks agree only so well; the BLE device scan is held only while its own turns run (and
-  no Coded scan starts then). Channel 11 keeps clear of BLE's advertising channels.
-- **Each turn:** one FTM session (16 frames) to the responder's MAC on channel 11 (the station's own channel too),
-  ended if there's no result 300 ms after the turn. On the first hardware test IDF negotiated every session as
-  non-ASAP, starting about a second after it was asked for, with two bursts 100 ms apart, so every 200 ms turn
-  missed; keeping the station on another channel made no difference. The result (distance, and the spread of the
-  round trips as a guide to trust) goes out at once as a range
-  item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the device reports;
-  a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that asks.
-- **To measure on hardware:** how long a session really takes (the turn length), how well the clocks agree
-  (the AP's lead), the distance bias (the page has an offset to take off), and what the scan pause and Wi-Fi do to
-  the BLE links. The constants are at the top of `src/ftm.c`.
-- **Test rounds** (the page's "FTM test" setting, config byte 46 bit 4, or serial `t1`/`t0`; the same on every
-  node): in place of the usual rounds, every 30 s each node in turn runs its AP for a slot and every other node
-  ranges it, all asking at once, 20, 10-20, 50-70 or 100 ms after the AP comes up (each initiator its own random
-  time in a range), the AP beaconing every 100 TU (IDF's least and default); each round tries the next ask time. Wi-Fi starts 1.5 s ahead. Each session's scan-log record
-  says which (slog_ftm_t.test), and the bench's `ftmtest.py`, `ftmlog.py` and `ftmphase.py` compare success rates
-  and when the first bursts came. Found on 2026-12-14 (1000 TU beacons, 4 nodes, about 1400 sessions, 98-99 % in
-  every case): a session's first burst comes 10-20 ms after one of the responder's beacon times (AP up + k x 1024
-  ms), never the AP's first, since the responder answers only once its AP is up; three initiators asking at once
-  are all served, their first bursts about 340 ms apart; the two directions of a pair read the same within 30 cm.
-  With 300 and 100 TU beacons the spacing shrank to about 100 and 35 ms. Asking before the AP is up is answered
-  only by the initiator's retry, about 500 ms after its first ask (asking 1000 ms early mostly failed); asking 20 ms
-  after it, with 100 TU, all three results came by about 300 ms after the AP came up (94 % ok). At most 15 of the
-  16 frames give readings, typically 13-15, the same with the initiators overlapping or not.
-  "Wi-Fi kept on" (config byte 3 bit 7, serial `k1`/`k0`) keeps the station started while ranging is on, to see
-  with the Awake LED whether an idle station lets the chip sleep.
-- **Timing in auto-off:** the game loop wakes for each of ranging's steps (`ftm_wake_in`) and when a result comes
-  in, instead of its usual once a second there.
+- **Each session:** the result (distance, and the spread of the round trips as a guide to trust) goes out at once
+  as a range item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the
+  device reports; a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that
+  asks. Channel 11 keeps clear of BLE's advertising channels.
+- **Found before the slots (2026-12-14, test rounds, 4 nodes):** IDF negotiates every session as non-ASAP: a
+  session's first burst comes just after one of the responder's beacon times, never the one as its AP comes up,
+  since the responder answers only once its AP is up; then two bursts of 8 frames 100 ms apart. Several initiators
+  calling at once are all served, their first bursts about a third of a beacon interval apart (about 340, 100 and
+  35 ms with 1000, 300 and 100 TU). A call before the responder's AP is up is answered only by the initiator's
+  retry, about 500 ms after its first (1000 ms early mostly failed). With 100 TU and calls just after the AP came
+  up (`AP_START` about 5 ms after `esp_wifi_set_mode`, the station already running), sessions whose reply came
+  within 20 ms of the AP's start mostly failed with "no valid measurements" (39 of 109), later ones under 1 %; the
+  results came by about 300 ms after the AP's start, a few (the retry) up to about 1 s. At most 15 of the 16 frames
+  give readings, typically 13-15. The two directions of a pair read the same within 30 cm. A started station stops
+  light sleep altogether (0 sleeps in 4.5 h), so it's started only for the windows.
+- **Timing in auto-off:** the game loop wakes for each of ranging's steps (`ftm_wake_in`: zero, the call, the
+  window's end) and when a result comes in or the station starts, instead of its usual once a second there.
 
 ## Where a node is (the place event)
 
@@ -161,7 +146,7 @@ Each radio adds its own delay to every range it's in, often tens of metres' wort
 distance plus both nodes' offsets. Scale (the crystals, tens of ppm) doesn't matter. With all the nodes in a pile
 (within about a metre), every pair's true distance is about the same (taken as 0.5 m), so each pair gives the sum
 of two offsets, and least squares over all the pairs gives each node's own (three or more nodes; two just split
-it evenly). The page asks for a full round, waits for it, shows the offsets and the worst pair's misfit (large:
+it evenly). The page waits until every node has been the responder once (slots, above), shows the offsets and the worst pair's misfit (large:
 one wasn't in the pile), and on OK sends each node its offset (command 24). It's one of the node's settings (config
 byte 48, in its NVS; also editable by hand in its settings), so every page takes the same offsets off; ranges stay
 raw in the reports (and in a log, later). Only the node itself holds its offset: nothing from another node changes

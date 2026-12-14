@@ -1246,7 +1246,7 @@ enum {
                          // -1 as is, 0/1, 2 uncaptured): those listed are the line in that order; others in it leave
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
     OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_XY), i32 x, i32 y (cm from the map's origin): kept, logged
-    OP_RANGE_AT = 23,    // u32 network ms: a full FTM round at that time (every node, so it goes to all)
+    OP_RANGE_AT = 23,    // (was: u32 network ms, a full FTM round then; ignored since ranging runs in slots all the time)
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
     OP_LOG_ERASE = 25,   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
 };
@@ -1261,14 +1261,15 @@ static uint32_t since_restart_s(void) { return (uint32_t)((esp_rtc_get_time_us()
 #define BOOT_CHECK 0x5A3CB007u
 static uint32_t s_factory_off_at;  // OP_FACTORY_OFF: when to go (0 = not asked)
 static uint32_t s_reboot_at;       // OP_REBOOT: when to go (0 = not asked)
-static uint32_t s_usb_detach_at;   // OP_REBOOT: when to turn the USB pad off (0 = not asked)
-static uint32_t s_usb_attach_at;   // and when to turn it on again (0 = it is on)
+static uint32_t s_usb_detach_at;   // OP_REBOOT: when to take the USB D+ pull-up off (0 = not asked)
+static uint32_t s_usb_attach_at;   // and when to put it back (0 = it is on)
 // The reboot command looks like an unplug and replug to the PC: the USB serial/JTAG's D+ pull-up is overridden off
-// and its pad (its PHY) turned off for USB_REPLUG_MS before the restart, then on again. A restart alone leaves the pad on, so
-// a PC that marked the port as failed (light sleep with "u0": IDF turns the pad and its clock off around each light
-// sleep on the C6, sleep_console_usj_pad_backup_and_disable) keeps it failed until the cable is replugged; the
-// disconnect makes it enumerate the port again. No light sleep from the command on (s_reboot_lock): a light sleep
-// would put the pad back, or reset the registers. The restart waits for the pad to be on again.
+// for USB_REPLUG_MS before the restart, then put back. A restart alone leaves it on, so a PC that marked the port as
+// failed (light sleep with "u0": IDF turns the USB pad and its clock off around each light sleep on the C6,
+// sleep_console_usj_pad_backup_and_disable) keeps it failed until the cable is replugged; the disconnect makes it
+// enumerate the port again. (Turning the pad off instead made no disconnect the PC saw.) No light sleep from the
+// command on (s_reboot_lock): a light sleep could reset the block's registers or gate its clock. The restart waits
+// for the pull-up to be back.
 #define USB_REPLUG_MS 1000
 static esp_pm_lock_handle_t s_reboot_lock;
 static void usb_replug(uint32_t now)
@@ -1280,13 +1281,16 @@ static void usb_replug(uint32_t now)
         }
         const usb_serial_jtag_pull_override_vals_t none = {0};  // D+ and D- neither pulled up nor down
         usb_serial_jtag_ll_phy_enable_pull_override(&none);
-        usb_serial_jtag_ll_phy_enable_pad(false);
         s_usb_attach_at = (now + USB_REPLUG_MS) | 1;
         ESP_LOGW(TAG, "USB: off the bus for %d ms before the restart", USB_REPLUG_MS);
     }
     if (s_usb_attach_at && (int32_t)(now - s_usb_attach_at) >= 0) {
         s_usb_attach_at = 0;
-        usb_serial_jtag_ll_phy_enable_pad(true);
+        // The override's values are the pull bits' own (conf0 dp_pullup, reset value 1): back to D+ pulled up
+        // before the override goes, or D+ stays unpulled, through restarts too (a software restart doesn't reset
+        // this block: 059A dropped off the bus for good on 2026-12-15 that way, until a power-on).
+        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};
+        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
         usb_serial_jtag_ll_phy_disable_pull_override();
     }
 }
@@ -1347,7 +1351,6 @@ static void scan_apply(void)
     bool on = s_cfg.scan_flags & CONFIG_SCAN;
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
-    ftm_test(s_cfg.scan_flags & CONFIG_FTM_TEST, s_cfg.sta_kept);
     if (s_radio) ble_set_scan(on);
 }
 
@@ -3114,11 +3117,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         slog_erase();
         break;
     case OP_RANGE_AT:
-        if (n >= 5) {
-            int64_t net = mesh_net_ms64();
-            ftm_round_at(net + (int32_t)(rd_u32(d + 1) - (uint32_t)net));
-        }
-        break;
+        break;  // (no longer used: ranging runs in slots all the time, ftm.c)
     case OP_SET_LINE:
         // A line as the page has it: those listed in order; a button that's in it and not listed leaves.
         if (n >= 10) {
@@ -3920,7 +3919,8 @@ static void over_wake(bool by_usb)
 
 // Serial commands on the USB console, for testing without the page. A line "f<0-7>" sets the scan flags
 // (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "u0" lets it light-sleep on USB
-// power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts.
+// power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts;
+// "n" prints the network time.
 // Polled from the game loop, straight from the USB block's receive FIFO (the console has no driver installed
 // to read it).
 static void serial_cmd_poll(uint32_t now)
@@ -3942,13 +3942,10 @@ static void serial_cmd_poll(uint32_t now)
             cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~(CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM)) | (line[1] - '0'));  // (the rest kept)
             ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
             apply_config(&cfg, now);
-        } else if (!strcmp(line, "t0") || !strcmp(line, "t1") || !strcmp(line, "k0") || !strcmp(line, "k1")) {
-            // FTM test rounds (t), the Wi-Fi station kept started (k): debug settings, saved
-            config_t cfg = s_cfg;
-            if (line[0] == 't') cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~CONFIG_FTM_TEST) | (line[1] == '1' ? CONFIG_FTM_TEST : 0));
-            else cfg.sta_kept = line[1] == '1';
-            ESP_LOGW(TAG, "serial: FTM test %d, station kept %d", !!(cfg.scan_flags & CONFIG_FTM_TEST), cfg.sta_kept);
-            apply_config(&cfg, now);
+        } else if (!strcmp(line, "n")) {
+            // The network time, at once (polled each game-loop pass: a PC times its question and this answer, and
+            // keeps the answers that came back quickest, to compare the buttons' network clocks).
+            ESP_LOGW(TAG, "NET %lld", (long long)mesh_net_ms64());
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
             s_usb_as_battery = line[1] == '0';
             ESP_LOGW(TAG, "serial: USB power %s", s_usb_as_battery ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");

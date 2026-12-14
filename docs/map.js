@@ -621,16 +621,18 @@ const map = (() => {
   // gives a sum of two offsets: least squares over all the pairs gives each node's (3 or more nodes; two just
   // split it evenly). Ranges are raw from the nodes; each offset is kept in that node's settings (NVS), so every
   // page uses them.
-  const PILE_M = 0.5, TURN_MS = 2000;  // (TURN_MS: the firmware's turn, src/ftm.c SESSION_MS)
+  const PILE_M = 0.5;
+  // Long enough for every node to have been the responder once (src/ftm.c: slots of 8 s plus a window of 700 ms +
+  // 100 ms per initiator in whole seconds; fixed and mobile responders in turn, so up to twice the nodes' slots),
+  // and one more slot.
   let cal = null;  // {since, until}
   function calibrate() {
     if (net.now() === null) return alert("Not connected to any button.");
     const pl = places(), n = nodes(pl).filter(id => (pl.get(id) || {}).flags & CAN_FTM).length;
     if (n < 2) return alert("Calibrating needs at least two nodes that range (three or more to tell their offsets apart).");
     if (!confirm(`Calibrate the ${n} nodes: are they all in a pile, within about a metre of each other? ` +
-      `They'll range each other (about ${Math.round((3000 + n * (n - 1) / 2 * TURN_MS) / 1000)} s), and then each one's offset is set.`)) return;
-    rangeNow();
-    cal = { since: performance.now(), until: performance.now() + 3000 + n * (n - 1) / 2 * TURN_MS + 4000 };
+      `They'll range each other (about ${Math.round(calMs(n) / 1000)} s), and then each one's offset is set.`)) return;
+    cal = { since: performance.now(), until: performance.now() + calMs(n) };
   }
   function calFinish() {
     const by = new Map();
@@ -871,9 +873,9 @@ const map = (() => {
     const pl = places();
     for (const [id, p] of pl) if (p.mode === PLACE_LOCKED) setPlace(id, PLACE_FREE, placeXY(id));
   }
-  function rangeNow() {
-    if (net.now() === null) return alert("Not connected to any button.");
-    net.command(ALL, CMD_KIND_OP, cmd(OP.RANGE_AT, ["u32", (net.now() + 3000) >>> 0]));
+  function calMs(n) {
+    const slot = 8000 + Math.ceil((700 + 100 * (n - 1)) / 1000) * 1000;
+    return (2 * n + 1) * slot;
   }
 
   // ---- pointer: pan, pinch, drag a node ----------------------------------------------------------------
@@ -944,7 +946,6 @@ const map = (() => {
     el("map-rot").addEventListener("click", () => transform((x, y) => { const a = Math.PI / 12; return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) }; }));
     el("map-flip").addEventListener("click", () => transform((x, y) => ({ x: -x, y })));
     el("map-save").addEventListener("click", saveLayout);
-    el("map-range").addEventListener("click", rangeNow);
     el("map-free").addEventListener("click", freeAll);
     el("map-cal").addEventListener("click", calibrate);
     el("map-o").addEventListener("click", e => {

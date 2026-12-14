@@ -33,6 +33,7 @@ static uint8_t s_buf[BUF];
 static int s_buf_n;
 static uint32_t s_flush_at, s_links_at, s_sec_at, s_listen_ms, s_tick_at;
 static int64_t s_t_next;                // network ms the next SEC record stands for the end of (0: write a TIME first)
+static int64_t s_bound;                 // the network ms the scan-log second going now ends at (a multiple of SLOG_SEC_MS)
 static bool s_on;
 
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -93,7 +94,7 @@ static void put_time(int64_t net_ms)
     wr32(b + 4, (uint32_t)((uint64_t)net_ms >> 32));
     wr32(b + 8, (uint32_t)(esp_timer_get_time() / 1000));
     put(SLOG_TIME, b, sizeof b);
-    s_t_next = net_ms + 1000;
+    s_t_next = net_ms + SLOG_SEC_MS;
 }
 
 void slog_init(void)
@@ -148,6 +149,7 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         if (s_on) slog_flush();
         s_on = false;
         s_sec_at = 0;
+        s_bound = 0;
         return;
     }
     if (!s_on) {
@@ -158,7 +160,12 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         s_links_at = now;
     }
     if (ble_listening()) s_listen_ms += dt;
-    if (now - s_sec_at >= 1000) {
+    // Each SEC record is a span between multiples of SLOG_SEC_MS on network time (the first one, from starting, part
+    // of one), so ranging's windows (ftm.c), which start and end on them, fill whole ones.
+    if (!s_bound) s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;
+    if (net_ms >= s_bound) {
+        int64_t start = s_bound - SLOG_SEC_MS;
+        s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;  // (seconds missed, waking late: one record for them all)
         uint32_t span = now - s_sec_at;
         s_sec_at = now;
         // A slot's device first, so a reader knows it before its readings.
@@ -173,12 +180,10 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         b[0] = (uint8_t)(pct > 100 ? 100 : pct);  // (never 0xFF: a byte that isn't erased flash)
         int n = scan_log_second(b + 1, (int)sizeof b - 1);
         if (b[0] || n > 1) {
-            // Its time: one second after the last, unless that's more than 300 ms out (a gap, or the network clock
-            // jumped): then a TIME record first.
-            int64_t d = net_ms - s_t_next;
-            if (!s_t_next || d > 300 || d < -300) put_time(net_ms - 1000);
+            // Its time: straight after the last one, or a TIME record first (a gap, or the network clock jumped).
+            if (s_t_next != start + SLOG_SEC_MS) put_time(start);
             put(SLOG_SEC, b, 1 + n);
-            s_t_next += 1000;
+            s_t_next += SLOG_SEC_MS;
         }
     }
     if (now - s_links_at >= LINKS_MS) {

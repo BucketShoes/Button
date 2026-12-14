@@ -157,7 +157,7 @@ const slog = (() => {
         } else if (type === 4 && n >= 15) {  // FTM (slog_ftm_t: 15 bytes, 16 from 2026-12-14 with the round it was in)
           const g = o => dv.getUint16(r + o, true), x = n >= 16 ? u[r + 15] : 0;
           // (the test byte's meaning changed on 2026-12-14 at 15:00: src/slog.h)
-          const round = !(x & 3) ? "" : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} ask code ${x >> 2 & 3}` +
+          const round = !(x & 3) ? "" : (x & 3) === 3 ? ` slot${x >> 2 & 3 ? ` (call code ${x >> 2 & 3}: ${[0, 70, 100, 150][x >> 2 & 3]} ms after the window's start)` : ""}` : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} ask code ${x >> 2 & 3}` +
             ` (later: ${[x & 32 ? "-600 (from 16:15 +20)" : -1000, "-300 (from 16:15 +10-20)", "-100 (from 16:15 +50-70)", "20 (from 16:15 +100)"][x >> 2 & 3]} ms after the AP came up, beacons ${[1000, 300, 100, 100][x >> 4 & 3]} TU)`;
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
             `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 9]} valid ${u[r + 10]} rssi ${dv.getInt8(r + 11)} spread ${u[r + 12] * 5} cm ${g(13)} ms${round}`);

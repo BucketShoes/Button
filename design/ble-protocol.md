@@ -166,7 +166,7 @@ The first byte is the opcode.
 | 12 | | restore default settings |
 | 13 | | power off |
 | 14 | | power on |
-| 15 | | reboot (settings kept), after about 2.5 s (so the network passes it on). First it is off the USB bus for 1 s (D+ pull-up and USB pad off, with no light sleep from the command on), as if unplugged, so a PC that marked its port as failed finds it again |
+| 15 | | reboot (settings kept), after about 2.5 s (so the network passes it on). First it is off the USB bus for 1 s (its D+ pull-up off, with no light sleep from the command on), as if unplugged, so a PC that marked its port as failed finds it again |
 | 16 | | game pause: stop the clocks, remembering whether they were running |
 | 17 | | game resume: undo a game pause (runs again only if it was running before) |
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
@@ -174,7 +174,7 @@ The first byte is the opcode.
 | 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 | 22 | u8 mode, u8 flags, i32 x, i32 y | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 a position given (a lock, or a free node's saved place), bit2 it's x, y in cm east and north of the map's origin (which only the phones hold; without bit2 the position is dropped). Kept, and logged as a place event |
-| 23 | u32 network ms | a full FTM round at that time (to every node: each works out its own turns) |
+| 23 | u32 network ms | (no longer used, ignored: was a full FTM round at that time; ranging runs in slots all the time, `design/map.md`) |
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
 
