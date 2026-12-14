@@ -35,7 +35,8 @@ static const char *TAG = "ftm";
 #define RANGES 256
 // Test rounds (ftm_test): every TEST_EVERY_MS of network time (or as soon after as the last one has ended), each
 // node in turn is the responder for a slot, and every other node ranges it, all asking at once, a set time before or
-// after the AP comes up, with the AP beaconing every 1000 or 300 TU: each round tries one of the eight, in turn.
+// after the AP comes up, with the AP beaconing every 100 TU (IDF's least and default; 1000 and 300 were tried
+// before): each round tries the next of the four ask times.
 #define TEST_EVERY_MS 30000
 #define TEST_TURN_MS 1400     // an initiator's turn after the AP comes up (or after it asks, if later): a beacon
                               // interval's wait at most, two bursts, slack
@@ -71,8 +72,9 @@ static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last 
 static int64_t s_next_full, s_next_mobile, s_req_at;
 static bool s_test, s_sta_kept;  // the test settings (ftm_test)
 static int64_t s_next_test, s_test_end;
-static const int16_t ASK_MS[4] = {-1000, -300, -100, 20};  // before (or just after) the AP comes up: for its first beacon
-static const uint16_t BEACON_TU[2] = {1000, 300};
+static const int16_t ASK_MS[4] = {-600, -300, -100, 20};  // before (or just after) the AP comes up (-1000 mostly failed)
+static const uint16_t BEACON_TU[4] = {1000, 300, 100, 100};  // (slog_ftm_t.test bits 4-5)
+#define TEST_BEACON 2  // the test rounds' beacon interval, BEACON_TU[TEST_BEACON]
 static uint16_t s_beacon_tu = 1000;  // the AP's next beacon interval (a test round's slot sets it)
 static void *s_notify;  // the game loop's task: woken when a result comes in (ftm_wake_in)
 
@@ -500,7 +502,7 @@ static void plan_mobile(int64_t t0)
 
 // A test round from t0: each node in the list in turn is the responder for a slot (its AP up for all of it), and
 // every other node ranges it, all asking at once, a set time before or after the AP comes up. Round r (t0 /
-// TEST_EVERY_MS): asking ASK_MS[r % 4] after, beacons every BEACON_TU[r / 4 % 2]. Every node works out the same.
+// TEST_EVERY_MS): asking ASK_MS[r % 4] after, beacons every BEACON_TU[TEST_BEACON]. Every node works out the same.
 static void plan_test(int64_t t0)
 {
     uint16_t ids[MAX_NODES];
@@ -509,7 +511,7 @@ static void plan_test(int64_t t0)
         if (ids[k] == s_me) me = k;
     if (me < 0 || n < 2) return;
     int64_t r = t0 / TEST_EVERY_MS;
-    uint8_t ask_code = (uint8_t)(r % 4), bcode = (uint8_t)(r / 4 % 2);
+    uint8_t ask_code = (uint8_t)(r % 4), bcode = TEST_BEACON;
     int64_t ask = ASK_MS[ask_code], after = ask > 0 ? ask : 0;
     int64_t turn = TEST_TURN_MS + (int64_t)(n - 2) * TEST_EACH_MS;
     int64_t slot_len = after + turn + END_GRACE_MS + 100;
@@ -635,7 +637,7 @@ static void run(int64_t net)
     if (ap && !s_ap && s_started)
         for (int k = 0; k < s_nact; k++)
             if (s_act[k].role == ROLE_AP && net >= s_act[k].start && net <= s_act[k].end) {
-                s_beacon_tu = s_act[k].test ? BEACON_TU[s_act[k].test >> 4 & 1] : 1000;
+                s_beacon_tu = s_act[k].test ? BEACON_TU[s_act[k].test >> 4 & 3] : 1000;
                 ESP_LOGI(TAG, "AP up, %lld ms into its slot", (long long)(net - s_act[k].start));
             }
     ap_set(ap);

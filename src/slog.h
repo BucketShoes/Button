@@ -35,7 +35,8 @@ typedef struct __attribute__((packed)) {
     // From 2026-12-14: the round it was in. Bits 0-1: 0 a usual round, 1 a test round with every initiator asking at
     // once, 2 one at a time. Until 2026-12-14 15:00: bits 2-3 when it asked after the responder's AP came up (0: -100
     // ms, +200 until 12:50; 1: +20, 2: +500, 3: +900), bits 4-7 its place in the order (one at a time: that many beacon
-    // intervals, 1024 ms, later). From then: bits 2-3 -1000, -300, -100, +20 ms; bit 4 beacons every 300 TU, not 1000.
+    // intervals, 1024 ms, later). From then: bits 2-3 -1000, -300, -100, +20 ms (-600 for -1000 from 15:45); bits 4-5
+    // the beacon interval (0: 1000 TU, 1: 300, 2: 100).
     uint8_t test;
 } slog_ftm_t;
 

@@ -72,8 +72,8 @@ time and a list of nodes every node works out the same way.
   the BLE links. The constants are at the top of `src/ftm.c`.
 - **Test rounds** (the page's "FTM test" setting, config byte 46 bit 4, or serial `t1`/`t0`; the same on every
   node): in place of the usual rounds, every 30 s each node in turn runs its AP for a slot and every other node
-  ranges it, all asking at once, 1000, 300 or 100 ms before the AP comes up or 20 ms after, the AP beaconing every
-  1000 or 300 TU; each round tries the next of the eight. Wi-Fi starts 1.5 s ahead. Each session's scan-log record
+  ranges it, all asking at once, 600, 300 or 100 ms before the AP comes up or 20 ms after, the AP beaconing every
+  100 TU (IDF's least and default); each round tries the next ask time. Wi-Fi starts 1.5 s ahead. Each session's scan-log record
   says which (slog_ftm_t.test), and the bench's `ftmtest.py`, `ftmlog.py` and `ftmphase.py` compare success rates
   and when the first bursts came. Found on 2026-12-14 (1000 TU beacons, 4 nodes, about 1400 sessions, 98-99 % in
   every case): a session's first burst comes 10-20 ms after one of the responder's beacon times (AP up + k x 1024

@@ -35,7 +35,8 @@ void ftm_peer_power(uint16_t id, bool on);
 void ftm_peer_links(uint16_t id, const uint16_t *ids, int n);  // its latest status's links
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
 // Test rounds in place of the usual ones (debug, config.h CONFIG_FTM_TEST): every initiator asking at once, 1000, 300
-// or 100 ms before the AP comes up or 20 ms after, with beacons every 1000 or 300 TU, in turn (ftm.c plan_test).
+// or 100 ms before the AP comes up or 20 ms after (600 for 1000 from 2026-12-14 15:45), with beacons every 100 TU
+// (ftm.c plan_test).
 // sta_kept: the station kept started while ranging is on (debug).
 void ftm_test(bool on, bool sta_kept);
 // A page asked for a full round at this network time.

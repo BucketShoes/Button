@@ -158,7 +158,7 @@ const slog = (() => {
           const g = o => dv.getUint16(r + o, true), x = n >= 16 ? u[r + 15] : 0;
           // (the test byte's meaning changed on 2026-12-14 at 15:00: src/slog.h)
           const round = !(x & 3) ? "" : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} ask code ${x >> 2 & 3}` +
-            ` (later: ${[-1000, -300, -100, 20][x >> 2 & 3]} ms after the AP came up, beacons ${x & 16 ? 300 : 1000} TU)`;
+            ` (later: ${[x & 32 ? -600 : -1000, -300, -100, 20][x >> 2 & 3]} ms after the AP came up, beacons ${[1000, 300, 100, 100][x >> 4 & 3]} TU)`;
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
             `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 9]} valid ${u[r + 10]} rssi ${dv.getInt8(r + 11)} spread ${u[r + 12] * 5} cm ${g(13)} ms${round}`);
         } else if (type === 5) {  // LINKS
