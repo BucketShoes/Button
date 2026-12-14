@@ -41,6 +41,11 @@ void ftm_test(bool on, bool sta_kept);
 // A page asked for a full round at this network time.
 void ftm_round_at(int64_t net_ms);
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
+// True while ranging needs the game loop to run often (ftm_tick at least every FTM_TICK_MS): Wi-Fi up, a turn or slot
+// of this node's starting soon or running, or a round about to be planned. (Auto-off's loop otherwise waits up to a
+// second between passes, and asks went out up to 0.9 s late.)
+#define FTM_TICK_MS 20
+bool ftm_busy(int64_t net_ms);
 // Range items going through (anyone's): kept, latest per pair, for a page that asks.
 void ftm_take(const uint8_t *item, uint8_t n);
 // The ranges kept, from *pos on: up to max entries of 9 bytes (u16 from, u16 to, u16 cm, u8 spread, u16 age s).

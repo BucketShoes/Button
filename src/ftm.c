@@ -41,6 +41,8 @@ static const char *TAG = "ftm";
 #define TEST_EACH_MS 400      // all at once: added to the turn for each initiator past the first (on hardware the
                               // responder spaced their first bursts about 335 ms apart)
 #define TEST_GAP_MS 300       // between one responder's AP going down and the next one's coming up
+#define TEST_PLAN_AHEAD_MS 2500  // a test round is planned this long before it starts (its first asks can be early)
+#define BUSY_AHEAD_MS 2000    // ftm_busy: this long before anything of this node's (more than any Wi-Fi lead)
 #define TEST_WIFI_LEAD_MS 1500  // Wi-Fi started this long before a test turn: a start sometimes takes 0.5 or 1 s to be
                                 // ready (138 of 376 on 059A, 2026-12), which would make the ask late
 
@@ -645,6 +647,17 @@ static void run(int64_t net)
     s_nact = keep;
 }
 
+bool ftm_busy(int64_t net_ms)
+{
+    if (!s_inited || !s_on) return false;
+    if (s_started && !s_sta_kept) return true;  // (kept on for the sleep check: only its turns count)
+    for (int k = 0; k < s_nact; k++)
+        if (net_ms >= s_act[k].start - BUSY_AHEAD_MS && net_ms <= s_act[k].end + END_GRACE_MS + 100) return true;
+    int64_t next = s_test ? s_next_test - TEST_PLAN_AHEAD_MS : s_next_full < s_next_mobile ? s_next_full : s_next_mobile;
+    if (s_req_at && (!next || s_req_at < next)) next = s_req_at;
+    return next && net_ms >= next - BUSY_AHEAD_MS && net_ms <= next + 100;
+}
+
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit)
 {
     (void)now;
@@ -664,8 +677,8 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         // Test rounds only (no usual ones, no "Range now").
         s_req_at = 0;
         if (!s_next_test || net_ms - s_next_test > LATE_MS) s_next_test = next_boundary(net_ms, TEST_EVERY_MS, 0);
-        if (net_ms >= s_next_test) {
-            if (net_ms >= s_test_end) plan_test(s_next_test);  // (the last one still going: this one is skipped)
+        if (net_ms >= s_next_test - TEST_PLAN_AHEAD_MS) {
+            if (s_next_test >= s_test_end) plan_test(s_next_test);  // (the last one still going: this one is skipped)
             s_next_test += TEST_EVERY_MS;
         }
         if (s_nact || s_started || s_sta_kept) run(net_ms);

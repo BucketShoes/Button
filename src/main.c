@@ -4199,6 +4199,7 @@ void app_main(void)
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
         }
+        if (period > FTM_TICK_MS && s_pwr != PWR_OFF && ftm_busy(mesh_net_ms64())) period = FTM_TICK_MS;  // (its turns' timing)
         int32_t radio_in = (int32_t)(s_radio_not_before - t);  // (off sleeps long: wake for the radio's start)
         if (!s_radio && !s_radio_block && s_pwr != PWR_PEEK && batt_level() < BATT_DEAD && radio_in >= 0 &&
             (uint32_t)radio_in < period)
