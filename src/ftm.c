@@ -38,6 +38,8 @@ static const char *TAG = "ftm";
 #define TEST_EVERY_MS 30000
 #define BEACON_MS 1024        // the AP's beacon interval (1000 TU)
 #define TEST_TURN_MS 1400     // an initiator's turn from asking (a beacon interval's wait at most, two bursts, slack)
+#define TEST_EACH_MS 400      // all at once: added to the turn for each initiator past the first (on hardware the
+                              // responder spaced their first bursts about 335 ms apart)
 #define TEST_GAP_MS 300       // between one responder's AP going down and the next one's coming up
 #define TEST_WIFI_LEAD_MS 1500  // Wi-Fi started this long before a test turn: a start sometimes takes 0.5 or 1 s to be
                                 // ready (138 of 376 on 059A, 2026-12), which would make the ask late
@@ -67,7 +69,7 @@ static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last 
 static int64_t s_next_full, s_next_mobile, s_req_at;
 static bool s_test, s_sta_kept;  // the test settings (ftm_test)
 static int64_t s_next_test, s_test_end;
-static const uint16_t ASK_MS[4] = {200, 20, 500, 900};
+static const int16_t ASK_MS[4] = {-100, 20, 500, 900};  // (-100: before the AP is up, for its first beacon)
 
 static bool s_inited, s_on;
 static bool s_started, s_ap, s_hold;
@@ -504,7 +506,8 @@ static void plan_test(int64_t t0)
     int64_t r = t0 / TEST_EVERY_MS;
     uint8_t pat = r & 1 ? 2 : 1, ask_code = (uint8_t)(r / 2 % 4);
     int64_t ask = ASK_MS[ask_code], last = pat == 2 ? n - 2 : 0;
-    int64_t slot_len = ask + last * BEACON_MS + TEST_TURN_MS + END_GRACE_MS + 100;
+    int64_t turn = TEST_TURN_MS + (pat == 1 ? (int64_t)(n - 2) * TEST_EACH_MS : 0);
+    int64_t slot_len = (ask > 0 ? ask : 0) + last * BEACON_MS + turn + END_GRACE_MS + 100;
     int mine = 0;
     for (int j = 0; j < n; j++) {
         int64_t s = t0 + j * (slot_len + TEST_GAP_MS);
@@ -514,13 +517,14 @@ static void plan_test(int64_t t0)
         }
         int k = pat == 2 ? (me - j - 1 + n) % n : 0;  // (its place among the initiators, from the one after the responder)
         int64_t go = s + ask + k * BEACON_MS;
-        act_add_test(go, go + TEST_TURN_MS, ids[j], ROLE_INIT, (uint8_t)(pat | ask_code << 2 | (k > 15 ? 15 : k) << 4)), mine++;
+        act_add_test(go, go + turn, ids[j], ROLE_INIT, (uint8_t)(pat | ask_code << 2 | (k > 15 ? 15 : k) << 4)), mine++;
     }
     s_test_end = t0 + n * (slot_len + TEST_GAP_MS);
     char who[MAX_NODES * 5 + 1];
     for (int k = 0; k < n; k++) snprintf(who + 5 * k, 6, " %04X", ids[k]);
-    ESP_LOGI(TAG, "test round: %d nodes (%s), %s, asking %lld ms after the AP, slots of %lld ms, %lld ms", n, who + 1,
-             pat == 1 ? "all at once" : "one at a time", (long long)ask, (long long)slot_len, (long long)(s_test_end - t0));
+    ESP_LOGI(TAG, "test round at net %lld: %d nodes (%s), %s, asking %lld ms after the AP, slots of %lld ms, %lld ms",
+             (long long)t0, n, who + 1, pat == 1 ? "all at once" : "one at a time", (long long)ask, (long long)slot_len,
+             (long long)(s_test_end - t0));
 }
 
 static int64_t next_boundary(int64_t net, int64_t every, int64_t offset)

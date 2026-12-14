@@ -156,7 +156,7 @@ const slog = (() => {
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},slot,${u[r]} ${addr} (type ${u[r + 1] & 3}) ${d.kind} ${d.company} ${nm}${iv ? ` every ${Math.round(iv)} ms` : ""}`);
         } else if (type === 4 && n >= 15) {  // FTM (slog_ftm_t: 15 bytes, 16 from 2026-12-14 with the round it was in)
           const g = o => dv.getUint16(r + o, true), x = n >= 16 ? u[r + 15] : 0;
-          const round = !(x & 3) ? "" : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} asked ${[200, 20, 500, 900][x >> 2 & 3]} ms after the AP`;
+          const round = !(x & 3) ? "" : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} asked ${["-100 (200 before 2026-12-14 12:50)", 20, 500, 900][x >> 2 & 3]} ms after the AP came up`;
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
             `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 9]} valid ${u[r + 10]} rssi ${dv.getInt8(r + 11)} spread ${u[r + 12] * 5} cm ${g(13)} ms${round}`);
         } else if (type === 5) {  // LINKS

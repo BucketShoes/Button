@@ -74,7 +74,7 @@ time and a list of nodes every node works out the same way.
   node): in place of the usual rounds, every 30 s each node in turn runs its AP for a slot and every other node
   ranges it, the order starting from the node after it. All at once: every initiator asks a set time after the AP
   comes up; one at a time: the first then, each next one a beacon interval (1024 ms) later. Each round tries one of
-  the eight (the two patterns, asking 20, 200, 500 or 900 ms after), in turn. Wi-Fi starts 1.5 s ahead (a start is sometimes 0.5 or 1 s late being ready). Each session's
+  the eight (the two patterns, asking 100 ms before the AP comes up, for its first beacon, or 20, 500 or 900 ms after), in turn. Wi-Fi starts 1.5 s ahead (a start is sometimes 0.5 or 1 s late being ready). Each session's
   scan-log record says which (slog_ftm_t.test), and the bench's `ftmtest.py` compares success rates and timings.
   What it's for: whether a responder serves several initiators at once, and whether asking straight after the AP
   comes up catches its first beacon instead of waiting a second. "Wi-Fi kept on" (config byte 3 bit 7) keeps the
