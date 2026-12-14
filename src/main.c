@@ -47,6 +47,7 @@
 #include "esp_rtc_time.h"
 #include "driver/usb_serial_jtag.h"
 #include "hal/usb_serial_jtag_ll.h"
+#include "esp_private/periph_ctrl.h"
 #include "esp_private/rtc_clk.h"
 #include "diag.h"
 #include "esp_sleep.h"
@@ -1260,25 +1261,30 @@ static uint32_t since_restart_s(void) { return (uint32_t)((esp_rtc_get_time_us()
 #define BOOT_CHECK 0x5A3CB007u
 static uint32_t s_factory_off_at;  // OP_FACTORY_OFF: when to go (0 = not asked)
 static uint32_t s_reboot_at;       // OP_REBOOT: when to go (0 = not asked)
-static uint32_t s_usb_detach_at;   // OP_REBOOT: when to take the USB D+ pull-up off (0 = not asked)
-static uint32_t s_usb_attach_at;   // and when to put it back (0 = it's on)
-// The reboot command looks like an unplug and replug to the PC: the D+ pull-up is taken off for USB_REPLUG_MS
-// before the restart, then put back. A restart alone keeps the pull-up on, so a PC that marked the port as failed
-// (light sleep with "u0" stops the USB serial/JTAG) keeps it failed until the cable is replugged; the disconnect
-// makes it enumerate the port again. The restart waits for the pull-up to be back on.
+static uint32_t s_usb_detach_at;   // OP_REBOOT: when to turn the USB pad off (0 = not asked)
+static uint32_t s_usb_attach_at;   // and when to turn it on again (0 = it is on)
+// The reboot command looks like an unplug and replug to the PC: the USB serial/JTAG's pad (its PHY, with the D+
+// pull-up) is turned off for USB_REPLUG_MS before the restart, then on again. A restart alone leaves the pad on, so
+// a PC that marked the port as failed (light sleep with "u0": IDF turns the pad and its clock off around each light
+// sleep on the C6, sleep_console_usj_pad_backup_and_disable) keeps it failed until the cable is replugged; the
+// disconnect makes it enumerate the port again. No light sleep from the command on (s_reboot_lock): a light sleep
+// would put the pad back, or reset the registers. The restart waits for the pad to be on again.
 #define USB_REPLUG_MS 300
+static esp_pm_lock_handle_t s_reboot_lock;
 static void usb_replug(uint32_t now)
 {
     if (s_usb_detach_at && (int32_t)(now - s_usb_detach_at) >= 0) {
         s_usb_detach_at = 0;
-        const usb_serial_jtag_pull_override_vals_t off = {0};  // D+ and D- neither pulled up nor down
-        usb_serial_jtag_ll_phy_enable_pull_override(&off);
+        PERIPH_RCC_ATOMIC() {
+            usb_serial_jtag_ll_enable_bus_clock(true);
+        }
+        usb_serial_jtag_ll_phy_enable_pad(false);
         s_usb_attach_at = (now + USB_REPLUG_MS) | 1;
         ESP_LOGW(TAG, "USB: off the bus for %d ms before the restart", USB_REPLUG_MS);
     }
     if (s_usb_attach_at && (int32_t)(now - s_usb_attach_at) >= 0) {
         s_usb_attach_at = 0;
-        usb_serial_jtag_ll_phy_disable_pull_override();
+        usb_serial_jtag_ll_phy_enable_pad(true);
     }
 }
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
@@ -3068,6 +3074,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         ESP_LOGW(TAG, "reboot requested from the page");
         s_reboot_at = (now + 1500) | 1;
         s_usb_detach_at = (now + 1000) | 1;  // (usb_replug)
+        if (s_reboot_lock) esp_pm_lock_acquire(s_reboot_lock);
         break;
     case OP_SHOW_BATTERY:
         s_batt_until = now + BATT_SHOW_MS;
@@ -3734,6 +3741,7 @@ static uint16_t awake_permille(void)
 static void pm_init(void)
 {
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb", &s_usb_lock);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "reboot", &s_reboot_lock);
     esp_pm_config_t pm = {.max_freq_mhz = 160, .min_freq_mhz = 40, .light_sleep_enable = true};
     esp_err_t err = esp_pm_configure(&pm);
     if (err != ESP_OK) ESP_LOGW(TAG, "power management: %s", esp_err_to_name(err));
