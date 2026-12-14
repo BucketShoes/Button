@@ -500,9 +500,16 @@ int32_t ftm_wake_in(int64_t net_ms)
     if (!s_inited || !s_on || !s_period) return -1;
     s_asked_at = net_ms;
     int64_t t;
-    if (!s_win) t = (net_ms / s_period + 1) * s_period;  // the next zero
-    else if (s_sess == SESS_WAIT && net_ms < s_win + s_call_ms) t = s_win + s_call_ms;
-    else t = s_win_end;
+    if (!s_win) {
+        // The next zero, or now if this slot's hasn't been taken yet: the clock can pass zero between the pass
+        // that looked and this question (the loop then slept a whole slot, until a BLE frame woke it, and sat out).
+        t = (net_ms / s_period) * s_period;
+        if (t == s_last_win || net_ms - t >= START_LATE_MS) t += s_period;
+    } else if (s_sess == SESS_WAIT && (net_ms < s_win + s_call_ms || s_ready)) {
+        t = s_win + s_call_ms;  // (past it and ready: now; not ready: STA_START wakes the loop)
+    } else {
+        t = s_win_end;
+    }
     int64_t d = t - net_ms;
     s_asked_for = t;
     return d < 1 ? 1 : d > INT32_MAX ? INT32_MAX : (int32_t)d;
@@ -541,7 +548,8 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         int64_t zero = (int64_t)slot * s_period;
         bool in = false;
         for (int k = 0; k < n; k++) in |= ids[k] == s_me;
-        if (zero != s_last_win && net_ms < zero + window_ms(n) && in && n >= 2) {
+        if (zero != s_last_win && !(in && n >= 2)) s_last_win = zero;  // not in this one (ftm_wake_in: no early wake)
+        if (zero != s_last_win && net_ms < zero + window_ms(n)) {
             s_resp = responder_of(slot, ids, n);
             if (net_ms - zero > START_LATE_MS) {
                 s_last_win = zero;
