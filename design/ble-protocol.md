@@ -166,7 +166,7 @@ The first byte is the opcode.
 | 12 | | restore default settings |
 | 13 | | power off |
 | 14 | | power on |
-| 15 | | reboot (settings kept), after about 1.5 s (so the network passes it on). First it is off the USB bus for 300 ms (its USB pad off, with no light sleep from the command on), as if unplugged, so a PC that marked its port as failed finds it again |
+| 15 | | reboot (settings kept), after about 2.5 s (so the network passes it on). First it is off the USB bus for 1 s (D+ pull-up and USB pad off, with no light sleep from the command on), as if unplugged, so a PC that marked its port as failed finds it again |
 | 16 | | game pause: stop the clocks, remembering whether they were running |
 | 17 | | game resume: undo a game pause (runs again only if it was running before) |
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
