@@ -34,10 +34,10 @@ void ftm_peer_place(uint16_t id, uint8_t mode, uint8_t flags, const uint8_t mac[
 void ftm_peer_power(uint16_t id, bool on);
 void ftm_peer_links(uint16_t id, const uint16_t *ids, int n);  // its latest status's links
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
-// Test rounds (the settings, config.h CONFIG_FTM_TEST_*): pattern 0 off (the usual rounds), 1 every initiator at once,
-// 2 one at a time, 3 the two in alternate rounds; ask: when the initiators ask after the AP comes up (0: 200 ms,
-// 1: 20 ms, 2: 500 ms, 3: 900 ms); sta_kept: the station kept started while ranging is on (debug).
-void ftm_test(uint8_t pattern, uint8_t ask, bool sta_kept);
+// Test rounds in place of the usual ones (debug, config.h CONFIG_FTM_TEST): each round tries one of every initiator
+// asking at once or one at a time, asking 20, 200, 500 or 900 ms after the AP comes up, in turn (ftm.c plan_test).
+// sta_kept: the station kept started while ranging is on (debug).
+void ftm_test(bool on, bool sta_kept);
 // A page asked for a full round at this network time.
 void ftm_round_at(int64_t net_ms);
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);

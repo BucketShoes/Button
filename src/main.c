@@ -1317,8 +1317,7 @@ static void scan_apply(void)
     bool on = s_cfg.scan_flags & CONFIG_SCAN;
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
-    ftm_test((s_cfg.scan_flags & CONFIG_FTM_TEST_MASK) >> CONFIG_FTM_TEST_SHIFT,
-             (s_cfg.scan_flags & CONFIG_FTM_ASK_MASK) >> CONFIG_FTM_ASK_SHIFT, s_cfg.sta_kept);
+    ftm_test(s_cfg.scan_flags & CONFIG_FTM_TEST, s_cfg.sta_kept);
     if (s_radio) ble_set_scan(on);
 }
 
@@ -3909,6 +3908,13 @@ static void serial_cmd_poll(uint32_t now)
             config_t cfg = s_cfg;
             cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~(CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM)) | (line[1] - '0'));  // (the rest kept)
             ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
+            apply_config(&cfg, now);
+        } else if (!strcmp(line, "t0") || !strcmp(line, "t1") || !strcmp(line, "k0") || !strcmp(line, "k1")) {
+            // FTM test rounds (t), the Wi-Fi station kept started (k): debug settings, saved
+            config_t cfg = s_cfg;
+            if (line[0] == 't') cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~CONFIG_FTM_TEST) | (line[1] == '1' ? CONFIG_FTM_TEST : 0));
+            else cfg.sta_kept = line[1] == '1';
+            ESP_LOGW(TAG, "serial: FTM test %d, station kept %d", !!(cfg.scan_flags & CONFIG_FTM_TEST), cfg.sta_kept);
             apply_config(&cfg, now);
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
             s_usb_as_battery = line[1] == '0';

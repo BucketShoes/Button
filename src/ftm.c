@@ -34,7 +34,7 @@ static const char *TAG = "ftm";
 #define RANGES 256
 // Test rounds (ftm_test): every TEST_EVERY_MS of network time (or as soon after as the last one has ended), each
 // node in turn is the responder for a slot, and every other node ranges it, all asking at once or one a beacon
-// interval after another.
+// interval after another, a set time after the AP comes up: each round tries one of the eight, in turn.
 #define TEST_EVERY_MS 30000
 #define BEACON_MS 1024        // the AP's beacon interval (1000 TU)
 #define TEST_TURN_MS 1400     // an initiator's turn from asking (a beacon interval's wait at most, two bursts, slack)
@@ -65,8 +65,7 @@ static act_t s_act[MAX_ACTS];
 static int s_nact;
 static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last turn's end (every node works out the same); a "Range now"'s
 static int64_t s_next_full, s_next_mobile, s_req_at;
-static uint8_t s_test, s_ask;  // the test settings (ftm_test)
-static bool s_sta_kept;
+static bool s_test, s_sta_kept;  // the test settings (ftm_test)
 static int64_t s_next_test, s_test_end;
 static const uint16_t ASK_MS[4] = {200, 20, 500, 900};
 
@@ -301,14 +300,12 @@ bool ftm_enabled(void) { return s_on; }
 
 void ftm_round_at(int64_t net_ms) { s_req_at = net_ms; }
 
-void ftm_test(uint8_t pattern, uint8_t ask, bool sta_kept)
+void ftm_test(bool on, bool sta_kept)
 {
-    pattern &= 3, ask &= 3;
-    if (pattern != s_test || ask != s_ask || sta_kept != s_sta_kept)
-        ESP_LOGI(TAG, "test rounds: %s, asking %u ms after the AP; station %s", (const char *[]){"off", "all at once",
-                 "one at a time", "alternate"}[pattern], ASK_MS[ask], sta_kept ? "kept on" : "only around turns");
-    if (pattern != s_test) acts_clear(), s_next_test = s_test_end = s_full_end = s_burst_end = s_mobile_end = 0;
-    s_test = pattern, s_ask = ask, s_sta_kept = sta_kept;
+    if (on != s_test || sta_kept != s_sta_kept)
+        ESP_LOGI(TAG, "test rounds %s; station %s", on ? "on" : "off", sta_kept ? "kept on" : "only around turns");
+    if (on != s_test) acts_clear(), s_next_test = s_test_end = s_full_end = s_burst_end = s_mobile_end = 0;
+    s_test = on, s_sta_kept = sta_kept;
 }
 
 // ---- ranges kept ----------------------------------------------------------------------
@@ -488,9 +485,10 @@ static void plan_mobile(int64_t t0)
 }
 
 // A test round from t0: each node in the list in turn is the responder for a slot (its AP up for all of it), and
-// every other node ranges it, starting with the one after it in the list. All at once: they all ask s_ask's time
-// after the AP comes up; one at a time: the first then, each next one a beacon interval later. Alternate: all at
-// once in even rounds (t0 / TEST_EVERY_MS), one at a time in odd ones. Every node works out the same.
+// every other node ranges it, starting with the one after it in the list. All at once: they all ask a set time
+// after the AP comes up; one at a time: the first then, each next one a beacon interval later. Round r (t0 /
+// TEST_EVERY_MS): all at once when even, one at a time when odd, asking ASK_MS[(r / 2) % 4] after. Every node
+// works out the same.
 static void plan_test(int64_t t0)
 {
     uint16_t ids[MAX_NODES];
@@ -498,8 +496,9 @@ static void plan_test(int64_t t0)
     for (int k = 0; k < n; k++)
         if (ids[k] == s_me) me = k;
     if (me < 0 || n < 2) return;
-    uint8_t pat = s_test == 3 ? ((t0 / TEST_EVERY_MS) & 1 ? 2 : 1) : s_test;
-    int64_t ask = ASK_MS[s_ask], last = pat == 2 ? n - 2 : 0;
+    int64_t r = t0 / TEST_EVERY_MS;
+    uint8_t pat = r & 1 ? 2 : 1, ask_code = (uint8_t)(r / 2 % 4);
+    int64_t ask = ASK_MS[ask_code], last = pat == 2 ? n - 2 : 0;
     int64_t slot_len = ask + last * BEACON_MS + TEST_TURN_MS + END_GRACE_MS + 100;
     int mine = 0;
     for (int j = 0; j < n; j++) {
@@ -510,7 +509,7 @@ static void plan_test(int64_t t0)
         }
         int k = pat == 2 ? (me - j - 1 + n) % n : 0;  // (its place among the initiators, from the one after the responder)
         int64_t go = s + ask + k * BEACON_MS;
-        act_add_test(go, go + TEST_TURN_MS, ids[j], ROLE_INIT, (uint8_t)(pat | s_ask << 2 | (k > 15 ? 15 : k) << 4)), mine++;
+        act_add_test(go, go + TEST_TURN_MS, ids[j], ROLE_INIT, (uint8_t)(pat | ask_code << 2 | (k > 15 ? 15 : k) << 4)), mine++;
     }
     s_test_end = t0 + n * (slot_len + TEST_GAP_MS);
     ESP_LOGI(TAG, "test round: %d nodes, %s, asking %lld ms after the AP, slots of %lld ms, %lld ms", n,
