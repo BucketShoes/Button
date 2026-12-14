@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "ftm";
 
@@ -33,16 +34,15 @@ static const char *TAG = "ftm";
 #define TURN_GUARD_MS (AP_LEAD_MS + AP_LAG_MS + END_GRACE_MS)  // a full-round turn kept this far from a mobile round
 #define RANGES 256
 // Test rounds (ftm_test): every TEST_EVERY_MS of network time (or as soon after as the last one has ended), each
-// node in turn is the responder for a slot, and every other node ranges it, all asking at once or one a beacon
-// interval after another, a set time after the AP comes up: each round tries one of the eight, in turn.
+// node in turn is the responder for a slot, and every other node ranges it, all asking at once, a set time before or
+// after the AP comes up, with the AP beaconing every 1000 or 300 TU: each round tries one of the eight, in turn.
 #define TEST_EVERY_MS 30000
-#define BEACON_MS 1024        // the AP's beacon interval (1000 TU)
-#define TEST_TURN_MS 1400     // an initiator's turn from asking (a beacon interval's wait at most, two bursts, slack)
-#define TEST_EACH_MS 400      // all at once: added to the turn for each initiator past the first (on hardware the
-                              // responder spaced their first bursts about 335 ms apart)
+#define TEST_TURN_MS 1400     // an initiator's turn after the AP comes up (or after it asks, if later): a beacon
+                              // interval's wait at most, two bursts, slack
+#define TEST_EACH_MS 400      // added to the turn for each initiator past the first (on hardware the responder spaced
+                              // their first bursts about 340 ms apart, with 1000 TU beacons)
 #define TEST_GAP_MS 300       // between one responder's AP going down and the next one's coming up
-#define TEST_PLAN_AHEAD_MS 2500  // a test round is planned this long before it starts (its first asks can be early)
-#define BUSY_AHEAD_MS 2000    // ftm_busy: this long before anything of this node's (more than any Wi-Fi lead)
+#define TEST_PLAN_AHEAD_MS 3000  // a test round is planned this long before it starts (its first asks can be 1 s early)
 #define TEST_WIFI_LEAD_MS 1500  // Wi-Fi started this long before a test turn: a start sometimes takes 0.5 or 1 s to be
                                 // ready (138 of 376 on 059A, 2026-12), which would make the ask late
 
@@ -71,7 +71,10 @@ static int64_t s_full_end, s_burst_end, s_mobile_end;  // the full round's last 
 static int64_t s_next_full, s_next_mobile, s_req_at;
 static bool s_test, s_sta_kept;  // the test settings (ftm_test)
 static int64_t s_next_test, s_test_end;
-static const int16_t ASK_MS[4] = {-100, 20, 500, 900};  // (-100: before the AP is up, for its first beacon)
+static const int16_t ASK_MS[4] = {-1000, -300, -100, 20};  // before (or just after) the AP comes up: for its first beacon
+static const uint16_t BEACON_TU[2] = {1000, 300};
+static uint16_t s_beacon_tu = 1000;  // the AP's next beacon interval (a test round's slot sets it)
+static void *s_notify;  // the game loop's task: woken when a result comes in (ftm_wake_in)
 
 static bool s_inited, s_on;
 static bool s_started, s_ap, s_hold;
@@ -115,6 +118,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_err_t err = esp_wifi_set_channel(FTM_HOME_CHANNEL, WIFI_SECOND_CHAN_NONE);
         if (err != ESP_OK) ESP_LOGW(TAG, "channel: %s", esp_err_to_name(err));
         s_ready = true;
+        if (s_notify) xTaskNotifyGive((TaskHandle_t)s_notify);  // (a turn may be waiting to ask)
     } else if (id == WIFI_EVENT_STA_STOP) {
         s_ready = false;
     } else if (id == WIFI_EVENT_FTM_REPORT) {
@@ -147,6 +151,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         taskENTER_CRITICAL(&s_mux);
         if ((uint8_t)(s_res_w - s_res_r) < 8) s_res[s_res_w++ % 8] = r;
         taskEXIT_CRITICAL(&s_mux);
+        if (s_notify) xTaskNotifyGive((TaskHandle_t)s_notify);  // (the game loop takes it, and the scan goes back on)
     }
 }
 
@@ -221,7 +226,7 @@ static void ap_set(bool on)
         c.ap.authmode = WIFI_AUTH_OPEN;
         c.ap.ssid_hidden = 1;
         c.ap.max_connection = 1;
-        c.ap.beacon_interval = 1000;  // FTM doesn't need beacons: as few as allowed
+        c.ap.beacon_interval = s_beacon_tu;  // (1000 usually: an FTM session's first burst waits for a beacon time)
         c.ap.ftm_responder = true;
         esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &c);
         if (err != ESP_OK) ESP_LOGW(TAG, "ap config: %s", esp_err_to_name(err));
@@ -494,10 +499,8 @@ static void plan_mobile(int64_t t0)
 }
 
 // A test round from t0: each node in the list in turn is the responder for a slot (its AP up for all of it), and
-// every other node ranges it, starting with the one after it in the list. All at once: they all ask a set time
-// after the AP comes up; one at a time: the first then, each next one a beacon interval later. Round r (t0 /
-// TEST_EVERY_MS): all at once when even, one at a time when odd, asking ASK_MS[(r / 2) % 4] after. Every node
-// works out the same.
+// every other node ranges it, all asking at once, a set time before or after the AP comes up. Round r (t0 /
+// TEST_EVERY_MS): asking ASK_MS[r % 4] after, beacons every BEACON_TU[r / 4 % 2]. Every node works out the same.
 static void plan_test(int64_t t0)
 {
     uint16_t ids[MAX_NODES];
@@ -506,26 +509,21 @@ static void plan_test(int64_t t0)
         if (ids[k] == s_me) me = k;
     if (me < 0 || n < 2) return;
     int64_t r = t0 / TEST_EVERY_MS;
-    uint8_t pat = r & 1 ? 2 : 1, ask_code = (uint8_t)(r / 2 % 4);
-    int64_t ask = ASK_MS[ask_code], last = pat == 2 ? n - 2 : 0;
-    int64_t turn = TEST_TURN_MS + (pat == 1 ? (int64_t)(n - 2) * TEST_EACH_MS : 0);
-    int64_t slot_len = (ask > 0 ? ask : 0) + last * BEACON_MS + turn + END_GRACE_MS + 100;
-    int mine = 0;
+    uint8_t ask_code = (uint8_t)(r % 4), bcode = (uint8_t)(r / 4 % 2);
+    int64_t ask = ASK_MS[ask_code], after = ask > 0 ? ask : 0;
+    int64_t turn = TEST_TURN_MS + (int64_t)(n - 2) * TEST_EACH_MS;
+    int64_t slot_len = after + turn + END_GRACE_MS + 100;
+    uint8_t test = (uint8_t)(1 | ask_code << 2 | bcode << 4);
     for (int j = 0; j < n; j++) {
         int64_t s = t0 + j * (slot_len + TEST_GAP_MS);
-        if (j == me) {
-            act_add_test(s, s + slot_len, 0, ROLE_AP, pat), mine++;
-            continue;
-        }
-        int k = pat == 2 ? (me - j - 1 + n) % n : 0;  // (its place among the initiators, from the one after the responder)
-        int64_t go = s + ask + k * BEACON_MS;
-        act_add_test(go, go + turn, ids[j], ROLE_INIT, (uint8_t)(pat | ask_code << 2 | (k > 15 ? 15 : k) << 4)), mine++;
+        if (j == me) act_add_test(s, s + slot_len, 0, ROLE_AP, test);
+        else act_add_test(s + ask, s + after + turn, ids[j], ROLE_INIT, test);
     }
     s_test_end = t0 + n * (slot_len + TEST_GAP_MS);
     char who[MAX_NODES * 5 + 1];
     for (int k = 0; k < n; k++) snprintf(who + 5 * k, 6, " %04X", ids[k]);
-    ESP_LOGI(TAG, "test round at net %lld: %d nodes (%s), %s, asking %lld ms after the AP, slots of %lld ms, %lld ms",
-             (long long)t0, n, who + 1, pat == 1 ? "all at once" : "one at a time", (long long)ask, (long long)slot_len,
+    ESP_LOGI(TAG, "test round at net %lld: %d nodes (%s), all at once, asking %lld ms after the AP, beacons every %u TU, "
+             "slots of %lld ms, %lld ms", (long long)t0, n, who + 1, (long long)ask, BEACON_TU[bcode], (long long)slot_len,
              (long long)(s_test_end - t0));
 }
 
@@ -636,8 +634,10 @@ static void run(int64_t net)
     }
     if (ap && !s_ap && s_started)
         for (int k = 0; k < s_nact; k++)
-            if (s_act[k].role == ROLE_AP && net >= s_act[k].start && net <= s_act[k].end)
+            if (s_act[k].role == ROLE_AP && net >= s_act[k].start && net <= s_act[k].end) {
+                s_beacon_tu = s_act[k].test ? BEACON_TU[s_act[k].test >> 4 & 1] : 1000;
                 ESP_LOGI(TAG, "AP up, %lld ms into its slot", (long long)(net - s_act[k].start));
+            }
     ap_set(ap);
     hold_scan(busy);
     // Turns long past go (a session is ended END_GRACE_MS after its turn, so none is still running by then).
@@ -647,15 +647,36 @@ static void run(int64_t net)
     s_nact = keep;
 }
 
-bool ftm_busy(int64_t net_ms)
+void ftm_set_notify_task(void *task) { s_notify = task; }
+
+int32_t ftm_wake_in(int64_t net_ms)
 {
-    if (!s_inited || !s_on) return false;
-    if (s_started && !s_sta_kept) return true;  // (kept on for the sleep check: only its turns count)
-    for (int k = 0; k < s_nact; k++)
-        if (net_ms >= s_act[k].start - BUSY_AHEAD_MS && net_ms <= s_act[k].end + END_GRACE_MS + 100) return true;
-    int64_t next = s_test ? s_next_test - TEST_PLAN_AHEAD_MS : s_next_full < s_next_mobile ? s_next_full : s_next_mobile;
-    if (s_req_at && (!next || s_req_at < next)) next = s_req_at;
-    return next && net_ms >= next - BUSY_AHEAD_MS && net_ms <= next + 100;
+    if (!s_inited || !s_on) return -1;
+    int64_t best = INT64_MAX;
+#define AT(x)                                         \
+    do {                                              \
+        int64_t d_ = (x) - net_ms;                    \
+        if (d_ > 0 && d_ < best) best = d_;           \
+    } while (0)
+    // Every moment run() changes something: Wi-Fi up, the scan held, the ask or the AP, the hold let go, the
+    // session's end, Wi-Fi down (its conditions are >= start and > end).
+    for (int k = 0; k < s_nact; k++) {
+        const act_t *a = &s_act[k];
+        AT(a->start - (a->test ? TEST_WIFI_LEAD_MS : WIFI_LEAD_MS));
+        AT(a->start - 50);
+        AT(a->start);
+        AT(a->end + 1);
+        AT(a->end + 51);
+        AT(a->end + END_GRACE_MS + 1);
+    }
+    if (s_test) AT(s_next_test - TEST_PLAN_AHEAD_MS);
+    else {
+        AT(s_next_full);
+        AT(s_next_mobile);
+        if (s_req_at) AT(s_req_at);
+    }
+#undef AT
+    return best == INT64_MAX ? -1 : best > INT32_MAX ? INT32_MAX : (int32_t)best;
 }
 
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit)

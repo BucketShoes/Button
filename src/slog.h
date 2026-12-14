@@ -33,9 +33,9 @@ typedef struct __attribute__((packed)) {
     uint8_t spread;     // half the range of the round trips, as distance, 5 cm units (255: unknown)
     uint16_t ms;        // from asking to the result
     // From 2026-12-14: the round it was in. Bits 0-1: 0 a usual round, 1 a test round with every initiator asking at
-    // once, 2 one at a time; bits 2-3: when it asked after the responder's AP came up (0: 100 ms before it, 200 ms
-    // after until 2026-12-14 12:50; 1: 20 ms, 2: 500 ms, 3: 900 ms; test rounds only); bits 4-7: its place in the order (one at a time: it asked that many beacon
-    // intervals, 1024 ms, later).
+    // once, 2 one at a time. Until 2026-12-14 15:00: bits 2-3 when it asked after the responder's AP came up (0: -100
+    // ms, +200 until 12:50; 1: +20, 2: +500, 3: +900), bits 4-7 its place in the order (one at a time: that many beacon
+    // intervals, 1024 ms, later). From then: bits 2-3 -1000, -300, -100, +20 ms; bit 4 beacons every 300 TU, not 1000.
     uint8_t test;
 } slog_ftm_t;
 

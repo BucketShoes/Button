@@ -34,18 +34,18 @@ void ftm_peer_place(uint16_t id, uint8_t mode, uint8_t flags, const uint8_t mac[
 void ftm_peer_power(uint16_t id, bool on);
 void ftm_peer_links(uint16_t id, const uint16_t *ids, int n);  // its latest status's links
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
-// Test rounds in place of the usual ones (debug, config.h CONFIG_FTM_TEST): each round tries one of every initiator
-// asking at once or one at a time, asking 100 ms before the AP comes up or 20, 500 or 900 ms after, in turn (ftm.c plan_test).
+// Test rounds in place of the usual ones (debug, config.h CONFIG_FTM_TEST): every initiator asking at once, 1000, 300
+// or 100 ms before the AP comes up or 20 ms after, with beacons every 1000 or 300 TU, in turn (ftm.c plan_test).
 // sta_kept: the station kept started while ranging is on (debug).
 void ftm_test(bool on, bool sta_kept);
 // A page asked for a full round at this network time.
 void ftm_round_at(int64_t net_ms);
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
-// True while ranging needs the game loop to run often (ftm_tick at least every FTM_TICK_MS): Wi-Fi up, a turn or slot
-// of this node's starting soon or running, or a round about to be planned. (Auto-off's loop otherwise waits up to a
-// second between passes, and asks went out up to 0.9 s late.)
-#define FTM_TICK_MS 20
-bool ftm_busy(int64_t net_ms);
+// How long until ranging next needs ftm_tick (ms; -1: nothing planned): the game loop wakes then, so its turns keep
+// time in auto-off too (which otherwise waits up to a second between passes: asks went out up to 0.9 s late). A
+// result coming in, or the station starting, wakes the task given here (xTaskNotifyGive).
+int32_t ftm_wake_in(int64_t net_ms);
+void ftm_set_notify_task(void *task);
 // Range items going through (anyone's): kept, latest per pair, for a page that asks.
 void ftm_take(const uint8_t *item, uint8_t n);
 // The ranges kept, from *pos on: up to max entries of 9 bytes (u16 from, u16 to, u16 cm, u8 spread, u16 age s).

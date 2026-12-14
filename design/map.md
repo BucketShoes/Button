@@ -72,13 +72,17 @@ time and a list of nodes every node works out the same way.
   the BLE links. The constants are at the top of `src/ftm.c`.
 - **Test rounds** (the page's "FTM test" setting, config byte 46 bit 4, or serial `t1`/`t0`; the same on every
   node): in place of the usual rounds, every 30 s each node in turn runs its AP for a slot and every other node
-  ranges it, the order starting from the node after it. All at once: every initiator asks a set time after the AP
-  comes up; one at a time: the first then, each next one a beacon interval (1024 ms) later. Each round tries one of
-  the eight (the two patterns, asking 100 ms before the AP comes up, for its first beacon, or 20, 500 or 900 ms after), in turn. Wi-Fi starts 1.5 s ahead (a start is sometimes 0.5 or 1 s late being ready). Each session's
-  scan-log record says which (slog_ftm_t.test), and the bench's `ftmtest.py` compares success rates and timings.
-  What it's for: whether a responder serves several initiators at once, and whether asking straight after the AP
-  comes up catches its first beacon instead of waiting a second. "Wi-Fi kept on" (config byte 3 bit 7) keeps the
-  station started while ranging is on (serial `k1`/`k0`), to see with the Awake LED whether an idle station lets the chip sleep.
+  ranges it, all asking at once, 1000, 300 or 100 ms before the AP comes up or 20 ms after, the AP beaconing every
+  1000 or 300 TU; each round tries the next of the eight. Wi-Fi starts 1.5 s ahead. Each session's scan-log record
+  says which (slog_ftm_t.test), and the bench's `ftmtest.py`, `ftmlog.py` and `ftmphase.py` compare success rates
+  and when the first bursts came. Found on 2026-12-14 (1000 TU beacons, 4 nodes, about 1400 sessions, 98-99 % in
+  every case): a session's first burst comes 10-20 ms after one of the responder's beacon times (AP up + k x 1024
+  ms), never the AP's first, since the responder answers only once its AP is up; three initiators asking at once
+  are all served, their first bursts about 340 ms apart; the two directions of a pair read the same within 30 cm.
+  "Wi-Fi kept on" (config byte 3 bit 7, serial `k1`/`k0`) keeps the station started while ranging is on, to see
+  with the Awake LED whether an idle station lets the chip sleep.
+- **Timing in auto-off:** the game loop wakes for each of ranging's steps (`ftm_wake_in`) and when a result comes
+  in, instead of its usual once a second there.
 
 ## Where a node is (the place event)
 
