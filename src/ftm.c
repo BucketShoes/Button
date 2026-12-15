@@ -51,7 +51,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
                               // ranging every responder; the halves by one bit of the place (bit slot % bits), the
                               // direction flipped every `bits` slots. frm_count per session at random from XCH_FRM;
-                              // waits 50/get/50 throughout
+                              // waits 0/get/0 in 75% of windows, 50/get/50 in the rest
 static const uint8_t XCH_CH[3] = {1, 6, 11};
 static const uint8_t XCH_FRM[3] = {8, 0, 16};
 static uint8_t s_ap_ch = 11;            // this window's AP (and station) channel
@@ -161,7 +161,8 @@ static bool s_heap_bad;
 // and after esp_wifi_ftm_get_report() (10/10 crashed in the first minute, 17:26). REPORT_WAIT_MS stays the wait from
 // end_session to Wi-Fi stop.
 // Variant 3 (50/get/50, added 22:50) takes 75% of the windows; the other three share the rest as controls.
-static const uint8_t VAR_MS[4][2] = {{0, 50}, {10, 50}, {50, 10}, {50, 50}};
+// Variant 4 (0/get/0): FTM_XCH's single bursts, no waits, in 75% of its windows; 50/get/50 in the rest.
+static const uint8_t VAR_MS[5][2] = {{0, 50}, {10, 50}, {50, 10}, {50, 50}, {0, 0}};
 static volatile uint8_t s_var;
 static void heap_at(const char *where)
 {
@@ -531,7 +532,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
-        { uint32_t x = esp_random() % 12; s_var = FTM_XCH ? 3 : x < 9 ? 3 : (uint8_t)(x - 9); }
+        { uint32_t x = esp_random() % 12; s_var = FTM_XCH ? (x < 9 ? 4 : 3) : x < 9 ? 3 : (uint8_t)(x - 9); }
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : esp_random() & 1 ? MODE_EVENT : MODE_NOW;
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
