@@ -36,11 +36,14 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #ifndef FTM_ALL
 #define FTM_ALL 1             // (test build) every window: every node an AP and FTM responder and a station at once
                               // (APSTA), ranging every other node one session after another, in a random order of its
-                              // own each window, the first at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero (50-70), each next as
-                              // soon as the last's result is in, until the window's end. Two directions a pair.
+                              // own each window, the first at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero (50-70), each next
+                              // ALL_GAP_MS after the last's result is in, until the window's end. Two directions a pair.
 #endif
 #define ALL_CALL_MS 50
 #define ALL_JITTER_MS 20
+#ifndef ALL_GAP_MS
+#define ALL_GAP_MS 50          // after one session's result, before calling the next
+#endif
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
 #define BEACON_TU 100         // the responder's beacon interval: IDF's least and default. The initiators' first bursts
@@ -444,7 +447,7 @@ static void all_next(bool cut)
     if (++s_oi < s_order_n && !cut) {
         s_resp = s_order[s_oi];
         s_code = (uint8_t)(3 | 0x10 | (s_oi & 7) << 5);
-        s_call_ms = since_w0(ms_now());  // (now)
+        s_call_ms = since_w0(ms_now()) + ALL_GAP_MS;
         s_sess = SESS_WAIT;
     } else {
         s_sess = SESS_NONE;
