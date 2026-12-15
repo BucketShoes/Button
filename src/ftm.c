@@ -137,8 +137,11 @@ static bool s_heap_bad;
 #define HEAP_CHECKS 0         // (crash test) 1: the heap checks below (they take time: off when timing is tested)
 #endif
 #ifndef REPORT_WAIT_MS
-#define REPORT_WAIT_MS 10     // (crash test) the report event: wait, esp_wifi_ftm_get_report(), wait, then the result
-#endif                        // goes to the game loop (which calls the next at once); and end_session to Wi-Fi stop
+#define REPORT_WAIT_MS 10     // (crash test) the report event: wait this, esp_wifi_ftm_get_report(), wait
+#endif                        // REPORT_AFTER_MS, then the result goes to the game loop (which calls the next at once);
+#ifndef REPORT_AFTER_MS       // and REPORT_WAIT_MS from end_session to Wi-Fi stop
+#define REPORT_AFTER_MS 50    // (10 crashed in the first minute, 2026-12-15 17:26)
+#endif
 static void heap_at(const char *where)
 {
     if (!HEAP_CHECKS || s_heap_bad) return;
@@ -186,7 +189,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         } else if (n) {
             if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (not freed for a moment)
             got = esp_wifi_ftm_get_report(ent, n) == ESP_OK;
-            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (and a moment before the next call)
+            if (REPORT_AFTER_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_AFTER_MS));  // (and a while before the next call)
         }
         if (got) {
             uint32_t lo = UINT32_MAX, hi = 0;
@@ -207,7 +210,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         } else if (!n && !ev) {
             if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));
             esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
-            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));
+            if (REPORT_AFTER_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_AFTER_MS));
         }
         taskENTER_CRITICAL(&s_mux);
         if ((uint8_t)(s_res_w - s_res_r) < 8) s_res[s_res_w++ % 8] = r;
