@@ -64,8 +64,11 @@ static uint8_t s_frm;                   // this session's frm_count
 // responder, and every pair differing in bit p is ranged both ways. Between phases every node moves its AP to its
 // colour for the next phase (timed). A session not reported by XCH3_DEADLINE_MS after its call is ended. No waits.
 #define XCH3_FIRST_MS 60      // the first step, after zero
-#define XCH3_STEP_MS 70       // a step
-#define XCH3_DEADLINE_MS 66   // after the call: not reported by then, ended (IDF's retry would take about 550 ms)
+#define XCH3_STEP_MS 90       // a step
+#define XCH3_DEADLINE_MS 85   // after the call: not reported by then, ended (IDF's retry would take about 550 ms; a
+                              // burst missing frames reports about 67 ms after the call). Then its status-6 report is
+#define XCH3_ENDED_MS 30      // waited for, up to this, before the next call (calling at once spoilt the next one)
+static int32_t s_ended_at = -1;         // FTM_XCH 3: when this session was ended (after zero; -1: not)
 #define XCH3_RECOLOR_MS 60    // from the colour change to the next phase's first step
 static int16_t s_order_at[32];          // each call's time after zero, as s_order
 static int16_t s_recolor_at[6];         // FTM_XCH 3: when to change colour (after zero), and to which channel
@@ -627,6 +630,7 @@ static void all_next(bool cut)
              cut ? "cut off, " : "status ", cut ? 0 : s_res_status);
     s_call_at = s_res_at = -1;
     s_res_status = 0xFF;
+    s_ended_at = -1;
     if (++s_oi < s_order_n && !cut) {
         s_resp = s_order[s_oi];
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : (uint8_t)(esp_random() % 3);
@@ -641,10 +645,15 @@ static void all_next(bool cut)
 // FTM_XCH 3: end a session past its deadline; change colour on time.
 static void xch3_tick(int64_t net_ms)
 {
-    if (s_sess == SESS_RUNNING && s_call_at >= 0 && net_ms >= s_win + s_call_at + XCH3_DEADLINE_MS) {
+    if (s_sess == SESS_RUNNING && s_call_at >= 0 && s_ended_at < 0 && net_ms >= s_win + s_call_at + XCH3_DEADLINE_MS) {
         esp_wifi_ftm_end_session();
+        s_ended_at = (int32_t)(net_ms - s_win);
         ESP_LOGI(TAG, "slot %llu all: #%d to %04X ended at its deadline (%d ms after the call)", (unsigned long long)s_slot,
                  s_oi + 1, s_resp, (int)(net_ms - s_win - s_call_at));
+    }
+    if (s_sess == SESS_RUNNING && s_ended_at >= 0 && net_ms >= s_win + s_ended_at + XCH3_ENDED_MS) {
+        ESP_LOGW(TAG, "slot %llu all: #%d to %04X: no report %d ms after ending it", (unsigned long long)s_slot, s_oi + 1,
+                 s_resp, XCH3_ENDED_MS);
         all_next(false);
     }
     if (s_recolor_i < s_recolor_n && net_ms >= s_win + s_recolor_at[s_recolor_i]) {
@@ -864,7 +873,10 @@ int32_t ftm_wake_in(int64_t net_ms)
         t = s_win_end;
     }
     if (FTM_XCH == 3 && s_win) {
-        if (s_sess == SESS_RUNNING && s_call_at >= 0 && s_win + s_call_at + XCH3_DEADLINE_MS < t) t = s_win + s_call_at + XCH3_DEADLINE_MS;
+        if (s_sess == SESS_RUNNING && s_call_at >= 0) {
+            int64_t d = s_ended_at >= 0 ? s_win + s_ended_at + XCH3_ENDED_MS : s_win + s_call_at + XCH3_DEADLINE_MS;
+            if (d < t) t = d;
+        }
         if (s_recolor_i < s_recolor_n && s_win + s_recolor_at[s_recolor_i] < t) t = s_win + s_recolor_at[s_recolor_i];
     }
     if (s_get_due) {
