@@ -46,7 +46,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 3             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#define FTM_XCH 4             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
 #endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
                               // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
@@ -79,12 +79,10 @@ static uint8_t s_recolor_ch[32], s_recolor_n, s_recolor_i;
 // agrees and the windows rotate through 1, 2 and 3 at once. Deadline and no waits as FTM_XCH 3.
 #define XCH4_FIRST_MS 60      // the first step's colour change, after zero
 #define XCH4_CALL_MS 10       // from a step's colour change to its calls
-#define XCH4_STEP_MS 150      // a step (calls with up to 20 ms jitter, 85 ms deadline, 30 ms for an ended session's report)
+#define XCH4_STEP_MS 130      // a step (calls with up to 4 ms jitter, 85 ms deadline, 30 ms for an ended session's report)
+#define XCH4_JIT_MS 4         // each call: a random 0 .. 3 ms on the step's call time, and 0-999 us (as every call), so
+                              // 0-4 ms to the us: frames within a burst are about 4 ms apart; more only misaligns steps
 static uint8_t s_xch4_m;            // this window's initiators per responder
-// The calls' jitter: each initiator adds a random 0 .. J-1 ms (and 0-999 us, as all calls) to its step's call time;
-// J by (slot / 3) % 3, so all agree, and crossed with m: every m with every J.
-static const uint8_t XCH4_JIT_MS[3] = {1, 5, 20};
-static uint8_t s_xch4_j;            // this window's J
 #define FTM_SPLIT 0           // (crash test) all at once split in two: half the nodes responders only (AP), half
                               // initiators only (station), swapping each slot (by place in id order: even places
                               // respond in even slots); each initiator ranges every responder, one after another
@@ -608,7 +606,6 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             for (int k = 0; k < n; k++)
                 if (ids[k] == s_me) me_k = k;
             s_xch4_m = (uint8_t)(1 + slot % 3);
-            s_xch4_j = XCH4_JIT_MS[(slot / 3) % 3];
             if (s_xch4_m > n - 1) s_xch4_m = (uint8_t)(n - 1);
             s_order_n = 0;
             s_recolor_n = s_recolor_i = 0;
@@ -623,7 +620,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 int d = (me_k - k + n) % n;  // (this node is d after the step's responder)
                 if (d >= 1 && d <= s_xch4_m && s_order_n < 32) {
                     s_order_ch[s_order_n] = 11;
-                    s_order_at[s_order_n] = (int16_t)(t + XCH4_CALL_MS + (int)(esp_random() % s_xch4_j));
+                    s_order_at[s_order_n] = (int16_t)(t + XCH4_CALL_MS + (int)(esp_random() % XCH4_JIT_MS));
                     s_order[s_order_n++] = ids[k];
                 }
             }
@@ -645,8 +642,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             for (int k = 0; k < s_recolor_n && o < (int)sizeof sched - 20; k++)
                 o += snprintf(sched + o, sizeof sched - o, " recolour@%d->ch%u", s_recolor_at[k], s_recolor_ch[k]);
             if (FTM_XCH == 4)
-                ESP_LOGI(TAG, "slot %llu schedule (%u at once, jitter %u ms):%s", (unsigned long long)slot, s_xch4_m,
-                         s_xch4_j, o ? sched : " none");
+                ESP_LOGI(TAG, "slot %llu schedule (%u at once):%s", (unsigned long long)slot, s_xch4_m, o ? sched : " none");
             else
                 ESP_LOGI(TAG, "slot %llu schedule:%s", (unsigned long long)slot, o ? sched : " none");
         }
