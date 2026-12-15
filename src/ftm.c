@@ -531,6 +531,7 @@ static void call(void)
     wifi_ftm_initiator_cfg_t c = {.channel = FTM_CHANNEL, .frm_count = FRM_COUNT, .burst_period = 0,
                                   .use_get_report_api = !(FTM_ALL && s_mode == MODE_EVENT)};
     s_ev_report = !c.use_get_report_api;
+    if (FTM_ALL) ESP_LOGI(TAG, "call #%d to %04X, mode %u", s_oi + 1, s_resp, s_mode);  // (before: a crash at the call shows it)
     memcpy(c.resp_mac, p->mac, 6);
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
     s_call_at = since_w0(ms_now());
