@@ -1,4 +1,5 @@
 #include "ftm.h"
+#include <stdlib.h>
 #include <string.h>
 #include "ble.h"
 #include "slog.h"
@@ -44,8 +45,14 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #define ALL_CALL_MS 50
 #define ALL_JITTER_MS 20
 #ifndef ALL_GAP_MS
-#define ALL_GAP_MS 50          // after one session's result, before calling the next
+#define ALL_GAP_MS 50          // after one session's result, before calling the next (mode 1)
 #endif
+// (crash test) Each session's mode, chosen at random as it's scheduled: 0 the next called at once after the last's
+// result, report by esp_wifi_ftm_get_report(); 1 the same, ALL_GAP_MS after; 2 at once, the report from the
+// event's ftm_report_data (use_get_report_api false; freed by us). A window's first session: 0 or 2 (no gap to have).
+enum { MODE_NOW = 0, MODE_GAP = 1, MODE_EVENT = 2 };
+static uint8_t s_mode;
+static volatile bool s_ev_report;  // the running session was called with use_get_report_api false
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
 #define BEACON_TU 100         // the responder's beacon interval: IDF's least and default. The initiators' first bursts
@@ -141,7 +148,17 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         static wifi_ftm_report_entry_t ent[32];  // (the event task only)
         uint8_t n = e->ftm_report_num_entries > 32 ? 32 : e->ftm_report_num_entries;
         r.frames = n;
-        if (n && esp_wifi_ftm_get_report(ent, n) == ESP_OK) {
+        bool got = false, ev = s_ev_report;
+        if (ev) {  // (called with use_get_report_api false: the report is ours, freed here)
+            if (n && e->ftm_report_data) {
+                memcpy(ent, e->ftm_report_data, n * sizeof ent[0]);
+                got = true;
+            }
+            free(e->ftm_report_data);
+        } else if (n) {
+            got = esp_wifi_ftm_get_report(ent, n) == ESP_OK;
+        }
+        if (got) {
             uint32_t lo = UINT32_MAX, hi = 0;
             int rs = 0;
             for (int k = 0; k < n; k++) {
@@ -157,7 +174,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                 r.spread = (uint8_t)(cm / 5 > 254 ? 254 : cm / 5);
             }
             if (r.valid) r.rssi = (int8_t)(rs / r.valid);
-        } else if (!n) {
+        } else if (!n && !ev) {
             esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
         }
         taskENTER_CRITICAL(&s_mux);
@@ -426,7 +443,8 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
-        s_code = (uint8_t)(3 | 0x10);
+        s_mode = esp_random() & 1 ? MODE_EVENT : MODE_NOW;
+        s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_order_n; k++) snprintf(who + 5 * k, 6, " %04X", s_order[k]);
         ESP_LOGI(TAG, "slot %llu at net %lld: all at once, first call at %d ms; order:%s", (unsigned long long)slot,
@@ -442,14 +460,16 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
 // FTM_ALL: one session's line, and on to the next responder (at once) while the window lasts.
 static void all_next(bool cut)
 {
-    ESP_LOGI(TAG, "slot %llu all: #%d range to %04X: called at %ld ms, result at %ld ms (%s%d)", (unsigned long long)s_slot,
-             s_oi + 1, s_resp, (long)s_call_at, (long)s_res_at, cut ? "cut off, " : "status ", cut ? 0 : s_res_status);
+    ESP_LOGI(TAG, "slot %llu all: #%d range to %04X: mode %u, called at %ld ms, result at %ld ms (%s%d)",
+             (unsigned long long)s_slot, s_oi + 1, s_resp, s_mode, (long)s_call_at, (long)s_res_at,
+             cut ? "cut off, " : "status ", cut ? 0 : s_res_status);
     s_call_at = s_res_at = -1;
     s_res_status = 0xFF;
     if (++s_oi < s_order_n && !cut) {
         s_resp = s_order[s_oi];
-        s_code = (uint8_t)(3 | 0x10 | (s_oi & 7) << 5);
-        s_call_ms = since_w0(ms_now()) + ALL_GAP_MS;
+        s_mode = (uint8_t)(esp_random() % 3);
+        s_code = (uint8_t)(3 | s_mode << 2 | 0x10 | (s_oi & 7) << 5);
+        s_call_ms = since_w0(ms_now()) + (s_mode == MODE_GAP ? ALL_GAP_MS : 0);
         s_sess = SESS_WAIT;
     } else {
         s_sess = SESS_NONE;
@@ -509,7 +529,8 @@ static void call(void)
         return;
     }
     wifi_ftm_initiator_cfg_t c = {.channel = FTM_CHANNEL, .frm_count = FRM_COUNT, .burst_period = 0,
-                                  .use_get_report_api = true};
+                                  .use_get_report_api = !(FTM_ALL && s_mode == MODE_EVENT)};
+    s_ev_report = !c.use_get_report_api;
     memcpy(c.resp_mac, p->mac, 6);
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
     s_call_at = since_w0(ms_now());

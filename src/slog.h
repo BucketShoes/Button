@@ -43,7 +43,8 @@ typedef struct __attribute__((packed)) {
     // +20, +10-20, +50-70, +100 ms); bits 4-5 the beacon interval (0: 1000 TU, 1: 300, 2: 100).
     // From 2026-12-15 (slots, ftm.c): bits 0-1 3; bits 2-3 a tuning build's call time (FTM_SWEEP: 40, 70, 100, 150 ms
     // after the window's start; 0 otherwise); ms: from the call to the result. With FTM_ALL (every node a responder
-    // and ranging every other, one after another in a random order): bit 4 set, bits 5-7 its place in that order.
+    // and ranging every other, one after another in a random order): bit 4 set, bits 5-7 its place in that order; from 2026-12-15 14:30 bits 2-3 the crash test's mode (ftm.c MODE_*: 0 called
+    // at once, report by get_report; 1 50 ms after; 2 at once, report from the event).
     uint8_t test;
 } slog_ftm_t;
 
