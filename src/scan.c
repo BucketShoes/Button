@@ -1,6 +1,7 @@
 #include "scan.h"
 #include "ble.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
@@ -142,8 +143,81 @@ static int slot_new(uint32_t now)
     return best >= 0 && best_age >= REUSE_MIN_MS ? best : -1;
 }
 
+// ---- the debug trace (serial "a1"): every advert and every change of the scan's state, as they happen, printed over
+// USB by the game loop. Too much for the network; for the PC's analysis (when adverts come against when the scan says
+// it's listening). Local times in us (esp_timer); a line "N" each second ties them to network time.
+#define TR_N 512
+typedef struct {
+    int64_t us;
+    uint8_t kind;  // 'A' an advert, 'S' the scan's state
+    uint8_t a, b, c;
+    int8_t rssi;
+    uint8_t addr[6];
+} tr_t;
+static tr_t s_tr[TR_N];
+static uint32_t s_tr_w, s_tr_r, s_tr_lost;
+static volatile bool s_tr_on;
+static portMUX_TYPE s_tr_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void tr_put(const tr_t *e)
+{
+    taskENTER_CRITICAL(&s_tr_mux);
+    if (s_tr_w - s_tr_r < TR_N) s_tr[s_tr_w++ % TR_N] = *e;
+    else s_tr_lost++;
+    taskEXIT_CRITICAL(&s_tr_mux);
+}
+
+void scan_trace(bool on)
+{
+    taskENTER_CRITICAL(&s_tr_mux);
+    s_tr_r = s_tr_w;
+    s_tr_lost = 0;
+    s_tr_on = on;
+    taskEXIT_CRITICAL(&s_tr_mux);
+}
+
+void scan_trace_state(int kind, bool track, bool hold, bool listening)
+{
+    if (!s_tr_on) return;
+    tr_t e = {.us = esp_timer_get_time(), .kind = 'S', .a = (uint8_t)kind, .b = (uint8_t)(track | hold << 1), .c = listening};
+    tr_put(&e);
+}
+
+void scan_trace_drain(int64_t net_ms)
+{
+    static int64_t next_n;
+    if (!s_tr_on) return;
+    int64_t us = esp_timer_get_time();
+    if (us >= next_n) {  // (local us and network ms read together)
+        next_n = us + 1000000;
+        printf("N %lld %lld\n", (long long)us, (long long)net_ms);
+    }
+    for (int k = 0; k < TR_N; k++) {  // (a pass can be a second apart in auto-off: all of it)
+        tr_t e;
+        uint32_t lost;
+        taskENTER_CRITICAL(&s_tr_mux);
+        bool any = s_tr_r != s_tr_w;
+        if (any) e = s_tr[s_tr_r++ % TR_N];
+        lost = s_tr_lost;
+        s_tr_lost = 0;
+        taskEXIT_CRITICAL(&s_tr_mux);
+        if (lost) printf("D %lu\n", (unsigned long)lost);
+        if (!any) break;
+        if (e.kind == 'A')
+            printf("A %lld %02x%02x%02x%02x%02x%02x %u %d\n", (long long)e.us, e.addr[5], e.addr[4], e.addr[3], e.addr[2],
+                   e.addr[1], e.addr[0], e.a, e.rssi);
+        else
+            printf("S %lld %u %u %u %u\n", (long long)e.us, e.a, e.b & 1, e.b >> 1 & 1, e.c);
+    }
+}
+
 void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint8_t *data, uint8_t len, bool button)
 {
+    if (s_tr_on) {
+        tr_t e = {.us = esp_timer_get_time(), .kind = 'A', .a = addr_type, .rssi = rssi};
+        memcpy(e.addr, addr, 6);
+        tr_put(&e);
+    }
     if (!s_scanning || rssi == 127) return;  // (127: not available)
     uint32_t now = ms_now();
     int at = -1;

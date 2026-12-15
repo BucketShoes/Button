@@ -1270,7 +1270,7 @@ static uint32_t s_usb_attach_at;   // and when to put it back (0 = it is on)
 // enumerate the port again. (Turning the pad off instead made no disconnect the PC saw.) No light sleep from the
 // command on (s_reboot_lock): a light sleep could reset the block's registers or gate its clock. The restart waits
 // for the pull-up to be back.
-#define USB_REPLUG_MS 1000
+#define USB_REPLUG_MS 3000  // (out long enough for the PC to take it as unplugged, not a wiggle in the socket)
 static esp_pm_lock_handle_t s_reboot_lock;
 static void usb_replug(uint32_t now)
 {
@@ -3078,7 +3078,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
     case OP_REBOOT:
         // A moment first, so the network passes the action on (and the write response goes out).
         ESP_LOGW(TAG, "reboot requested from the page");
-        s_reboot_at = (now + 2500) | 1;
+        s_reboot_at = (now + 1000 + USB_REPLUG_MS + 500) | 1;
         s_usb_detach_at = (now + 1000) | 1;  // (usb_replug)
         if (s_reboot_lock) esp_pm_lock_acquire(s_reboot_lock);
         break;
@@ -3942,6 +3942,9 @@ static void serial_cmd_poll(uint32_t now)
             cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~(CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM)) | (line[1] - '0'));  // (the rest kept)
             ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
             apply_config(&cfg, now);
+        } else if (!strcmp(line, "a0") || !strcmp(line, "a1")) {
+            ESP_LOGW(TAG, "serial: advert and scan trace %s", line[1] == '1' ? "on (until a restart)" : "off");
+            scan_trace(line[1] == '1');
         } else if (!strcmp(line, "n")) {
             // The network time, at once (polled each game-loop pass: a PC times its question and this answer, and
             // keeps the answers that came back quickest, to compare the buttons' network clocks).
@@ -3962,7 +3965,7 @@ static void serial_cmd_poll(uint32_t now)
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, a1 advert/scan trace, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
         }
     }
 }
@@ -4327,6 +4330,7 @@ void app_main(void)
             ble_service(now);
             mesh_tick(now);
             slog_tick(now, mesh_net_ms64(), s_pwr == PWR_ON || s_pwr == PWR_AUTO, batt_level() < BATT_DEAD);
+            scan_trace_drain(mesh_net_ms64());
             stats_power(s_pwr == PWR_AUTO ? STATS_AUTO : s_pwr == PWR_OFF ? STATS_OFF : STATS_ON, s_usb_lock_held);
             stats_log(now);
         }

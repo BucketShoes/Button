@@ -631,6 +631,7 @@ static void set_kind(int k)
 {
     s_scan_kind = k;
     lsn_note();
+    scan_trace_state(k, s_track, s_hold, ble_listening());
 }
 
 uint32_t ble_listen_ms(uint32_t a, uint32_t b, bool *known)
@@ -705,6 +706,7 @@ void ble_scan_hold(bool hold)
 {
     if (hold == s_hold) return;
     s_hold = hold;
+    scan_trace_state(s_scan_kind, s_track, s_hold, ble_listening());
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
@@ -713,6 +715,7 @@ void ble_set_scan(bool on)
     if (on == s_track) return;
     s_track = on;
     lsn_note();
+    scan_trace_state(s_scan_kind, s_track, s_hold, ble_listening());
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 

@@ -87,7 +87,13 @@ bool scan_heard_node(uint16_t id, uint32_t within_ms);
 // (57-63); stronger than -10 is bin 0, weaker than -100 bin 63.
 uint8_t scan_rssi_bin(int rssi);
 int scan_log_second(uint8_t *out, int max, uint32_t next_cut);  // the second before the cut; next_cut: local ms
-void scan_log_cut(uint32_t cut);  // where the second going now ends (local ms; 0: none)
+void scan_log_cut(uint32_t cut);
+// Debug trace over USB (serial "a1"/"a0"): lines "A <local us> <address> <type> <rssi>" for every advert,
+// "S <local us> <kind 0 none 1 Coded 2 device> <device scan wanted> <held> <listening>" at every scan state change,
+// "N <local us> <network ms>" each second, "D <n>" for n lost (the ring was full). Drained by the game loop.
+void scan_trace(bool on);
+void scan_trace_state(int kind, bool track, bool hold, bool listening);
+void scan_trace_drain(int64_t net_ms);  // where the second going now ends (local ms; 0: none)
 int scan_log_slot(uint32_t now, uint8_t *out);
 
 // Another button's report item went through here: keep its names (for a page that asks for them).
