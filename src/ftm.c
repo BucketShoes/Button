@@ -36,10 +36,10 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #ifndef FTM_ALL
 #define FTM_ALL 1             // (test build) every window: every node an AP and FTM responder and a station at once
                               // (APSTA), ranging every other node one session after another, in a random order of its
-                              // own each window, the first at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero, each next as
+                              // own each window, the first at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero (50-70), each next as
                               // soon as the last's result is in, until the window's end. Two directions a pair.
 #endif
-#define ALL_CALL_MS 40
+#define ALL_CALL_MS 50
 #define ALL_JITTER_MS 20
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
