@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -52,6 +53,9 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 // event's ftm_report_data (use_get_report_api false; freed by us). A window's first session: 0 or 2 (no gap to have).
 enum { MODE_NOW = 0, MODE_GAP = 1, MODE_EVENT = 2 };
 static uint8_t s_mode;
+#ifndef ALL_VARIANT
+#define ALL_VARIANT 0         // (crash test) every session this variant (MODE_*); -1: each at random
+#endif
 static volatile bool s_ev_report;  // the running session was called with use_get_report_api false
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
@@ -121,6 +125,18 @@ typedef struct {
 static range_t s_rng[RANGES];
 
 static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+// (crash test, with CONFIG_HEAP_POISONING_COMPREHENSIVE) the whole heap checked at points around each session, so
+// the first one that finds it bad says between which two points it went bad. Logged once a restart.
+static bool s_heap_bad;
+static void heap_at(const char *where)
+{
+    if (s_heap_bad) return;
+    if (!heap_caps_check_integrity_all(true)) {
+        s_heap_bad = true;
+        ESP_LOGE(TAG, "heap bad at %s (slot %llu, call #%d to %04X, %ld ms after zero)", where, (unsigned long long)s_slot,
+                 s_oi + 1, s_resp, (long)(ms_now() - s_w0));
+    }
+}
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
@@ -142,6 +158,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_ready = false;
     } else if (id == WIFI_EVENT_FTM_REPORT) {
         const wifi_event_ftm_report_t *e = data;
+        heap_at("report event");
         res_t r = {.status = (uint8_t)e->status, .cm = e->dist_est, .spread = 255, .rtt_raw = e->rtt_raw, .rtt_est = e->rtt_est};
         memcpy(r.mac, e->peer_mac, 6);
         // The spread of the round trips (half the range of them, as a distance): how much to trust it.
@@ -180,6 +197,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         taskENTER_CRITICAL(&s_mux);
         if ((uint8_t)(s_res_w - s_res_r) < 8) s_res[s_res_w++ % 8] = r;
         taskEXIT_CRITICAL(&s_mux);
+        heap_at("report copied");
         if (s_notify) xTaskNotifyGive((TaskHandle_t)s_notify);  // (the game loop takes it, and the scan goes back on)
     }
 }
@@ -443,7 +461,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
-        s_mode = esp_random() & 1 ? MODE_EVENT : MODE_NOW;
+        s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : esp_random() & 1 ? MODE_EVENT : MODE_NOW;
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_order_n; k++) snprintf(who + 5 * k, 6, " %04X", s_order[k]);
@@ -467,7 +485,7 @@ static void all_next(bool cut)
     s_res_status = 0xFF;
     if (++s_oi < s_order_n && !cut) {
         s_resp = s_order[s_oi];
-        s_mode = (uint8_t)(esp_random() % 3);
+        s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : (uint8_t)(esp_random() % 3);
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10 | (s_oi & 7) << 5);
         s_call_ms = since_w0(ms_now()) + (s_mode == MODE_GAP ? ALL_GAP_MS : 0);
         s_sess = SESS_WAIT;
@@ -487,7 +505,9 @@ static void win_end(void)
             all_next(true);
         }
         int done = s_oi;
+        heap_at("before stop");
         int32_t stop = wifi_stop_ms();
+        heap_at("after stop");
         hold_scan(false);
         ESP_LOGI(TAG, "slot %llu at net %lld: all at once, %d of %d tried; esp_wifi_start() took %ld ms, AP_START at %ld ms, "
                  "STA_START at %ld ms; stopped at %ld ms, esp_wifi_stop() took %ld ms", (unsigned long long)s_slot,
@@ -533,7 +553,9 @@ static void call(void)
     s_ev_report = !c.use_get_report_api;
     if (FTM_ALL) ESP_LOGI(TAG, "call #%d to %04X, mode %u", s_oi + 1, s_resp, s_mode);  // (before: a crash at the call shows it)
     memcpy(c.resp_mac, p->mac, 6);
+    heap_at("before call");
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
+    heap_at("after call");
     s_call_at = since_w0(ms_now());
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "range to %04X: start: %s", s_resp, esp_err_to_name(err));
