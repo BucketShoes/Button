@@ -44,7 +44,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
                               // ALL_GAP_MS after the last's result is in, until the window's end. Two directions a pair.
 #endif
 #ifndef FTM_SPLIT
-#define FTM_SPLIT 1           // (crash test) all at once split in two: half the nodes responders only (AP), half
+#define FTM_SPLIT 0           // (crash test) all at once split in two: half the nodes responders only (AP), half
                               // initiators only (station), swapping each slot (by place in id order: even places
                               // respond in even slots); each initiator ranges every responder, one after another
 #endif
@@ -133,9 +133,15 @@ static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 // (crash test, with CONFIG_HEAP_POISONING_COMPREHENSIVE) the whole heap checked at points around each session, so
 // the first one that finds it bad says between which two points it went bad. Logged once a restart.
 static bool s_heap_bad;
+#ifndef HEAP_CHECKS
+#define HEAP_CHECKS 0         // (crash test) 1: the heap checks below (they take time: off when timing is tested)
+#endif
+#ifndef REPORT_WAIT_MS
+#define REPORT_WAIT_MS 10     // (crash test) the report event: wait, esp_wifi_ftm_get_report(), wait, then the result
+#endif                        // goes to the game loop (which calls the next at once); and end_session to Wi-Fi stop
 static void heap_at(const char *where)
 {
-    if (s_heap_bad) return;
+    if (!HEAP_CHECKS || s_heap_bad) return;
     if (!heap_caps_check_integrity_all(true)) {
         s_heap_bad = true;
         ESP_LOGE(TAG, "heap bad at %s (slot %llu, call #%d to %04X, %ld ms after zero)", where, (unsigned long long)s_slot,
@@ -178,7 +184,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             }
             free(e->ftm_report_data);
         } else if (n) {
+            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (not freed for a moment)
             got = esp_wifi_ftm_get_report(ent, n) == ESP_OK;
+            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (and a moment before the next call)
         }
         if (got) {
             uint32_t lo = UINT32_MAX, hi = 0;
@@ -197,7 +205,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             }
             if (r.valid) r.rssi = (int8_t)(rs / r.valid);
         } else if (!n && !ev) {
+            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));
             esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
+            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));
         }
         taskENTER_CRITICAL(&s_mux);
         if ((uint8_t)(s_res_w - s_res_r) < 8) s_res[s_res_w++ % 8] = r;
@@ -513,6 +523,7 @@ static void win_end(void)
                              .ms = (uint16_t)(ms_now() - s_w0 - (uint32_t)s_call_at), .test = s_code};
             slog_ftm(&lr);
             all_next(true);
+            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (before Wi-Fi stops)
         }
         int done = s_oi;
         heap_at("before stop");
