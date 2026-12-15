@@ -34,8 +34,9 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 8 | radio stats (468 bytes) | read |
 | 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, one per line (text) | read |
 | 10 (`5c0b000a-…`) | radio stats details and scan chain log (up to 152 bytes) | read |
+| 11 (`5c0b000b-…`) | USB debug status (32 bytes, see op 26; not used by the page) | read |
 
-The control page uses 5 to 10. Characteristics 2–4 still work for talking to one button directly.
+The control page uses 5 to 10 (11 is for debugging). Characteristics 2–4 still work for talking to one button directly.
 
 ## Radio stats
 
@@ -177,6 +178,7 @@ The first byte is the opcode.
 | 23 | u32 network ms | (no longer used, ignored: was a full FTM round at that time; ranging runs in slots all the time, `design/map.md`) |
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
+| 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
 
 Sound ids:
 
@@ -346,3 +348,12 @@ frame starts with the anchor, the newest of its events it has seen come back fro
 them only joined on to what it has (or starting at a snapshot): a frame that doesn't join on is left, and the page
 sends it again every 2 s until its events come back, through whichever link is active. So none is lost or carried
 out twice. A page's first event each session, and the first after half an hour, is a snapshot (cause 7).
+
+## USB debug status
+
+Characteristic 11 (op 26), 32 bytes: u8 version (1), u8 mode (op 26 sub 1), u8 the firmware's USB stay-awake lock
+held, u8 USB power (VBUS sense's level), u16 VBUS mV, u32 the USB block's conf0 register (bit 9 the pad, bits 2–6
+pulls and the override; the register is read only while the block's clock is on and it isn't in reset), u8 bus
+clock on, u8 block in reset, u16 SOF frame number, then u16 again 3 ms later (different: the PC is sending frames),
+u8 bus-reset state, u8 IDF's "connected", u32 int_raw, u8 the last sub, u8 its first arg, u16 seconds since it
+(0xFFFF: none), u32 uptime s.

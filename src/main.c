@@ -1248,7 +1248,8 @@ enum {
     OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_XY), i32 x, i32 y (cm from the map's origin): kept, logged
     OP_RANGE_AT = 23,    // (was: u32 network ms, a full FTM round then; ignored since ranging runs in slots all the time)
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
-    OP_LOG_ERASE = 25,   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
+    OP_LOG_ERASE = 25,
+    OP_USB_DEBUG = 26,   // u8 sub, args: USB serial/JTAG debugging (usb_debug; design/ble-protocol.md); this button only   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -1679,7 +1680,10 @@ static bool s_dim, s_sparse;
 static esp_pm_lock_handle_t s_usb_lock;
 static bool s_usb_lock_held;
 static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
-static bool s_usb_as_battery;  // serial "u0": USB power doesn't keep it awake (testing light sleep; until a restart)
+// What USB power does to light sleep (until a restart): USB_KEEP awake (the usual), USB_IGNORE (serial "u0", op 26
+// sub 1 mode 2: light sleep as on a battery, the port stops), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
+enum { USB_KEEP = 0, USB_FORCE = 1, USB_IGNORE = 2 };
+static uint8_t s_usb_mode;
 
 static void startup_test(void);
 static uint16_t awake_permille(void);
@@ -1877,7 +1881,7 @@ static void usb_lock_update(uint32_t now)
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
     s_usb_seen = usb;
     bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
-    bool want = ((usb && !s_usb_as_battery) || stay) && s_pwr != PWR_OFF;
+    bool want = ((usb && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE || stay) && s_pwr != PWR_OFF;
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
@@ -2909,6 +2913,120 @@ static void tl_start(void)
 }
 
 static void handle_op(const uint8_t *d, int n, uint32_t now);
+// ---- USB debugging (op 26; status on characteristic 11). To find what gets a port the PC marked as failed back
+// without a replug: each part of the USB serial/JTAG block by hand. Nothing here is undone by itself except sub 6.
+static uint32_t s_usbd_float_until;  // sub 6: D+/D- floating (override, no pulls) until then (0: not)
+static uint8_t s_usbd_last[4];        // the last sub and its first arg, and how long ago (s, in the status)
+static uint32_t s_usbd_last_at;
+static void usb_debug(const uint8_t *a, int n, uint32_t now)
+{
+    uint8_t sub = a[0], v = n > 1 ? a[1] : 0;
+    s_usbd_last[0] = sub;
+    s_usbd_last[1] = v;
+    s_usbd_last_at = now;
+    switch (sub) {
+    case 1:  // u8 mode: what USB power does to light sleep (USB_KEEP, USB_FORCE, USB_IGNORE)
+        if (v <= USB_IGNORE) s_usb_mode = v;
+        ESP_LOGW(TAG, "USB debug: mode %u (0 USB power keeps it awake, 1 always awake, 2 USB power ignored)", s_usb_mode);
+        break;
+    case 2:  // u8 pulls: 0xFF the override off (the block decides), else override with bit0 D+ up, 1 D+ down, 2 D- up, 3 D- down
+        if (v == 0xFF) usb_serial_jtag_ll_phy_disable_pull_override();
+        else {
+            usb_serial_jtag_pull_override_vals_t p = {.dp_pu = v & 1, .dp_pd = v >> 1 & 1, .dm_pu = v >> 2 & 1, .dm_pd = v >> 3 & 1};
+            usb_serial_jtag_ll_phy_enable_pull_override(&p);
+        }
+        ESP_LOGW(TAG, "USB debug: pulls %02x", v);
+        break;
+    case 3:  // u8 on: the USB pad (PHY)
+        usb_serial_jtag_ll_phy_enable_pad(v);
+        ESP_LOGW(TAG, "USB debug: pad %s", v ? "on" : "off");
+        break;
+    case 4:  // u8 on: the block's bus clock
+        PERIPH_RCC_ATOMIC() {
+            usb_serial_jtag_ll_enable_bus_clock(v);
+        }
+        ESP_LOGW(TAG, "USB debug: bus clock %s", v ? "on" : "off");
+        break;
+    case 5:  // the block reset (its registers to their reset values: D+ pull-up by the block again, pad on)
+        PERIPH_RCC_ATOMIC() {
+            usb_serial_jtag_ll_enable_bus_clock(true);
+            usb_serial_jtag_ll_reset_register();
+        }
+        ESP_LOGW(TAG, "USB debug: block reset");
+        break;
+    case 6: {  // u16 ms: D+ and D- floating (no pulls) that long, then the override off: a replug as the PC sees it
+        uint16_t ms = n >= 3 ? (uint16_t)(a[1] | a[2] << 8) : 3000;
+        const usb_serial_jtag_pull_override_vals_t none = {0};
+        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        s_usbd_float_until = (now + ms) | 1;
+        ESP_LOGW(TAG, "USB debug: off the bus for %u ms", ms);
+        break;
+    }
+    case 7:  // u8 strong: the D+ pull-up's strength (1: about 1.4k, 0: about 2.4k)
+        usb_serial_jtag_ll_phy_set_pullup_strength(v);
+        ESP_LOGW(TAG, "USB debug: pull-up %s", v ? "strong" : "weak");
+        break;
+    default:
+        ESP_LOGW(TAG, "USB debug: sub %u?", sub);
+    }
+}
+
+static void usb_debug_tick(uint32_t now)
+{
+    if (s_usbd_float_until && (int32_t)(now - s_usbd_float_until) >= 0) {
+        s_usbd_float_until = 0;
+        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};  // (see usb_replug)
+        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
+        usb_serial_jtag_ll_phy_disable_pull_override();
+        ESP_LOGW(TAG, "USB debug: back on the bus");
+    }
+}
+
+// Characteristic 11 (host task): u8 version 1, u8 mode (USB_*), u8 our lock held, u8 USB power (VBUS's level),
+// u16 VBUS mV, u32 conf0 (pad, pulls, override...), u8 bus clock on, u8 block in reset, u16 SOF frame number then
+// again 3 ms later (they differ: the PC is sending frames), u8 bus reset state, u8 IDF's "connected", u32 int_raw,
+// u8 last sub, u8 its arg, u16 s since it (0xFFFF: none), u32 uptime s.
+static size_t usb_debug_read(uint8_t *b, size_t max)
+{
+    if (max < 32) return 0;
+    bool clk = PCR.usb_device_conf.usb_device_clk_en, rst = PCR.usb_device_conf.usb_device_rst_en;
+    uint16_t f0 = 0, f1 = 0;
+    uint32_t conf0 = 0, raw = 0;
+    uint8_t bus_rst = 0;
+    if (clk && !rst) {
+        f0 = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        esp_rom_delay_us(3000);
+        f1 = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        conf0 = USB_SERIAL_JTAG.conf0.val;
+        raw = USB_SERIAL_JTAG.int_raw.val;
+        bus_rst = (uint8_t)USB_SERIAL_JTAG.bus_reset_st.usb_bus_reset_st;
+    }
+    uint32_t now = now_ms();
+    b[0] = 1;
+    b[1] = s_usb_mode;
+    b[2] = s_usb_lock_held;
+    b[3] = on_usb();
+    b[4] = (uint8_t)s_vbus_mv;
+    b[5] = (uint8_t)(s_vbus_mv >> 8);
+    memcpy(b + 6, &conf0, 4);
+    b[10] = clk;
+    b[11] = rst;
+    memcpy(b + 12, &f0, 2);
+    memcpy(b + 14, &f1, 2);
+    b[16] = bus_rst;
+    b[17] = clk && !rst ? usb_serial_jtag_is_connected() : 0;
+    memcpy(b + 18, &raw, 4);
+    b[22] = s_usbd_last[0];
+    b[23] = s_usbd_last[1];
+    uint32_t ago = s_usbd_last_at ? (now - s_usbd_last_at) / 1000 : 0xFFFF;
+    uint16_t a16 = ago > 0xFFFF ? 0xFFFF : (uint16_t)ago;
+    memcpy(b + 24, &a16, 2);
+    b[26] = b[27] = 0;
+    uint32_t up = now / 1000;
+    memcpy(b + 28, &up, 4);
+    return 32;
+}
+
 static void handle_command(const uint8_t *d, int n, uint32_t now)
 {
     uint16_t admin = tl_admin() ? tl_admin() : ADMIN_DIRECT;
@@ -3115,6 +3233,9 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         break;
     case OP_LOG_ERASE:
         slog_erase();
+        break;
+    case OP_USB_DEBUG:
+        if (n >= 2) usb_debug(d + 1, n - 1, now);
         break;
     case OP_RANGE_AT:
         break;  // (no longer used: ranging runs in slots all the time, ftm.c)
@@ -3950,8 +4071,8 @@ static void serial_cmd_poll(uint32_t now)
             // keeps the answers that came back quickest, to compare the buttons' network clocks).
             ESP_LOGW(TAG, "NET %lld", (long long)mesh_net_ms64());
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
-            s_usb_as_battery = line[1] == '0';
-            ESP_LOGW(TAG, "serial: USB power %s", s_usb_as_battery ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
+            s_usb_mode = line[1] == '0' ? USB_IGNORE : USB_KEEP;
+            ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
         } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
             ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
             ble_set_stress(line[1] == '1');
@@ -4127,6 +4248,7 @@ void app_main(void)
     ble_set_notify_task(xTaskGetCurrentTaskHandle());  // BLE events wake the game loop
     ftm_set_notify_task(xTaskGetCurrentTaskHandle());  // and ranging results
     ble_set_wakes_reader(wake_log_read);
+    ble_set_usb_reader(usb_debug_read);
     // (BLE and the network start in the loop, once it's on, auto-off or off: see radio_start.)
 
     uint32_t last = now_ms();
@@ -4331,6 +4453,7 @@ void app_main(void)
             mesh_tick(now);
             slog_tick(now, mesh_net_ms64(), s_pwr == PWR_ON || s_pwr == PWR_AUTO, batt_level() < BATT_DEAD);
             scan_trace_drain(mesh_net_ms64());
+            usb_debug_tick(now);
             stats_power(s_pwr == PWR_AUTO ? STATS_AUTO : s_pwr == PWR_OFF ? STATS_OFF : STATS_ON, s_usb_lock_held);
             stats_log(now);
         }

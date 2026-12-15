@@ -33,8 +33,9 @@ static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
 static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
 static const ble_uuid128_t FW_UUID = BTN_UUID(9);
 static const ble_uuid128_t DETAIL_UUID = BTN_UUID(0x0a);
+static const ble_uuid128_t USB_UUID = BTN_UUID(0x0b);
 
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL };
+enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL, CHR_USB };
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -204,6 +205,13 @@ static const struct ble_gatt_svc_def SVCS[] = {
                     .arg = (void *)CHR_DETAIL,
                     .flags = BLE_GATT_CHR_F_READ,
                 },
+                {
+                    // USB debug status (main.c usb_debug_read; design/ble-protocol.md, op 26).
+                    .uuid = &USB_UUID.u,
+                    .access_cb = chr_access,
+                    .arg = (void *)CHR_USB,
+                    .flags = BLE_GATT_CHR_F_READ,
+                },
                 {0},
             },
     },
@@ -240,6 +248,8 @@ static TaskHandle_t s_notify_task;
 void ble_set_notify_task(void *task) { s_notify_task = (TaskHandle_t)task; }
 static size_t (*s_wakes_reader)(uint8_t *buf, size_t max);
 void ble_set_wakes_reader(size_t (*fn)(uint8_t *buf, size_t max)) { s_wakes_reader = fn; }
+static size_t (*s_usb_reader)(uint8_t *buf, size_t max);
+void ble_set_usb_reader(size_t (*fn)(uint8_t *buf, size_t max)) { s_usb_reader = fn; }
 
 #define EVQ_LEN 32
 #define EVQ_KEEP 8  // scan report frames aren't queued with fewer places than this left
@@ -310,6 +320,8 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
             n = s_wakes_reader ? s_wakes_reader(buf, WAKES_MAX) : 0;
         } else if (which == CHR_STATS) {
             n = stats_read(buf, sizeof buf);
+        } else if (which == CHR_USB) {
+            n = s_usb_reader ? s_usb_reader(buf, sizeof buf) : 0;
         } else if (which == CHR_DETAIL) {
             n = stats_read_detail(buf, sizeof buf);
         } else if (which == CHR_FW) {
