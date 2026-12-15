@@ -1,0 +1,20 @@
+# Bench tools
+
+Scripts for getting at a button from a PC, over USB or over BLE. BLE matters when the USB port is dead (the PC
+marked it as failed, or the console stopped): every button can still be read, set, restarted and USB-debugged over
+BLE.
+
+Needs Python with `pyserial` and `esptool` (USB), and `bleak` (BLE). BLE scripts find a button by its BLE name
+(`Button-3D42`, or the name it was given). USB ports are found by USB serial number (the chip's base MAC),
+never by a guessed COM port.
+
+| script | what it does | built for |
+|---|---|---|
+| `dumpall.py [usb serials...]` | everything off each USB-connected button (no arguments: every Espressif port), in parallel, into `dumps/<id>-<date>-<time>/` in the current folder: LP RAM first (the diag record, survives esptool's reset), the whole flash, and cut from it nvs, scan log, watchdog dump, core dump, timeline, with `diag.txt` and `timeline.txt`. Read-only; resets each button twice | catching start-up and brown-out faults before the rings wrapped |
+| `tl.py <flash700.bin>` | the timeline partition as text (`dumpall.py` runs it) | the same |
+| `bleslog.py <name> <out dir> [last N sectors]` | downloads the scan log over BLE, as the page's Download does, into `<out dir>/scanlog.bin` laid out like the flash partition | trackers on the map, without USB |
+| `state.py names...` | the state characteristic: uptime, restarts, reset reason, power, USB | checking for crash restarts |
+| `stats.py <name>` | characteristic 8: light-sleep and radio stats since start, per set (on, auto-off, off, phone/USB). A set's totals are added when the mode changes, so the current set's are as of its start | the sleep checks |
+| `cfgread.py names...` / `cfgset.py <name> <scan flags>` | read the settings / change the scan flags (1 scan, 2 report, 4 FTM, 8 light sleep while on). The read-back can come before the button has applied it; read again | switching modes for comparisons |
+| `cmd.py <name> <hex>` | writes any command (op byte first, `design/ble-protocol.md`) | general |
+| `usbdbg.py <name> [sub [args hex]]` | op 26 and characteristic 11: the USB block's state (pad, pulls, clock, whether the PC is sending frames) and setting its parts one by one | finding what brings back a port the PC marked as failed, without a replug |
