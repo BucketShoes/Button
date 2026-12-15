@@ -169,6 +169,7 @@ static void tr_put(const tr_t *e)
 
 void scan_trace(bool on)
 {
+    if (on == s_tr_on) return;  // (asked again: nothing lost; a PC can send it every so often)
     taskENTER_CRITICAL(&s_tr_mux);
     s_tr_r = s_tr_w;
     s_tr_lost = 0;
