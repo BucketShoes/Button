@@ -23,7 +23,9 @@ static const char *TAG = "ftm";
 // of nodes, so it needs no messages: the list is every node whose place event says it can range, not known to be off.
 // "Zero" below is a window's start on network time: the BLE device scan is held, and the responder's and the
 // initiators' esp_wifi_start() are called, then.
-#define SLOT_LISTEN_MS 8000   // the BLE device scan between windows: a tracker advertising every 3500 ms is heard twice
+#ifndef SLOT_LISTEN_MS
+#define SLOT_LISTEN_MS 1000   // (TEMPORARY, crash test: more windows. Usually 8000) the BLE device scan between windows:
+#endif                        // 8000 hears a tracker advertising every 3500 ms twice
 #define WIN_BASE_MS 700       // a window: this, plus WIN_EACH_MS per initiator, rounded up to whole scan-log seconds
 #define WIN_EACH_MS 100       // (with 2-4 nodes, 1000 ms). A session not done by the window's end is ended and counted
 #ifndef FTM_CALL_MS
