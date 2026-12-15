@@ -137,11 +137,13 @@ static bool s_heap_bad;
 #define HEAP_CHECKS 0         // (crash test) 1: the heap checks below (they take time: off when timing is tested)
 #endif
 #ifndef REPORT_WAIT_MS
-#define REPORT_WAIT_MS 10     // (crash test) the report event: wait this, esp_wifi_ftm_get_report(), wait
-#endif                        // REPORT_AFTER_MS, then the result goes to the game loop (which calls the next at once);
-#ifndef REPORT_AFTER_MS       // and REPORT_WAIT_MS from end_session to Wi-Fi stop
-#define REPORT_AFTER_MS 50    // (10 crashed in the first minute, 2026-12-15 17:26)
+#define REPORT_WAIT_MS 10     // (crash test) from esp_wifi_ftm_end_session() to Wi-Fi stop at a window's end
 #endif
+// (overnight 2026-12-15) Instead of fixed waits, each node picks a variant at random each window: the waits before
+// and after esp_wifi_ftm_get_report() (10/10 crashed in the first minute, 17:26). REPORT_WAIT_MS stays the wait from
+// end_session to Wi-Fi stop.
+static const uint8_t VAR_MS[3][2] = {{0, 50}, {10, 50}, {50, 10}};
+static volatile uint8_t s_var;
 static void heap_at(const char *where)
 {
     if (!HEAP_CHECKS || s_heap_bad) return;
@@ -187,9 +189,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             }
             free(e->ftm_report_data);
         } else if (n) {
-            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (not freed for a moment)
+            uint8_t v = s_var;
+            if (VAR_MS[v][0]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][0]));  // (not freed for a moment)
             got = esp_wifi_ftm_get_report(ent, n) == ESP_OK;
-            if (REPORT_AFTER_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_AFTER_MS));  // (and a while before the next call)
+            if (VAR_MS[v][1]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][1]));  // (and a while before the next call)
         }
         if (got) {
             uint32_t lo = UINT32_MAX, hi = 0;
@@ -208,9 +211,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             }
             if (r.valid) r.rssi = (int8_t)(rs / r.valid);
         } else if (!n && !ev) {
-            if (REPORT_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));
+            uint8_t v = s_var;
+            if (VAR_MS[v][0]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][0]));
             esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
-            if (REPORT_AFTER_MS) vTaskDelay(pdMS_TO_TICKS(REPORT_AFTER_MS));
+            if (VAR_MS[v][1]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][1]));
         }
         taskENTER_CRITICAL(&s_mux);
         if ((uint8_t)(s_res_w - s_res_r) < 8) s_res[s_res_w++ % 8] = r;
@@ -482,12 +486,14 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
+        s_var = (uint8_t)(esp_random() % 3);
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : esp_random() & 1 ? MODE_EVENT : MODE_NOW;
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_order_n; k++) snprintf(who + 5 * k, 6, " %04X", s_order[k]);
-        ESP_LOGI(TAG, "slot %llu at net %lld: all at once%s, first call at %d ms; order:%s", (unsigned long long)slot,
-                 (long long)zero, !FTM_SPLIT ? "" : resp ? " (responder only)" : " (initiator only)", s_call_ms,
+        ESP_LOGI(TAG, "slot %llu at net %lld: all at once%s, variant %u (%u/get/%u ms), first call at %d ms; order:%s",
+                 (unsigned long long)slot, (long long)zero, !FTM_SPLIT ? "" : resp ? " (responder only)" : " (initiator only)",
+                 s_var, VAR_MS[s_var][0], VAR_MS[s_var][1], s_call_ms,
                  s_order_n ? who : " none");
         if (FTM_SPLIT) wifi_start_as(resp, !resp);
         else wifi_start_as(true, true);
