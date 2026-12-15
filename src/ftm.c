@@ -44,6 +44,16 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
                               // ALL_GAP_MS after the last's result is in, until the window's end. Two directions a pair.
 #endif
 #ifndef FTM_SPLIT
+#ifndef FTM_XCH
+#define FTM_XCH 1             // (test build, 2026-12-16) cross channel: each window every node's AP is on one of
+#endif                        // XCH_CH (by its place in the node list and the slot), and it ranges only the nodes on
+                              // other channels, on their channel (IDF: off-channel means a single burst, ASAP).
+                              // frm_count per session at random from XCH_FRM; waits 50/get/50 throughout
+static const uint8_t XCH_CH[3] = {1, 6, 11};
+static const uint8_t XCH_FRM[3] = {8, 0, 16};
+static uint8_t s_ap_ch = 11;            // this window's AP (and station) channel
+static uint8_t s_order_ch[32];               // each responder's channel, as s_order
+static uint8_t s_frm;                   // this session's frm_count
 #define FTM_SPLIT 0           // (crash test) all at once split in two: half the nodes responders only (AP), half
                               // initiators only (station), swapping each slot (by place in id order: even places
                               // respond in even slots); each initiator ranges every responder, one after another
@@ -106,6 +116,7 @@ static volatile int64_t s_ap_tsf, s_ap_tsf_us;  // (crash test) the AP's TSF at 
 static volatile uint32_t s_sta_ev, s_ap_ev;  // local ms of IDF's STA_START / AP_START (0: not yet this window)
 static uint16_t s_list_sum;  // the node list's sum, to log it when it changes
 static uint16_t s_order[MAX_NODES];  // FTM_ALL: this window's responders in this node's order
+_Static_assert(sizeof s_order_ch == MAX_NODES, "s_order_ch: one per node");
 static int s_order_n, s_oi;          // how many, and the one being ranged now
 
 
@@ -168,7 +179,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (id == WIFI_EVENT_STA_START) {
         // The station sits on FTM_CHANNEL, so a session needs no channel change. (Keeping it on another channel
         // made no difference on hardware: IDF still negotiated a non-ASAP session starting about a second later.)
-        esp_err_t err = esp_wifi_set_channel(FTM_HOME_CHANNEL, WIFI_SECOND_CHAN_NONE);
+        esp_err_t err = esp_wifi_set_channel(FTM_XCH ? s_ap_ch : FTM_HOME_CHANNEL, WIFI_SECOND_CHAN_NONE);
         if (err != ESP_OK) ESP_LOGW(TAG, "channel: %s", esp_err_to_name(err));
         s_sta_ev = ms_now();
         s_ready = true;
@@ -418,7 +429,7 @@ static void wifi_start_as(bool ap, bool sta)
         wifi_config_t c = {0};
         int n = snprintf((char *)c.ap.ssid, sizeof c.ap.ssid, "btn-%04X", s_me);
         c.ap.ssid_len = (uint8_t)n;
-        c.ap.channel = FTM_CHANNEL;
+        c.ap.channel = FTM_XCH ? s_ap_ch : FTM_CHANNEL;
         c.ap.authmode = WIFI_AUTH_OPEN;
         c.ap.ssid_hidden = 1;
         c.ap.max_connection = 1;
@@ -477,24 +488,34 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         for (int k = 0; k < n; k++)
             if (ids[k] == s_me) resp = FTM_SPLIT && (k + slot) % 2 == 0;
         for (int k = 0; k < n; k++)
-            if (ids[k] != s_me && (!FTM_SPLIT || (!resp && (k + slot) % 2 == 0))) s_order[s_order_n++] = ids[k];
+            if (ids[k] == s_me) s_ap_ch = XCH_CH[(k + slot) % 3];
+        for (int k = 0; k < n; k++) {
+            uint8_t ch = XCH_CH[(k + slot) % 3];
+            if (ids[k] != s_me && (!FTM_SPLIT || (!resp && (k + slot) % 2 == 0)) && (!FTM_XCH || ch != s_ap_ch)) {
+                s_order_ch[s_order_n] = ch;
+                s_order[s_order_n++] = ids[k];
+            }
+        }
         for (int k = s_order_n - 1; k > 0; k--) {  // (a random order, this node's own)
             int j = (int)(esp_random() % (uint32_t)(k + 1));
             uint16_t t = s_order[k];
             s_order[k] = s_order[j];
             s_order[j] = t;
+            uint8_t c = s_order_ch[k];
+            s_order_ch[k] = s_order_ch[j];
+            s_order_ch[j] = c;
         }
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
-        { uint32_t x = esp_random() % 12; s_var = x < 9 ? 3 : (uint8_t)(x - 9); }
+        { uint32_t x = esp_random() % 12; s_var = FTM_XCH ? 3 : x < 9 ? 3 : (uint8_t)(x - 9); }
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : esp_random() & 1 ? MODE_EVENT : MODE_NOW;
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_order_n; k++) snprintf(who + 5 * k, 6, " %04X", s_order[k]);
-        ESP_LOGI(TAG, "slot %llu at net %lld: all at once%s, variant %u (%u/get/%u ms), first call at %d ms; order:%s",
+        ESP_LOGI(TAG, "slot %llu at net %lld: all at once%s, variant %u (%u/get/%u ms), AP channel %u, first call at %d ms; order:%s",
                  (unsigned long long)slot, (long long)zero, !FTM_SPLIT ? "" : resp ? " (responder only)" : " (initiator only)",
-                 s_var, VAR_MS[s_var][0], VAR_MS[s_var][1], s_call_ms,
+                 s_var, VAR_MS[s_var][0], VAR_MS[s_var][1], s_ap_ch, s_call_ms,
                  s_order_n ? who : " none");
         if (FTM_SPLIT) wifi_start_as(resp, !resp);
         else wifi_start_as(true, true);
@@ -581,10 +602,12 @@ static void call(void)
         if (FTM_ALL) all_next(false);
         return;
     }
-    wifi_ftm_initiator_cfg_t c = {.channel = FTM_CHANNEL, .frm_count = FRM_COUNT, .burst_period = 0,
+    s_frm = FTM_XCH ? XCH_FRM[esp_random() % 3] : FRM_COUNT;
+    wifi_ftm_initiator_cfg_t c = {.channel = FTM_XCH ? s_order_ch[s_oi] : FTM_CHANNEL, .frm_count = s_frm, .burst_period = 0,
                                   .use_get_report_api = !(FTM_ALL && s_mode == MODE_EVENT)};
     s_ev_report = !c.use_get_report_api;
-    if (FTM_ALL) ESP_LOGI(TAG, "call #%d to %04X, mode %u", s_oi + 1, s_resp, s_mode);  // (before: a crash at the call shows it)
+    if (FTM_ALL)  // (before: a crash at the call shows it)
+        ESP_LOGI(TAG, "call #%d to %04X, mode %u, channel %u, frm_count %u", s_oi + 1, s_resp, s_mode, c.channel, c.frm_count);
     memcpy(c.resp_mac, p->mac, 6);
     heap_at("before call");
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
