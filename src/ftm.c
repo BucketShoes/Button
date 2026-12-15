@@ -119,6 +119,8 @@ typedef struct {
     uint32_t rtt_raw, rtt_est;  // ns
     uint8_t frames, valid;
     int8_t rssi;
+    bool need_get;  // (crash test) esp_wifi_ftm_get_report() still to call, from the game loop
+    uint32_t at;    // local ms the report event came
 } res_t;
 static res_t s_res[8];
 static volatile uint8_t s_res_w, s_res_r;
@@ -192,11 +194,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                 got = true;
             }
             free(e->ftm_report_data);
-        } else if (n) {
-            uint8_t v = s_var;
-            if (VAR_MS[v][0]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][0]));  // (not freed for a moment)
-            got = esp_wifi_ftm_get_report(ent, n) == ESP_OK;
-            if (VAR_MS[v][1]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][1]));  // (and a while before the next call)
+        } else {
+            r.need_get = true;  // (the game loop calls esp_wifi_ftm_get_report(), after this window's wait: the event
+                                // task isn't held up)
         }
         if (got) {
             uint32_t lo = UINT32_MAX, hi = 0;
@@ -214,12 +214,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                 r.spread = (uint8_t)(cm / 5 > 254 ? 254 : cm / 5);
             }
             if (r.valid) r.rssi = (int8_t)(rs / r.valid);
-        } else if (!n && !ev) {
-            uint8_t v = s_var;
-            if (VAR_MS[v][0]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][0]));
-            esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
-            if (VAR_MS[v][1]) vTaskDelay(pdMS_TO_TICKS(VAR_MS[v][1]));
         }
+        r.at = ms_now();
         taskENTER_CRITICAL(&s_mux);
         if ((uint8_t)(s_res_w - s_res_r) < 8) s_res[s_res_w++ % 8] = r;
         taskEXIT_CRITICAL(&s_mux);
@@ -520,7 +516,7 @@ static void all_next(bool cut)
         s_resp = s_order[s_oi];
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : (uint8_t)(esp_random() % 3);
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10 | (s_oi & 7) << 5);
-        s_call_ms = since_w0(ms_now()) + (s_mode == MODE_GAP ? ALL_GAP_MS : 0);
+        s_call_ms = since_w0(ms_now()) + VAR_MS[s_var][1];  // (the wait after the get: this window's variant)
         s_sess = SESS_WAIT;
     } else {
         s_sess = SESS_NONE;
@@ -607,15 +603,56 @@ static uint16_t peer_of_mac(const uint8_t mac[6])
 }
 
 // Results in, out as one range item (and kept).
-static void drain(int64_t net_ms, scan_emit_fn emit)
+// (crash test) a report waiting for its get: the local ms it's due (0: none)
+static uint32_t s_get_due;
+
+// The report's readings, read from the game loop (esp_wifi_ftm_get_report(), which frees IDF's copy).
+static void get_report_now(res_t *r)
+{
+    static wifi_ftm_report_entry_t ent[32];  // (the game loop only)
+    uint8_t n = r->frames;
+    r->need_get = false;
+    if (!n) {
+        esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
+        return;
+    }
+    if (esp_wifi_ftm_get_report(ent, n) != ESP_OK) return;
+    uint32_t lo = UINT32_MAX, hi = 0;
+    int rs = 0;
+    for (int k = 0; k < n; k++) {
+        if (ent[k].rtt == UINT32_MAX) continue;
+        r->valid++;
+        rs += ent[k].rssi;
+        if (ent[k].rtt < lo) lo = ent[k].rtt;
+        if (ent[k].rtt > hi) hi = ent[k].rtt;
+    }
+    if (hi >= lo) {  // (as in the event handler: half the range of the round trips, in 5 cm units)
+        uint32_t cm = (hi - lo) * 3 / 400;
+        r->spread = (uint8_t)(cm / 5 > 254 ? 254 : cm / 5);
+    }
+    if (r->valid) r->rssi = (int8_t)(rs / r->valid);
+}
+
+// force: get any report now, whatever its wait (the window is ending).
+static void drain(int64_t net_ms, scan_emit_fn emit, bool force)
 {
     uint8_t b[SCAN_ITEM_MAX];
     int n = SCAN_ITEM_HDR;
+    s_get_due = 0;
     while (s_res_r != s_res_w && n + 5 <= SCAN_ITEM_MAX) {
         res_t r;
         taskENTER_CRITICAL(&s_mux);
-        r = s_res[s_res_r++ % 8];
+        r = s_res[s_res_r % 8];
         taskEXIT_CRITICAL(&s_mux);
+        if (r.need_get) {
+            uint32_t due = r.at + VAR_MS[s_var][0];
+            if (!force && (int32_t)(ms_now() - due) < 0) {
+                s_get_due = due;  // (ftm_wake_in wakes the loop then)
+                break;
+            }
+            get_report_now(&r);
+        }
+        s_res_r++;
         uint16_t peer = peer_of_mac(r.mac);
         uint32_t took = 0;
         uint8_t code = s_code;
@@ -671,6 +708,10 @@ int32_t ftm_wake_in(int64_t net_ms)
     } else {
         t = s_win_end;
     }
+    if (s_get_due) {
+        int64_t g = net_ms + (int32_t)(s_get_due - ms_now());
+        if (g < t) t = g;
+    }
     int64_t d = t - net_ms;
     s_asked_for = t;
     return d < 1 ? 1 : d > INT32_MAX ? INT32_MAX : (int32_t)d;
@@ -690,7 +731,7 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         s_period = 0;
         return;
     }
-    drain(net_ms, emit);
+    drain(net_ms, emit, s_win && net_ms >= s_win_end);  // (a report still waiting for its get: got now if the window ends)
     if (s_win && net_ms >= s_win_end) win_end();
     uint16_t ids[MAX_NODES];
     int n = node_list(ids);
