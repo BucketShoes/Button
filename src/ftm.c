@@ -506,7 +506,20 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 s_order[s_order_n++] = ids[k];
             }
         }
-        for (int k = s_order_n - 1; k > 0; k--) {  // (a random order, this node's own)
+        int my_i = 0;  // (FTM_XCH 2: this node's place among this window's initiators)
+        for (int k = 0; k < n && ids[k] != s_me; k++)
+            if (FTM_XCH == 2 && XCH2_INIT(k)) my_i++;
+        if (FTM_XCH == 2 && s_order_n) {  // (initiator i starts at responder i and steps on: no two call the same
+            uint16_t o[MAX_NODES];        //  responder at once, sessions taking about the same time)
+            uint8_t oc[MAX_NODES];
+            for (int k = 0; k < s_order_n; k++) {
+                o[k] = s_order[(k + my_i) % s_order_n];
+                oc[k] = s_order_ch[(k + my_i) % s_order_n];
+            }
+            memcpy(s_order, o, sizeof o[0] * s_order_n);
+            memcpy(s_order_ch, oc, s_order_n);
+        }
+        for (int k = s_order_n - 1; FTM_XCH != 2 && k > 0; k--) {  // (a random order, this node's own)
             int j = (int)(esp_random() % (uint32_t)(k + 1));
             uint16_t t = s_order[k];
             s_order[k] = s_order[j];
