@@ -45,10 +45,13 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 1             // (test build, 2026-12-16) cross channel: each window every node's AP is on one of
-#endif                        // XCH_CH (by its place in the node list and the slot), and it ranges only the nodes on
-                              // other channels, on their channel (IDF: off-channel means a single burst, ASAP).
-                              // frm_count per session at random from XCH_FRM; waits 50/get/50 throughout
+#define FTM_XCH 2             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
+                              // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
+                              // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
+                              // ranging every responder; the halves by one bit of the place (bit slot % bits), the
+                              // direction flipped every `bits` slots. frm_count per session at random from XCH_FRM;
+                              // waits 50/get/50 throughout
 static const uint8_t XCH_CH[3] = {1, 6, 11};
 static const uint8_t XCH_FRM[3] = {8, 0, 16};
 static uint8_t s_ap_ch = 11;            // this window's AP (and station) channel
@@ -487,11 +490,18 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         bool resp = false;
         for (int k = 0; k < n; k++)
             if (ids[k] == s_me) resp = FTM_SPLIT && (k + slot) % 2 == 0;
+        int bits = 1;
+        while ((1 << bits) < n) bits++;
+        int bit = (int)(slot % (uint64_t)bits);
+        int flip = (int)((slot / (uint64_t)bits) & 1);
+#define XCH2_INIT(k) ((((k) >> bit) & 1) ^ flip)  // (FTM_XCH 2: 1 for an initiator this window)
         for (int k = 0; k < n; k++)
-            if (ids[k] == s_me) s_ap_ch = XCH_CH[(k + slot) % 3];
+            if (ids[k] == s_me) s_ap_ch = FTM_XCH == 2 ? (XCH2_INIT(k) ? 1 : 11) : XCH_CH[(k + slot) % 3];
+        bool init_me = s_ap_ch == 1;
         for (int k = 0; k < n; k++) {
-            uint8_t ch = XCH_CH[(k + slot) % 3];
-            if (ids[k] != s_me && (!FTM_SPLIT || (!resp && (k + slot) % 2 == 0)) && (!FTM_XCH || ch != s_ap_ch)) {
+            uint8_t ch = FTM_XCH == 2 ? (XCH2_INIT(k) ? 1 : 11) : XCH_CH[(k + slot) % 3];
+            bool want = FTM_XCH == 2 ? init_me && !XCH2_INIT(k) : ch != s_ap_ch;
+            if (ids[k] != s_me && (!FTM_SPLIT || (!resp && (k + slot) % 2 == 0)) && (!FTM_XCH || want)) {
                 s_order_ch[s_order_n] = ch;
                 s_order[s_order_n++] = ids[k];
             }
