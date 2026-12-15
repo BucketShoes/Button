@@ -43,6 +43,11 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
                               // own each window, the first at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero (50-70), each next
                               // ALL_GAP_MS after the last's result is in, until the window's end. Two directions a pair.
 #endif
+#ifndef FTM_SPLIT
+#define FTM_SPLIT 1           // (crash test) all at once split in two: half the nodes responders only (AP), half
+                              // initiators only (station), swapping each slot (by place in id order: even places
+                              // respond in even slots); each initiator ranges every responder, one after another
+#endif
 #define ALL_CALL_MS 50
 #define ALL_JITTER_MS 20
 #ifndef ALL_GAP_MS
@@ -450,8 +455,11 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
     hold_scan(true);
     if (FTM_ALL) {
         s_order_n = 0;
+        bool resp = false;
         for (int k = 0; k < n; k++)
-            if (ids[k] != s_me) s_order[s_order_n++] = ids[k];
+            if (ids[k] == s_me) resp = FTM_SPLIT && (k + slot) % 2 == 0;
+        for (int k = 0; k < n; k++)
+            if (ids[k] != s_me && (!FTM_SPLIT || (!resp && (k + slot) % 2 == 0))) s_order[s_order_n++] = ids[k];
         for (int k = s_order_n - 1; k > 0; k--) {  // (a random order, this node's own)
             int j = (int)(esp_random() % (uint32_t)(k + 1));
             uint16_t t = s_order[k];
@@ -465,9 +473,11 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_order_n; k++) snprintf(who + 5 * k, 6, " %04X", s_order[k]);
-        ESP_LOGI(TAG, "slot %llu at net %lld: all at once, first call at %d ms; order:%s", (unsigned long long)slot,
-                 (long long)zero, s_call_ms, s_order_n ? who : " none");
-        wifi_start_as(true, true);
+        ESP_LOGI(TAG, "slot %llu at net %lld: all at once%s, first call at %d ms; order:%s", (unsigned long long)slot,
+                 (long long)zero, !FTM_SPLIT ? "" : resp ? " (responder only)" : " (initiator only)", s_call_ms,
+                 s_order_n ? who : " none");
+        if (FTM_SPLIT) wifi_start_as(resp, !resp);
+        else wifi_start_as(true, true);
         s_sess = s_order_n ? SESS_WAIT : SESS_NONE;
         return;
     }
