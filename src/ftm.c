@@ -101,6 +101,8 @@ static uint8_t s_sess;    // this node's session, as an initiator (SESS_*)
 static uint32_t s_w0;     // local ms at zero (when this node started the window)
 static int32_t s_start_took, s_call_at, s_res_at;  // ms: esp_wifi_start() itself; the call and the result after zero (-1: none)
 static uint8_t s_res_status;
+static volatile int64_t s_ap_tsf, s_ap_tsf_us;  // (crash test) the AP's TSF at AP_START, and esp_timer us then: beacons
+                                                // go out at TSF multiples of BEACON_TU x 1024 us
 static volatile uint32_t s_sta_ev, s_ap_ev;  // local ms of IDF's STA_START / AP_START (0: not yet this window)
 static uint16_t s_list_sum;  // the node list's sum, to log it when it changes
 static uint16_t s_order[MAX_NODES];  // FTM_ALL: this window's responders in this node's order
@@ -170,6 +172,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (s_notify) xTaskNotifyGive((TaskHandle_t)s_notify);  // (the call may be waiting for it)
     } else if (id == WIFI_EVENT_AP_START) {
         s_ap_ev = ms_now();
+        s_ap_tsf_us = esp_timer_get_time();
+        s_ap_tsf = esp_wifi_get_tsf_time(WIFI_IF_AP);
     } else if (id == WIFI_EVENT_STA_STOP) {
         s_ready = false;
     } else if (id == WIFI_EVENT_FTM_REPORT) {
@@ -539,6 +543,8 @@ static void win_end(void)
         int32_t stop = wifi_stop_ms();
         heap_at("after stop");
         hold_scan(false);
+        ESP_LOGI(TAG, "slot %llu AP TSF %lld us at esp_timer %lld us", (unsigned long long)s_slot, (long long)s_ap_tsf,
+                 (long long)s_ap_tsf_us);
         ESP_LOGI(TAG, "slot %llu at net %lld: all at once, %d of %d tried; esp_wifi_start() took %ld ms, AP_START at %ld ms, "
                  "STA_START at %ld ms; stopped at %ld ms, esp_wifi_stop() took %ld ms", (unsigned long long)s_slot,
                  (long long)s_win, done, s_order_n, (long)s_start_took, (long)since_w0(s_ap_ev), (long)since_w0(s_sta_ev),
