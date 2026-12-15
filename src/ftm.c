@@ -9,6 +9,7 @@
 #include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "esp_rom_sys.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -45,7 +46,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 2             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#define FTM_XCH 3             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
 #endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
                               // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
@@ -57,6 +58,18 @@ static const uint8_t XCH_FRM[3] = {8, 0, 16};
 static uint8_t s_ap_ch = 11;            // this window's AP (and station) channel
 static uint8_t s_order_ch[32];               // each responder's channel, as s_order
 static uint8_t s_frm;                   // this session's frm_count
+// FTM_XCH 3 (2026-12-16): a fixed schedule of steps, for the most sessions a window. Phase p colours each node by bit
+// p of its place in the node list: light (0) AP on channel 1, dark (1) on 11. Each phase: light nodes range dark ones
+// (light i to dark i + d, one step per d), then dark range light; so in a step no two initiators call the same
+// responder, and every pair differing in bit p is ranged both ways. Between phases every node moves its AP to its
+// colour for the next phase (timed). A session not reported by XCH3_DEADLINE_MS after its call is ended. No waits.
+#define XCH3_FIRST_MS 60      // the first step, after zero
+#define XCH3_STEP_MS 70       // a step
+#define XCH3_DEADLINE_MS 66   // after the call: not reported by then, ended (IDF's retry would take about 550 ms)
+#define XCH3_RECOLOR_MS 60    // from the colour change to the next phase's first step
+static int16_t s_order_at[32];          // each call's time after zero, as s_order
+static int16_t s_recolor_at[6];         // FTM_XCH 3: when to change colour (after zero), and to which channel
+static uint8_t s_recolor_ch[6], s_recolor_n, s_recolor_i;
 #define FTM_SPLIT 0           // (crash test) all at once split in two: half the nodes responders only (AP), half
                               // initiators only (station), swapping each slot (by place in id order: even places
                               // respond in even slots); each initiator ranges every responder, one after another
@@ -188,7 +201,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_sta_ev = ms_now();
         s_ready = true;
         if (s_notify) xTaskNotifyGive((TaskHandle_t)s_notify);  // (the call may be waiting for it)
+    } else if (id == WIFI_EVENT_AP_STOP) {
+        if (FTM_XCH == 3) ESP_LOGI(TAG, "AP_STOP at %lu ms local", (unsigned long)ms_now());
     } else if (id == WIFI_EVENT_AP_START) {
+        if (FTM_XCH == 3) ESP_LOGI(TAG, "AP_START at %lu ms local", (unsigned long)ms_now());
         s_ap_ev = ms_now();
         s_ap_tsf_us = esp_timer_get_time();
         s_ap_tsf = esp_wifi_get_tsf_time(WIFI_IF_AP);
@@ -442,6 +458,7 @@ static void wifi_start_as(bool ap, bool sta)
         esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &c);
         if (err != ESP_OK) ESP_LOGW(TAG, "ap config: %s", esp_err_to_name(err));
     }
+    if (FTM_XCH) esp_rom_delay_us(esp_random() % 1000);  // (sub-ms: starts on ms ticks could line up exactly)
     int64_t t = esp_timer_get_time();
     esp_err_t err = esp_wifi_start();
     s_start_took = (int32_t)((esp_timer_get_time() - t) / 1000);
@@ -529,14 +546,66 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             s_order_ch[k] = s_order_ch[j];
             s_order_ch[j] = c;
         }
+        if (FTM_XCH == 3) {
+            int me_k = 0;
+            for (int k = 0; k < n; k++)
+                if (ids[k] == s_me) me_k = k;
+            int bits3 = 1;
+            while ((1 << bits3) < n) bits3++;
+            int t = XCH3_FIRST_MS;
+            s_order_n = 0;
+            s_recolor_n = s_recolor_i = 0;
+            for (int p = 0; p < bits3 && p < 6; p++) {
+                uint8_t L[MAX_NODES], D[MAX_NODES], nl = 0, nd = 0;
+                int li = -1, di = -1;
+                for (int k = 0; k < n; k++) {
+                    if ((k >> p) & 1) {
+                        if (k == me_k) di = nd;
+                        D[nd++] = (uint8_t)k;
+                    } else {
+                        if (k == me_k) li = nl;
+                        L[nl++] = (uint8_t)k;
+                    }
+                }
+                uint8_t my_ch = li >= 0 ? 1 : 11;
+                if (p == 0) s_ap_ch = my_ch;
+                else {
+                    s_recolor_at[s_recolor_n] = (int16_t)(t - XCH3_RECOLOR_MS);
+                    s_recolor_ch[s_recolor_n++] = my_ch;
+                }
+                for (int d = 0; d < nd; d++, t += XCH3_STEP_MS)
+                    if (li >= 0 && s_order_n < 32) {
+                        s_order_ch[s_order_n] = 11;
+                        s_order_at[s_order_n] = (int16_t)t;
+                        s_order[s_order_n++] = ids[D[(li + d) % nd]];
+                    }
+                for (int d = 0; d < nl; d++, t += XCH3_STEP_MS)
+                    if (di >= 0 && s_order_n < 32) {
+                        s_order_ch[s_order_n] = 1;
+                        s_order_at[s_order_n] = (int16_t)t;
+                        s_order[s_order_n++] = ids[L[(di + d) % nl]];
+                    }
+                t += XCH3_RECOLOR_MS;
+            }
+        }
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
-        { uint32_t x = esp_random() % 12; s_var = FTM_XCH ? (x < 9 ? 4 : 3) : x < 9 ? 3 : (uint8_t)(x - 9); }
+        if (FTM_XCH == 3) s_call_ms = s_order_n ? s_order_at[0] : 0;
+        { uint32_t x = esp_random() % 12; s_var = FTM_XCH == 3 ? 4 : FTM_XCH ? (x < 9 ? 4 : 3) : x < 9 ? 3 : (uint8_t)(x - 9); }
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : esp_random() & 1 ? MODE_EVENT : MODE_NOW;
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_order_n; k++) snprintf(who + 5 * k, 6, " %04X", s_order[k]);
+        if (FTM_XCH == 3) {
+            char sched[32 * 20 + 1] = "";
+            int o = 0;
+            for (int k = 0; k < s_order_n && o < (int)sizeof sched - 20; k++)
+                o += snprintf(sched + o, sizeof sched - o, " %04X@%d/ch%u", s_order[k], s_order_at[k], s_order_ch[k]);
+            for (int k = 0; k < s_recolor_n && o < (int)sizeof sched - 20; k++)
+                o += snprintf(sched + o, sizeof sched - o, " recolour@%d->ch%u", s_recolor_at[k], s_recolor_ch[k]);
+            ESP_LOGI(TAG, "slot %llu schedule:%s", (unsigned long long)slot, o ? sched : " none");
+        }
         ESP_LOGI(TAG, "slot %llu at net %lld: all at once%s, variant %u (%u/get/%u ms), AP channel %u, first call at %d ms; order:%s",
                  (unsigned long long)slot, (long long)zero, !FTM_SPLIT ? "" : resp ? " (responder only)" : " (initiator only)",
                  s_var, VAR_MS[s_var][0], VAR_MS[s_var][1], s_ap_ch, s_call_ms,
@@ -562,10 +631,47 @@ static void all_next(bool cut)
         s_resp = s_order[s_oi];
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : (uint8_t)(esp_random() % 3);
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10 | (s_oi & 7) << 5);
-        s_call_ms = since_w0(ms_now()) + VAR_MS[s_var][1];  // (the wait after the get: this window's variant)
+        s_call_ms = FTM_XCH == 3 ? s_order_at[s_oi] : since_w0(ms_now()) + VAR_MS[s_var][1];  // (the wait after the get: this window's variant)
         s_sess = SESS_WAIT;
     } else {
         s_sess = SESS_NONE;
+    }
+}
+
+// FTM_XCH 3: end a session past its deadline; change colour on time.
+static void xch3_tick(int64_t net_ms)
+{
+    if (s_sess == SESS_RUNNING && s_call_at >= 0 && net_ms >= s_win + s_call_at + XCH3_DEADLINE_MS) {
+        esp_wifi_ftm_end_session();
+        ESP_LOGI(TAG, "slot %llu all: #%d to %04X ended at its deadline (%d ms after the call)", (unsigned long long)s_slot,
+                 s_oi + 1, s_resp, (int)(net_ms - s_win - s_call_at));
+        all_next(false);
+    }
+    if (s_recolor_i < s_recolor_n && net_ms >= s_win + s_recolor_at[s_recolor_i]) {
+        uint8_t ch = s_recolor_ch[s_recolor_i++];
+        if (s_sess == SESS_RUNNING) {
+            esp_wifi_ftm_end_session();
+            ESP_LOGW(TAG, "slot %llu: a session still running at the colour change, ended", (unsigned long long)s_slot);
+            all_next(false);
+        }
+        uint8_t was = 0;
+        wifi_second_chan_t sec;
+        esp_wifi_get_channel(&was, &sec);
+        int64_t t0 = esp_timer_get_time();
+        esp_err_t err = ESP_OK;
+        if (ch != s_ap_ch) {
+            wifi_config_t c;
+            esp_wifi_get_config(WIFI_IF_AP, &c);
+            c.ap.channel = ch;
+            err = esp_wifi_set_config(WIFI_IF_AP, &c);
+        }
+        int64_t t1 = esp_timer_get_time();
+        uint8_t now_ch = 0;
+        esp_wifi_get_channel(&now_ch, &sec);
+        ESP_LOGI(TAG, "slot %llu colour change at %ld ms: channel %u -> %u (%s), set_config took %lld us, channel now %u",
+                 (unsigned long long)s_slot, (long)since_w0(ms_now()), s_ap_ch, ch, esp_err_to_name(err),
+                 (long long)(t1 - t0), now_ch);
+        s_ap_ch = ch;
     }
 }
 
@@ -634,6 +740,7 @@ static void call(void)
         ESP_LOGI(TAG, "call #%d to %04X, mode %u, channel %u, frm_count %u", s_oi + 1, s_resp, s_mode, c.channel, c.frm_count);
     memcpy(c.resp_mac, p->mac, 6);
     heap_at("before call");
+    if (FTM_XCH) esp_rom_delay_us(esp_random() % 1000);  // (sub-ms: calls on ms ticks could line up exactly)
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
     heap_at("after call");
     s_call_at = since_w0(ms_now());
@@ -756,6 +863,10 @@ int32_t ftm_wake_in(int64_t net_ms)
     } else {
         t = s_win_end;
     }
+    if (FTM_XCH == 3 && s_win) {
+        if (s_sess == SESS_RUNNING && s_call_at >= 0 && s_win + s_call_at + XCH3_DEADLINE_MS < t) t = s_win + s_call_at + XCH3_DEADLINE_MS;
+        if (s_recolor_i < s_recolor_n && s_win + s_recolor_at[s_recolor_i] < t) t = s_win + s_recolor_at[s_recolor_i];
+    }
     if (s_get_due) {
         int64_t g = net_ms + (int32_t)(s_get_due - ms_now());
         if (g < t) t = g;
@@ -812,6 +923,7 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
             }
         }
     }
+    if (FTM_XCH == 3 && s_win) xch3_tick(net_ms);
     if (s_win && s_sess == SESS_WAIT && net_ms >= s_win + s_call_ms && s_ready) call();
     s_ticked_at = net_ms;
 }
