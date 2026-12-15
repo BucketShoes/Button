@@ -36,10 +36,11 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #ifndef FTM_ALL
 #define FTM_ALL 1             // (test build) every window: every node an AP and FTM responder and a station at once
                               // (APSTA), ranging every other node one session after another, in a random order of its
-                              // own each window, the first at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero, each next as
-                              // soon as the last's result is in, until the window's end. Two directions a pair.
+                              // own each window: all called at ALL_CALL_MS plus 0-ALL_JITTER_MS after zero, one after
+                              // another (if IDF takes more than one at once); one it refuses is called again when a
+                              // result comes in. Until the window's end. Two directions a pair.
 #endif
-#define ALL_CALL_MS 40
+#define ALL_CALL_MS 50
 #define ALL_JITTER_MS 20
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
@@ -83,7 +84,14 @@ static uint8_t s_res_status;
 static volatile uint32_t s_sta_ev, s_ap_ev;  // local ms of IDF's STA_START / AP_START (0: not yet this window)
 static uint16_t s_list_sum;  // the node list's sum, to log it when it changes
 static uint16_t s_order[MAX_NODES];  // FTM_ALL: this window's responders in this node's order
-static int s_order_n, s_oi;          // how many, and the one being ranged now
+static int s_order_n;                // how many
+// FTM_ALL: each one's session. Every one is called at the first call time, one after another (FTM_QUEUE: to find
+// out whether IDF takes more than one at once); one IDF refuses is called again when a result comes in.
+enum { Q_WAIT, Q_RUNNING, Q_DONE };
+static uint8_t s_qst[MAX_NODES], s_qstatus[MAX_NODES];
+static int32_t s_qcall[MAX_NODES], s_qres[MAX_NODES];  // ms after zero (-1: none)
+static esp_err_t s_qerr[MAX_NODES];                    // the last call's return
+static uint8_t s_qtries[MAX_NODES];
 
 
 
@@ -418,8 +426,14 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             s_order[k] = s_order[j];
             s_order[j] = t;
         }
-        s_oi = 0;
-        s_resp = s_order_n ? s_order[0] : s_me;
+        for (int k = 0; k < s_order_n; k++) {
+            s_qst[k] = Q_WAIT;
+            s_qstatus[k] = 0xFF;
+            s_qcall[k] = s_qres[k] = -1;
+            s_qerr[k] = ESP_OK;
+            s_qtries[k] = 0;
+        }
+        s_resp = s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
         s_code = (uint8_t)(3 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
@@ -434,19 +448,48 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
     s_sess = s_resp == s_me ? SESS_NONE : SESS_WAIT;
 }
 
-// FTM_ALL: one session's line, and on to the next responder (at once) while the window lasts.
-static void all_next(bool cut)
+// FTM_ALL: each session still to call, now, one after another; stops at the first IDF refuses (tried again when
+// a result comes in).
+static void call_all(void)
 {
-    ESP_LOGI(TAG, "slot %llu all: #%d range to %04X: called at %ld ms, result at %ld ms (%s%d)", (unsigned long long)s_slot,
-             s_oi + 1, s_resp, (long)s_call_at, (long)s_res_at, cut ? "cut off, " : "status ", cut ? 0 : s_res_status);
-    s_call_at = s_res_at = -1;
-    s_res_status = 0xFF;
-    if (++s_oi < s_order_n && !cut) {
-        s_resp = s_order[s_oi];
-        s_code = (uint8_t)(3 | 0x10 | (s_oi & 7) << 5);
-        s_call_ms = since_w0(ms_now());  // (now)
+    s_sess = SESS_RUNNING;
+    for (int k = 0; k < s_order_n; k++) {
+        if (s_qst[k] != Q_WAIT) continue;
+        const peer_t *p = peer_get(s_order[k], false);
+        if (!p) {
+            s_qst[k] = Q_DONE;
+            continue;
+        }
+        wifi_ftm_initiator_cfg_t c = {.channel = FTM_CHANNEL, .frm_count = FRM_COUNT, .burst_period = 0,
+                                      .use_get_report_api = true};
+        memcpy(c.resp_mac, p->mac, 6);
+        esp_err_t err = esp_wifi_ftm_initiate_session(&c);
+        s_qtries[k]++;
+        s_qerr[k] = err;
+        if (err != ESP_OK) break;
+        s_qcall[k] = since_w0(ms_now());
+        s_qst[k] = Q_RUNNING;
+    }
+    bool any = false;
+    for (int k = 0; k < s_order_n; k++) any |= s_qst[k] != Q_DONE;
+    if (!any) s_sess = SESS_NONE;
+}
+
+// FTM_ALL: a result for k; anything still to call is called on this pass.
+static void all_result(int k, uint8_t status)
+{
+    s_qst[k] = Q_DONE;
+    s_qstatus[k] = status;
+    s_qres[k] = since_w0(ms_now());
+    bool wait = false, any = false;
+    for (int j = 0; j < s_order_n; j++) {
+        wait |= s_qst[j] == Q_WAIT;
+        any |= s_qst[j] != Q_DONE;
+    }
+    if (wait) {
+        s_call_ms = since_w0(ms_now());
         s_sess = SESS_WAIT;
-    } else {
+    } else if (!any) {
         s_sess = SESS_NONE;
     }
 }
@@ -454,19 +497,29 @@ static void all_next(bool cut)
 static void win_end(void)
 {
     if (FTM_ALL) {
-        if (s_sess == SESS_RUNNING) {
-            esp_wifi_ftm_end_session();
-            slog_ftm_t lr = {.peer = s_resp, .status = 0xFE, .cm = 0xFFFF, .spread = 255,
-                             .ms = (uint16_t)(ms_now() - s_w0 - (uint32_t)s_call_at), .test = s_code};
-            slog_ftm(&lr);
-            all_next(true);
+        bool running = false;
+        for (int k = 0; k < s_order_n; k++) running |= s_qst[k] == Q_RUNNING;
+        if (running) esp_wifi_ftm_end_session();
+        int ok = 0;
+        for (int k = 0; k < s_order_n; k++) {
+            if (s_qst[k] == Q_RUNNING) {
+                slog_ftm_t lr = {.peer = s_order[k], .status = 0xFE, .cm = 0xFFFF, .spread = 255,
+                                 .ms = (uint16_t)(ms_now() - s_w0 - (uint32_t)s_qcall[k]), .test = (uint8_t)(3 | 0x10 | (k & 7) << 5)};
+                slog_ftm(&lr);
+            }
+            ok += s_qst[k] == Q_DONE && s_qstatus[k] == 0;
+            // One line a session: when it was called (the last try), what IDF said to the call, how many tries.
+            ESP_LOGI(TAG, "slot %llu all: #%d range to %04X: %u call%s, last %s, called at %ld ms, result at %ld ms (%s%d)",
+                     (unsigned long long)s_slot, k + 1, s_order[k], s_qtries[k], s_qtries[k] == 1 ? "" : "s",
+                     esp_err_to_name(s_qerr[k]), (long)s_qcall[k], (long)s_qres[k],
+                     s_qst[k] == Q_RUNNING ? "cut off, " : s_qst[k] == Q_WAIT ? "never started, " : "status ",
+                     s_qst[k] == Q_DONE ? s_qstatus[k] : 0);
         }
-        int done = s_oi;
         int32_t stop = wifi_stop_ms();
         hold_scan(false);
-        ESP_LOGI(TAG, "slot %llu at net %lld: all at once, %d of %d tried; esp_wifi_start() took %ld ms, AP_START at %ld ms, "
+        ESP_LOGI(TAG, "slot %llu at net %lld: all at once, %d of %d ok; esp_wifi_start() took %ld ms, AP_START at %ld ms, "
                  "STA_START at %ld ms; stopped at %ld ms, esp_wifi_stop() took %ld ms", (unsigned long long)s_slot,
-                 (long long)s_win, done, s_order_n, (long)s_start_took, (long)since_w0(s_ap_ev), (long)since_w0(s_sta_ev),
+                 (long long)s_win, ok, s_order_n, (long)s_start_took, (long)since_w0(s_ap_ev), (long)since_w0(s_sta_ev),
                  (long)since_w0(ms_now()), (long)stop);
         s_win = 0;
         s_sess = SESS_NONE;
@@ -499,10 +552,7 @@ static void call(void)
 {
     s_sess = SESS_DONE;
     const peer_t *p = peer_get(s_resp, false);
-    if (!p) {
-        if (FTM_ALL) all_next(false);
-        return;
-    }
+    if (!p) return;
     wifi_ftm_initiator_cfg_t c = {.channel = FTM_CHANNEL, .frm_count = FRM_COUNT, .burst_period = 0,
                                   .use_get_report_api = true};
     memcpy(c.resp_mac, p->mac, 6);
@@ -510,7 +560,6 @@ static void call(void)
     s_call_at = since_w0(ms_now());
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "range to %04X: start: %s", s_resp, esp_err_to_name(err));
-        if (FTM_ALL) all_next(false);  // (on to the next)
     } else s_sess = SESS_RUNNING;
 }
 
@@ -539,8 +588,15 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
             s_res_status = r.status;
             took = (uint32_t)(s_res_at - s_call_at);
             s_sess = SESS_DONE;
-            if (FTM_ALL) all_next(false);  // (code: this result's own place in the order, read before)
         }
+        if (FTM_ALL && s_win)
+            for (int k = 0; k < s_order_n; k++)
+                if (s_order[k] == peer && s_qst[k] == Q_RUNNING) {
+                    took = (uint32_t)(since_w0(ms_now()) - s_qcall[k]);
+                    code = (uint8_t)(3 | 0x10 | (k & 7) << 5);
+                    all_result(k, r.status);
+                    break;
+                }
         if (!peer) continue;
         slog_ftm_t lr = {.peer = peer, .status = r.status, .cm = (uint16_t)(r.cm > 0xFFFF ? 0xFFFF : r.cm),
                          .rtt_raw = (uint16_t)(r.rtt_raw > 0xFFFF ? 0xFFFF : r.rtt_raw),
@@ -638,6 +694,9 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
             }
         }
     }
-    if (s_win && s_sess == SESS_WAIT && net_ms >= s_win + s_call_ms && s_ready) call();
+    if (s_win && s_sess == SESS_WAIT && net_ms >= s_win + s_call_ms && s_ready) {
+        if (FTM_ALL) call_all();
+        else call();
+    }
     s_ticked_at = net_ms;
 }
