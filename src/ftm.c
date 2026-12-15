@@ -146,7 +146,8 @@ static bool s_heap_bad;
 // (overnight 2026-12-15) Instead of fixed waits, each node picks a variant at random each window: the waits before
 // and after esp_wifi_ftm_get_report() (10/10 crashed in the first minute, 17:26). REPORT_WAIT_MS stays the wait from
 // end_session to Wi-Fi stop.
-static const uint8_t VAR_MS[3][2] = {{0, 50}, {10, 50}, {50, 10}};
+// Variant 3 (50/get/50, added 22:50) takes 75% of the windows; the other three share the rest as controls.
+static const uint8_t VAR_MS[4][2] = {{0, 50}, {10, 50}, {50, 10}, {50, 50}};
 static volatile uint8_t s_var;
 static void heap_at(const char *where)
 {
@@ -486,7 +487,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
-        s_var = (uint8_t)(esp_random() % 3);
+        { uint32_t x = esp_random() % 12; s_var = x < 9 ? 3 : (uint8_t)(x - 9); }
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : esp_random() & 1 ? MODE_EVENT : MODE_NOW;
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10);
         char who[MAX_NODES * 5 + 1] = "";
