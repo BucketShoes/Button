@@ -602,6 +602,80 @@ static const struct ble_gap_ext_disc_params TRACK_PARAMS = {
 };
 
 // The device scan, if it's wanted and the scanner is free (host task).
+// The device scan's listening as it happens: each time ble_listening() changes (the scan kind, or s_track during a
+// Coded scan), its local ms, kept for the last LSN_N changes, so the scan log and the reports count the listening
+// time in a span from the scan's own starts and stops, not from the game loop's passes (which in auto-off come about
+// once a second: 2026-12-15, the second before a Wi-Fi window read 74 % and the window's own 16 %).
+#define LSN_N 32
+static portMUX_TYPE s_lsn_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_lsn_at[LSN_N];
+static bool s_lsn_on[LSN_N];
+static uint32_t s_lsn_n;  // changes so far (the newest is s_lsn_n - 1); before the first, not listening
+static bool s_lsn_cur;
+
+static void lsn_note(void)
+{
+    bool on = ble_listening();
+    uint32_t t = (uint32_t)(esp_timer_get_time() / 1000);
+    taskENTER_CRITICAL(&s_lsn_mux);
+    if (on != s_lsn_cur) {
+        s_lsn_at[s_lsn_n % LSN_N] = t;
+        s_lsn_on[s_lsn_n % LSN_N] = on;
+        s_lsn_n++;
+        s_lsn_cur = on;
+    }
+    taskEXIT_CRITICAL(&s_lsn_mux);
+}
+
+static void set_kind(int k)
+{
+    s_scan_kind = k;
+    lsn_note();
+}
+
+uint32_t ble_listen_ms(uint32_t a, uint32_t b, bool *known)
+{
+    uint32_t at[LSN_N];
+    bool on[LSN_N], cur;
+    uint32_t n;
+    taskENTER_CRITICAL(&s_lsn_mux);
+    n = s_lsn_n;
+    memcpy(at, s_lsn_at, sizeof at);
+    memcpy(on, s_lsn_on, sizeof on);
+    cur = s_lsn_cur;
+    taskEXIT_CRITICAL(&s_lsn_mux);
+    if (known) *known = true;
+    if ((int32_t)(b - a) <= 0) return 0;
+    // Back from now: each change ends the stretch before it (in the state before the change).
+    uint32_t sum = 0, end = 0;  // end: the stretch's end (0: open, until b)
+    bool state = cur, open = true;
+    uint32_t kept = n < LSN_N ? n : LSN_N;
+    for (uint32_t j = 0; j <= kept; j++) {
+        uint32_t from;
+        bool last = j == kept;
+        if (!last) from = at[(n - 1 - j) % LSN_N];
+        else if (n <= LSN_N) from = a;  // before the first change: not listening (state is off here)
+        else {  // older than what's kept: unknown
+            if (known && (int32_t)(open ? b - a : end - a) > 0) *known = false;
+            break;
+        }
+        uint32_t lo = (int32_t)(from - a) > 0 ? from : a, hi = open ? b : (int32_t)(end - b) < 0 ? end : b;
+        if (state && (int32_t)(hi - lo) > 0) sum += hi - lo;
+        if ((int32_t)(from - a) <= 0) break;
+        end = from;
+        open = false;
+        if (!last) state = !on[(n - 1 - j) % LSN_N];
+    }
+    return sum;
+}
+
+bool ble_listened_all(uint32_t a, uint32_t b)
+{
+    bool known;
+    uint32_t l = ble_listen_ms(a, b, &known);
+    return known && l >= b - a;
+}
+
 static void track_start(void)
 {
     if (!s_synced || !s_track || s_slow || s_hold || s_connecting || ble_gap_disc_active()) return;
@@ -610,7 +684,7 @@ static void track_start(void)
         ESP_LOGW(TAG, "device scan start: %d", rc);
         return;
     }
-    s_scan_kind = SCAN_TRACK;
+    set_kind(SCAN_TRACK);
 }
 
 static void track_stop(void)
@@ -618,7 +692,7 @@ static void track_stop(void)
     if (s_scan_kind != SCAN_TRACK) return;
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "device scan stop: %d", rc);
-    s_scan_kind = SCAN_NONE;
+    set_kind(SCAN_NONE);
 }
 
 static void track_ev_fn(struct ble_npl_event *ev)
@@ -638,6 +712,7 @@ void ble_set_scan(bool on)
 {
     if (on == s_track) return;
     s_track = on;
+    lsn_note();
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
@@ -674,7 +749,7 @@ static void scan_start(struct ble_npl_event *ev)
         scan_later(scan_gap_ms());
         track_start();
     } else {
-        s_scan_kind = SCAN_CODED;
+        set_kind(SCAN_CODED);
         stats_scan(true);
         stats_scanlog(SL_SCAN, 0);
         s_scan_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
@@ -722,7 +797,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
     if (s_scan_kind == SCAN_CODED) stats_scan(false);
-    s_scan_kind = SCAN_NONE;
+    set_kind(SCAN_NONE);
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
         .scan_window = BLE_GAP_SCAN_WIN_MS(100),
@@ -860,7 +935,7 @@ static void scan_chain_check(void)
     // started again if it should be running and the scanner is free.
     if (s_track && !s_slow && !s_hold && !s_connecting && !ble_gap_disc_active()) {
         if (s_scan_kind == SCAN_TRACK) ESP_LOGW(TAG, "device scan: stopped by itself, starting it again");
-        s_scan_kind = SCAN_NONE;
+        set_kind(SCAN_NONE);
         track_start();
     }
     if (heal < 0) return;
@@ -1079,11 +1154,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:
         if (s_scan_kind != SCAN_CODED) {  // (the device scan has no end of its own: it was stopped)
-            s_scan_kind = SCAN_NONE;
+            set_kind(SCAN_NONE);
             track_start();
             break;
         }
-        s_scan_kind = SCAN_NONE;
+        set_kind(SCAN_NONE);
         stats_scan(false);
         stats_scan_done();
         stats_scanlog(SL_SCAN_DONE, 0);
@@ -1165,7 +1240,7 @@ static void on_sync(void)
     s_synced = true;
     s_adv_ready = false;
     advertise();
-    s_scan_kind = SCAN_NONE;
+    set_kind(SCAN_NONE);
     track_start();
     scan_later(500 + esp_random() % 1500);
     ble_npl_callout_reset(&s_param_co, ble_npl_time_ms_to_ticks32(PARAM_CHECK_MS));
@@ -1178,7 +1253,7 @@ static void on_reset(int reason)
     s_synced = false;
     s_adv_ready = false;
     s_connecting = false;
-    s_scan_kind = SCAN_NONE;
+    set_kind(SCAN_NONE);
 }
 
 static void host_task(void *arg)

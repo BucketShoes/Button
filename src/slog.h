@@ -12,7 +12,11 @@ enum {
     SLOG_SEC = 2,    // a second of scanning (SLOG_SEC_MS after the previous TIME or SEC): u8 listening % (0..100),
                      // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
-                     // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average)
+                     // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average). From 2026-12-15
+                     // both are booked by when they happened (adverts by their arrival, listening from the scan's
+                     // own starts and stops); before, by the game loop's passes (in auto-off about once a second:
+                     // what came between the last pass before a second's end and its first pass after went in the
+                     // wrong second, and listening was the state at each pass)
     SLOG_SLOT = 3,   // a slot's device: u8 slot, u8 info (bits 0-1 address type, 2-7 kind), u8[6] address,
                      // u16 company id (0: none), u8 name length, name (up to 8), u8 advert interval (scan_iv_code;
                      // from 2026-12-09). When it's taken, when its kind or name is learnt, and again every 10

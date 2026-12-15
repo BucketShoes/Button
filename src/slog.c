@@ -31,7 +31,8 @@ static int s_off;                       // bytes in it on flash
 static uint32_t s_seq, s_epoch;
 static uint8_t s_buf[BUF];
 static int s_buf_n;
-static uint32_t s_flush_at, s_links_at, s_sec_at, s_listen_ms, s_tick_at;
+static uint32_t s_flush_at, s_links_at;
+static uint32_t s_from_l, s_bound_l;    // local ms (esp_timer) of the second going now's start and end
 static int64_t s_t_next;                // network ms the next SEC record stands for the end of (0: write a TIME first)
 static int64_t s_bound;                 // the network ms the scan-log second going now ends at (a multiple of SLOG_SEC_MS)
 static bool s_on;
@@ -141,33 +142,39 @@ void slog_ftm(const slog_ftm_t *r) { put(SLOG_FTM, (const uint8_t *)r, sizeof *r
 
 void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
 {
-    uint32_t dt = s_tick_at ? now - s_tick_at : 0;
-    s_tick_at = now;
     s_batt_ok = battery_ok;
     if (!battery_ok) s_buf_n = 0;  // dead or overdischarged: what's buffered is dropped, not written
     if (!allowed || !battery_ok) {
         if (s_on) slog_flush();
+        if (s_on) scan_log_cut(0);
         s_on = false;
-        s_sec_at = 0;
         s_bound = 0;
         return;
     }
     if (!s_on) {
         s_on = true;
         s_t_next = 0;
-        s_sec_at = now;
-        s_listen_ms = 0;
         s_links_at = now;
     }
-    if (ble_listening()) s_listen_ms += dt;
     // Each SEC record is a span between multiples of SLOG_SEC_MS on network time (the first one, from starting, part
-    // of one), so ranging's windows (ftm.c), which start and end on them, fill whole ones.
-    if (!s_bound) s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;
+    // of one), so ranging's windows (ftm.c), which start and end on them, fill whole ones. What's in it is booked by
+    // when it happened, not by this pass: the adverts by when they came (scan.c, against the cut: the span's end on
+    // the local clock), the listening from the scan's own starts and stops (ble.c). The record is written at the
+    // first pass after its end.
+    uint32_t tl = (uint32_t)(esp_timer_get_time() / 1000);
+    if (!s_bound) {
+        s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;
+        s_from_l = tl;
+        s_bound_l = tl + (uint32_t)(s_bound - net_ms);
+        scan_log_cut(s_bound_l);
+    }
     if (net_ms >= s_bound) {
         int64_t start = s_bound - SLOG_SEC_MS;
-        s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;  // (seconds missed, waking late: one record for them all)
-        uint32_t span = now - s_sec_at;
-        s_sec_at = now;
+        uint32_t from = s_from_l, to = s_bound_l;
+        s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;  // (seconds missed, waking late: the next record has them all)
+        s_from_l = to;
+        s_bound_l = tl + (uint32_t)(s_bound - net_ms);
+        uint32_t span = to - from;
         // A slot's device first, so a reader knows it before its readings.
         uint8_t b[256];
         for (int k = 0; k < 8; k++) {
@@ -175,10 +182,9 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
             if (!n) break;
             put(SLOG_SLOT, b, n);
         }
-        int pct = (int)(s_listen_ms * 100 / (span ? span : 1));
-        s_listen_ms = 0;
+        int pct = (int)(ble_listen_ms(from, to, NULL) * 100 / (span ? span : 1));
         b[0] = (uint8_t)(pct > 100 ? 100 : pct);  // (never 0xFF: a byte that isn't erased flash)
-        int n = scan_log_second(b + 1, (int)sizeof b - 1);
+        int n = scan_log_second(b + 1, (int)sizeof b - 1, s_bound_l);
         if (b[0] || n > 1) {
             // Its time: straight after the last one, or a TIME record first (a gap, or the network clock jumped).
             if (s_t_next != start + SLOG_SEC_MS) put_time(start);

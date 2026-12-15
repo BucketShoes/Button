@@ -86,7 +86,8 @@ bool scan_heard_node(uint16_t id, uint32_t within_ms);
 // RSSI bins: 2 dB from -10 to -49 (0-19: -10/-11 .. -48/-49), 1 dB from -50 to -86 (20-56), 2 dB from -87 to -100
 // (57-63); stronger than -10 is bin 0, weaker than -100 bin 63.
 uint8_t scan_rssi_bin(int rssi);
-int scan_log_second(uint8_t *out, int max);
+int scan_log_second(uint8_t *out, int max, uint32_t next_cut);  // the second before the cut; next_cut: local ms
+void scan_log_cut(uint32_t cut);  // where the second going now ends (local ms; 0: none)
 int scan_log_slot(uint32_t now, uint8_t *out);
 
 // Another button's report item went through here: keep its names (for a page that asks for them).

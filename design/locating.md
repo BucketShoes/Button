@@ -149,8 +149,9 @@ node that had just heard it, second by second, until its next advert pulled it b
 - **A miss straight after a loud hit (−70 dBm or louder)** isn't sent: close by, it's an error, not distance. Two in
   a row say the interval has probably changed (slowed to a multiple), so it's worked out again; meanwhile nothing
   is expected. (The interval: the shortest gap over the last 8–16, provisional from the second gap.)
-- **What "listening" knows:** only the scan's own stops (Coded scans, connect attempts, FTM), taken from the game
-  loop's passes (5 ms, longer in light sleep) the safe way. The radio's time on connection events and on this
+- **What "listening" knows:** only the scan's own stops (Coded scans, connect attempts, FTM), timed as they happen
+  (ble.c keeps the last 32 starts and stops; from 2026-12-15; before, they were read off the game loop's passes,
+  about once a second in auto-off). The radio's time on connection events and on this
   button's own adverts isn't reported by NimBLE, so a miss can still be one of those: the model's "heard close by"
   share (p0) is where that goes. The same holds for the listening % in each item: it overstates.
 - **The report:** one item a period as before; an entry only for a slot with news; one byte each (hit: the loudest

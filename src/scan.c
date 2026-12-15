@@ -1,4 +1,5 @@
 #include "scan.h"
+#include "ble.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,6 @@ static const char *TAG = "scan";
 #define LOUD_DBM (-70)    // a miss straight after a hit this loud is an error, not distance: not sent; two in a row
                           // say the interval has changed (slowed to a multiple), so it's worked out again
 #define EVAL_MS 50        // windows are checked this often
-#define GAPS 8            // the scan's own recent stops kept (Coded scans, connect attempts, FTM)
 
 // A device this button hears. The host task (scan_seen) owns the slot's address and its readings; the game
 // loop (scan_tick) owns what's been sent. Fields both write are changed inside s_mux.
@@ -48,9 +48,10 @@ typedef struct {
     uint32_t due;
     uint8_t n_miss, miss_win, loud_miss;
     int8_t last_rssi;
-    // For the scan log (slog.c): this second's loudest and count, and the slot's device record.
-    int8_t sec_peak;
-    uint8_t sec_n;      // adverts this second (0: not heard; stops at 255)
+    // For the scan log (slog.c): this second's loudest and count, and the next one's (adverts at or after the cut,
+    // s_cut: the next scan-log second has begun but its record isn't written yet), and the slot's device record.
+    int8_t sec_peak, nxt_peak;
+    uint8_t sec_n, nxt_n;  // adverts (0: not heard; stops at 255)
     bool log_due;       // its device record is to be written (new, or its kind or name learnt)
     uint8_t name_len;
     uint16_t company;   // manufacturer data's company id (0: none seen)
@@ -62,12 +63,8 @@ static dev_t s_dev[DEVS];
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_scanning, s_report;
 static uint32_t s_period = 1000;
-static uint32_t s_win_at, s_listen_ms, s_tick_at;
-// When the scan wasn't listening (its own stops), as the game loop saw it: the last GAPS spans, and one going on.
-static uint32_t s_gap_a[GAPS], s_gap_b[GAPS];
-static int s_gap_n;
-static bool s_off;
-static uint32_t s_off_from, s_seen_at, s_eval_at;
+static uint32_t s_win_at, s_rep_t, s_eval_at;
+static volatile uint32_t s_cut;  // local ms the scan log's next second starts (0: none; scan_log_second)
 static uint8_t s_seq;
 static bool s_seq_set;
 static int s_rr;
@@ -177,8 +174,10 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
         d->due = 0;
         d->n_miss = d->miss_win = d->loud_miss = 0;
         d->last_rssi = rssi;
-        d->sec_peak = rssi;
-        d->sec_n = 1;
+        bool nx = s_cut && (int32_t)(now - s_cut) >= 0;
+        d->sec_peak = d->nxt_peak = rssi;
+        d->sec_n = nx ? 0 : 1;
+        d->nxt_n = nx ? 1 : 0;
         d->log_due = true;
         d->name_len = 0;
         d->company = 0;
@@ -210,8 +209,13 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
         d->n_miss = d->loud_miss = 0;
     }
     if (!same || rssi > d->last_rssi) d->last_rssi = rssi;
-    if (!d->sec_n || rssi > d->sec_peak) d->sec_peak = rssi;
-    if (!same && d->sec_n < 255) d->sec_n++;
+    if (s_cut && (int32_t)(now - s_cut) >= 0) {  // (the scan log's next second: booked by when it came)
+        if (!d->nxt_n || rssi > d->nxt_peak) d->nxt_peak = rssi;
+        if (!same && d->nxt_n < 255) d->nxt_n++;
+    } else {
+        if (!d->sec_n || rssi > d->sec_peak) d->sec_peak = rssi;
+        if (!same && d->sec_n < 255) d->sec_n++;
+    }
     meta_of(d, data, len);
     // The kind is set once known (from unknown), or to an iTag or a button whatever it was: a device whose
     // adverts alternate between kinds doesn't send its name every period.
@@ -320,30 +324,10 @@ static void chunk_entry(chunk_t *c, int i, uint8_t v)
     c->b[c->n++] = v;
 }
 
-// Whether the scan was listening all through a..b, as far as this button knows: its own stops are known (to within
-// a pass of the game loop, taken the safe way); the radio's time on connection events and adverts isn't, so a miss
-// in a listened window can still be one of those (design/locating.md).
-static bool listened(uint32_t a, uint32_t b)
-{
-    if (s_off && (int32_t)(s_off_from - b) <= 0) return false;
-    for (int k = 0; k < GAPS && k < s_gap_n; k++)
-        if ((int32_t)(s_gap_a[k] - b) <= 0 && (int32_t)(s_gap_b[k] - a) >= 0) return false;
-    return true;
-}
-
-static void listen_track(bool listening, uint32_t t)
-{
-    if (!listening && !s_off) {
-        s_off = true;
-        s_off_from = s_seen_at ? s_seen_at : t;  // (from the pass before: it may have stopped just after it)
-    } else if (listening && s_off) {
-        s_off = false;
-        int k = s_gap_n++ % GAPS;
-        s_gap_a[k] = s_off_from;
-        s_gap_b[k] = t;
-    }
-    s_seen_at = t;
-}
+// Whether the scan was listening all through a..b: from its own starts and stops as they happened (ble.c); the
+// radio's time on connection events and adverts isn't known, so a miss in a listened window can still be one of
+// those (design/locating.md).
+static bool listened(uint32_t a, uint32_t b) { return s_scanning && ble_listened_all(a, b); }
 
 // Interval worked out again (slowed to a multiple, most likely): nothing expected until it's known.
 static void iv_reset(dev_t *d)
@@ -382,19 +366,16 @@ static void windows(uint32_t t)
 void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool listening, scan_emit_fn emit)
 {
     uint32_t t = ms_now();  // (the adverts' clock)
-    listen_track(listening && s_scanning, t);
     if (s_scanning && t - s_eval_at >= EVAL_MS) {
         s_eval_at = t;
         windows(t);
     }
-    uint32_t dt = s_tick_at ? now - s_tick_at : 0;
-    s_tick_at = now;
+    (void)listening;
     if (!s_report || !s_scanning || !allowed || !me) {
         s_win_at = now;
-        s_listen_ms = 0;
+        s_rep_t = t;
         return;
     }
-    if (listening) s_listen_ms += dt;
     if (now - s_win_at < s_period) return;
     uint32_t span = now - s_win_at;
     s_win_at += s_period;  // keeps the beat, unless it's fallen a whole period behind
@@ -406,9 +387,11 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool li
     c.me = me;
     c.net_ms = net_ms;
     c.emit = emit;
-    uint32_t pct = s_listen_ms * 100 / (span ? span : 1);
+    // Listening: from the scan's own starts and stops in the span since the last report, on the adverts' clock.
+    uint32_t lspan = t - s_rep_t;
+    uint32_t pct = ble_listen_ms(s_rep_t, t, NULL) * 100 / (lspan ? lspan : 1);
     c.listen_pct = (uint8_t)(pct > 100 ? 100 : pct);
-    s_listen_ms = 0;
+    s_rep_t = t;
 
     // A slot whose advert interval has changed (or become known) sends its name again, with the new one.
     for (int i = 0; i < DEVS; i++) {
@@ -580,29 +563,48 @@ uint8_t scan_rssi_bin(int rssi)
     return (uint8_t)(57 + (r - 87) / 2);              // 57..63: -87/-88 .. -99/-100
 }
 
-int scan_log_second(uint8_t *out, int max)
+int scan_log_second(uint8_t *out, int max, uint32_t next_cut)
 {
     // nb, the bitmap, then a byte per slot heard; values that don't fit (over ~200 devices in a second) are left out.
+    // The adverts before the cut; then those since it are this second's, and next_cut is the next one's start.
     uint8_t bm[DEVS / 8] = {0}, val[DEVS];
     int nv = 0, top = -1, room = max - 1 - DEVS / 8;
     taskENTER_CRITICAL(&s_mux);
     for (int i = 0; i < DEVS; i++) {
         dev_t *d = &s_dev[i];
-        if (!d->sec_n) continue;
-        if (d->used && nv < room) {
-            uint8_t c = d->sec_n >= 5 ? 3 : d->sec_n >= 3 ? 2 : d->sec_n - 1;
-            val[nv++] = (uint8_t)(scan_rssi_bin(d->sec_peak) << 2 | c);
-            bm[i / 8] |= (uint8_t)(1u << (i % 8));
-            top = i;
+        if (d->sec_n) {
+            if (d->used && nv < room) {
+                uint8_t c = d->sec_n >= 5 ? 3 : d->sec_n >= 3 ? 2 : d->sec_n - 1;
+                val[nv++] = (uint8_t)(scan_rssi_bin(d->sec_peak) << 2 | c);
+                bm[i / 8] |= (uint8_t)(1u << (i % 8));
+                top = i;
+            }
         }
-        d->sec_n = 0;
+        d->sec_n = d->nxt_n;
+        d->sec_peak = d->nxt_peak;
+        d->nxt_n = 0;
     }
+    s_cut = next_cut;
     taskEXIT_CRITICAL(&s_mux);
     int nb = top < 0 ? 0 : top / 8 + 1;
     out[0] = (uint8_t)nb;
     memcpy(out + 1, bm, nb);
     memcpy(out + 1 + nb, val, nv);
     return 1 + nb + nv;
+}
+
+void scan_log_cut(uint32_t cut)
+{
+    taskENTER_CRITICAL(&s_mux);
+    if (!cut)  // (no second going: what came after the old cut joins this one)
+        for (int i = 0; i < DEVS; i++) {
+            dev_t *d = &s_dev[i];
+            if (d->nxt_n && (!d->sec_n || d->nxt_peak > d->sec_peak)) d->sec_peak = d->nxt_peak;
+            d->sec_n = (uint8_t)(d->sec_n + d->nxt_n < 255 ? d->sec_n + d->nxt_n : 255);
+            d->nxt_n = 0;
+        }
+    s_cut = cut;
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 #define SLOT_REFRESH_MS 600000

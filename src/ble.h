@@ -66,6 +66,10 @@ void ble_scan_hold(bool hold);
 bool ble_finding(void);
 // The device scan is listening on 1M (its own scan, or the Coded scan, which takes 1M adverts too while it's on).
 bool ble_listening(void);
+// The device scan's listening time in local ms a..b (esp_timer ms), from its own starts and stops as they happened
+// (the last 32 kept); *known false if a is older than those.
+uint32_t ble_listen_ms(uint32_t a, uint32_t b, bool *known);
+bool ble_listened_all(uint32_t a, uint32_t b);  // listening all through a..b, as far as known (unknown: false)
 void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s, +6 dBm; no Coded adverts or scanning,
                                // so no button links; phone links asked for 400-500 ms. false: legacy 100 ms +
                                // Coded 500 ms, +9 dBm, phone links 30-50 ms (1M) or 80-100 ms (Coded)
