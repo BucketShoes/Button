@@ -63,6 +63,8 @@ static uint8_t s_frm;                   // this session's frm_count
 // (light i to dark i + d, one step per d), then dark range light; so in a step no two initiators call the same
 // responder, and every pair differing in bit p is ranged both ways. Between phases every node moves its AP to its
 // colour for the next phase (timed). A session not reported by XCH3_DEADLINE_MS after its call is ended. No waits.
+#define BAD_WAIT_MS 40        // after a session with no result (ended at the deadline, status 5 ...), at least this before
+                              // the next call: overnight every crash came after one (most after a deadline end)
 #define XCH3_FIRST_MS 60      // the first step, after zero
 #define XCH3_STEP_MS 90       // a step
 #define XCH3_DEADLINE_MS 85   // after the call: not reported by then, ended (IDF's retry would take about 550 ms; a
@@ -665,6 +667,7 @@ static void all_next(bool cut)
     ESP_LOGI(TAG, "slot %llu all: #%d range to %04X: mode %u, called at %ld ms, result at %ld ms (%s%d)",
              (unsigned long long)s_slot, s_oi + 1, s_resp, s_mode, (long)s_call_at, (long)s_res_at,
              cut ? "cut off, " : "status ", cut ? 0 : s_res_status);
+    bool bad = s_res_status != FTM_STATUS_SUCCESS;  // (no result: ended at the deadline, failed, or no report)
     s_call_at = s_res_at = -1;
     s_res_status = 0xFF;
     s_ended_at = -1;
@@ -673,6 +676,7 @@ static void all_next(bool cut)
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : (uint8_t)(esp_random() % 3);
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10 | (s_oi & 7) << 5);
         s_call_ms = FTM_XCH >= 3 ? s_order_at[s_oi] : since_w0(ms_now()) + VAR_MS[s_var][1];  // (the wait after the get: this window's variant)
+        if (FTM_XCH && bad && s_call_ms < since_w0(ms_now()) + BAD_WAIT_MS) s_call_ms = since_w0(ms_now()) + BAD_WAIT_MS;
         s_sess = SESS_WAIT;
     } else {
         s_sess = SESS_NONE;
