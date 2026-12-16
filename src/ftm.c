@@ -46,7 +46,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 4             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#define FTM_XCH 5             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
 #endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
                               // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
@@ -85,6 +85,19 @@ static uint8_t s_recolor_ch[32], s_recolor_n, s_recolor_i;
 #define XCH4_JIT_MS 4         // each call: a random 0 .. 3 ms on the step's call time, and 0-999 us (as every call), so
                               // 0-4 ms to the us: frames within a burst are about 4 ms apart; more only misaligns steps
 static uint8_t s_xch4_m;            // this window's initiators per responder
+// FTM_XCH 5 (2026-12-16): parked initiators, round robin. Every AP sits on XCH5_HOME (responding); a node initiating
+// in a round moves only its own AP to the park channel at the round's start (its station follows; the session to a
+// responder on HOME is then off-channel, a single ASAP burst) and back to HOME when it next responds. Rounds by the
+// circle method on the node list (place n-1, or a dummy for odd n, at the centre): every pair once in n-1 rounds (n
+// even), then again with roles swapped. By slot: park channel 2 (next to HOME) or 6, rounds of 130 or 100 ms. A
+// colour change never ends a session: it waits for the session's report (deadline as FTM_XCH 3).
+#define XCH5_HOME 1
+#define XCH5_FIRST_MS 60      // the first round's start, after zero
+#define XCH5_CALL_MS 5        // from a round's start (and the colour change, about 2 ms) to its call
+static const uint8_t XCH5_PARK[2] = {2, 6};
+static const int16_t XCH5_ROUND_MS[2] = {130, 100};
+static uint8_t s_xch5_park;
+static int16_t s_xch5_round;
 #define FTM_SPLIT 0           // (crash test) all at once split in two: half the nodes responders only (AP), half
                               // initiators only (station), swapping each slot (by place in id order: even places
                               // respond in even slots); each initiator ranges every responder, one after another
@@ -627,6 +640,45 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 }
             }
         }
+        if (FTM_XCH == 5) {
+            int me_k = 0;
+            for (int k = 0; k < n; k++)
+                if (ids[k] == s_me) me_k = k;
+            int m = n + (n & 1);  // (odd n: a dummy node m-1; its partner sits the round out)
+            s_xch5_park = XCH5_PARK[slot & 1];
+            s_xch5_round = XCH5_ROUND_MS[(slot >> 1) & 1];
+            s_order_n = 0;
+            s_recolor_n = s_recolor_i = 0;
+            uint8_t cur = XCH5_HOME, first = XCH5_HOME;
+            for (int pass = 0; pass < 2; pass++)
+                for (int r = 0; r < m - 1; r++) {
+                    int t = XCH5_FIRST_MS + (pass * (m - 1) + r) * s_xch5_round;
+                    int partner = -1;
+                    bool init = false;
+                    for (int i = 0; i < m / 2; i++) {
+                        int a = i == 0 ? m - 1 : (r + i) % (m - 1);
+                        int b = i == 0 ? r : (r - i + (m - 1)) % (m - 1);
+                        if (a == me_k || b == me_k) {
+                            partner = a == me_k ? b : a;
+                            init = (a == me_k) ^ (pass == 1);
+                        }
+                    }
+                    if (partner >= n) partner = -1;
+                    uint8_t ch = partner >= 0 && init ? s_xch5_park : XCH5_HOME;
+                    if (pass == 0 && r == 0) cur = first = ch;
+                    else if (ch != cur && s_recolor_n < 32) {
+                        s_recolor_at[s_recolor_n] = (int16_t)t;
+                        s_recolor_ch[s_recolor_n++] = ch;
+                        cur = ch;
+                    }
+                    if (partner >= 0 && init && s_order_n < 32) {
+                        s_order_ch[s_order_n] = XCH5_HOME;
+                        s_order_at[s_order_n] = (int16_t)(t + XCH5_CALL_MS);
+                        s_order[s_order_n++] = ids[partner];
+                    }
+                }
+            s_ap_ch = first;  // (the first round's colour: from the start)
+        }
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
@@ -643,7 +695,10 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 o += snprintf(sched + o, sizeof sched - o, " %04X@%d/ch%u", s_order[k], s_order_at[k], s_order_ch[k]);
             for (int k = 0; k < s_recolor_n && o < (int)sizeof sched - 20; k++)
                 o += snprintf(sched + o, sizeof sched - o, " recolour@%d->ch%u", s_recolor_at[k], s_recolor_ch[k]);
-            if (FTM_XCH == 4)
+            if (FTM_XCH == 5)
+                ESP_LOGI(TAG, "slot %llu schedule (park channel %u, rounds of %d ms):%s", (unsigned long long)slot,
+                         s_xch5_park, s_xch5_round, o ? sched : " none");
+            else if (FTM_XCH == 4)
                 ESP_LOGI(TAG, "slot %llu schedule (%u at once):%s", (unsigned long long)slot, s_xch4_m, o ? sched : " none");
             else
                 ESP_LOGI(TAG, "slot %llu schedule:%s", (unsigned long long)slot, o ? sched : " none");
@@ -697,6 +752,7 @@ static void xch3_tick(int64_t net_ms)
                  s_resp, XCH3_ENDED_MS);
         all_next(false);
     }
+    if (FTM_XCH == 5 && s_sess == SESS_RUNNING) return;  // (a colour change waits for the session's report)
     if (s_recolor_i < s_recolor_n && net_ms >= s_win + s_recolor_at[s_recolor_i]) {
         uint8_t ch = s_recolor_ch[s_recolor_i++];
         if (s_sess == SESS_RUNNING) {
@@ -918,7 +974,8 @@ int32_t ftm_wake_in(int64_t net_ms)
             int64_t d = s_ended_at >= 0 ? s_win + s_ended_at + XCH3_ENDED_MS : s_win + s_call_at + XCH3_DEADLINE_MS;
             if (d < t) t = d;
         }
-        if (s_recolor_i < s_recolor_n && s_win + s_recolor_at[s_recolor_i] < t) t = s_win + s_recolor_at[s_recolor_i];
+        if (s_recolor_i < s_recolor_n && s_win + s_recolor_at[s_recolor_i] < t && !(FTM_XCH == 5 && s_sess == SESS_RUNNING))
+            t = s_win + s_recolor_at[s_recolor_i];
     }
     if (s_get_due) {
         int64_t g = net_ms + (int32_t)(s_get_due - ms_now());
