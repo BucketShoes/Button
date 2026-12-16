@@ -99,9 +99,11 @@ static const int16_t XCH5_ROUND_MS[2] = {130, 100};
 static uint8_t s_xch5_park;
 // FTM_XCH 6 (2026-12-17): FTM_XCH 5's rounds and parking, with the handover doc's three ideas as variants, all by
 // slot so every node agrees (slot % 12):
-//  channels (slot % 3): 0 every node's home channel 1 (as FTM_XCH 5); 1 one home each, spread over 1-13 without 7
-//    (4 nodes: 1, 5, 9, 13); 2 one home each, stepping by 2 (4 nodes: 1, 3, 5, 9: the round's two responders 2-8
-//    apart, as the doc's plan for 13 nodes). Initiators park on 7 (the middle), which is nobody's home.
+//  channels (slot % 3): 0 every node's home channel 1, initiators parking on 7 (the middle) for their sessions (as
+//    FTM_XCH 5); 1 one home each, spread over 1-13 (4 nodes: 1, 5, 9, 13); 2 one home each by circle place, stepping
+//    by 2: 1, 3, 5 .. 13, 2, 4 .. 12 (4 nodes: 1, 3, 5, 7). A round's responders are consecutive places (its
+//    initiators the places on the other side), so concurrent responders' channels are 2 apart. With one home each
+//    no node ever moves: its own home already differs from every target's.
 //  stagger ((slot / 3) % 2): 0 every pair of a round calls at its start; 1 odd pairs (by place in the round) call
 //    XCH6_STAGGER_MS later, so neighbouring channels don't burst together.
 //  skip ((slot / 6) % 2): 1 a call more than XCH6_SKIP_MS past its planned time isn't made (never a session ended:
@@ -110,14 +112,14 @@ static uint8_t s_xch5_park;
 #define XCH6_ROUND_MS 100
 #define XCH6_STAGGER_MS 18
 #define XCH6_SKIP_MS 15
-static const uint8_t XCH6_ALL13[12] = {1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13};
-static const uint8_t XCH6_STEP2[12] = {1, 3, 5, 9, 11, 13, 2, 4, 6, 8, 10, 12};
+static const uint8_t XCH6_ALL13[13] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+static const uint8_t XCH6_STEP2[13] = {1, 3, 5, 7, 9, 11, 13, 2, 4, 6, 8, 10, 12};
 static uint8_t s_xch6_chans, s_xch6_stag, s_xch6_skip, s_xch6_home;
 static uint8_t xch6_home(int k, int n)
 {
-    if (s_xch6_chans == 0 || k >= 12) return 1;
+    if (s_xch6_chans == 0 || k >= 13) return 1;
     if (s_xch6_chans == 2) return XCH6_STEP2[k];
-    return XCH6_ALL13[n > 1 ? (k * 11 * 2 + (n - 1)) / (2 * (n - 1)) : 0];  // (k * 11 / (n - 1), rounded)
+    return XCH6_ALL13[n > 1 ? (k * 12 * 2 + (n - 1)) / (2 * (n - 1)) : 0];  // (k * 12 / (n - 1), rounded)
 }
 static int16_t s_xch5_round;
 #define FTM_SPLIT 0           // (crash test) all at once split in two: half the nodes responders only (AP), half
@@ -700,7 +702,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                         }
                     }
                     if (partner >= n) partner = -1;
-                    uint8_t ch = partner >= 0 && init ? s_xch5_park : my_home;
+                    uint8_t ch = partner >= 0 && init && !(FTM_XCH == 6 && s_xch6_chans) ? s_xch5_park : my_home;
                     if (pass == 0 && r == 0) cur = first = ch;
                     else if (ch != cur && s_recolor_n < 32) {
                         s_recolor_at[s_recolor_n] = (int16_t)t;
@@ -735,7 +737,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             if (FTM_XCH == 6)
                 ESP_LOGI(TAG, "slot %llu schedule (channels %s, stagger %d ms, skip %s; home %u, park %u):%s",
                          (unsigned long long)slot, s_xch6_chans == 0 ? "all 1" : s_xch6_chans == 1 ? "spread" : "step 2",
-                         s_xch6_stag ? XCH6_STAGGER_MS : 0, s_xch6_skip ? "on" : "off", s_xch6_home, s_xch5_park,
+                         s_xch6_stag ? XCH6_STAGGER_MS : 0, s_xch6_skip ? "on" : "off", s_xch6_home, s_xch6_chans ? s_xch6_home : s_xch5_park,
                          o ? sched : " none");
             else if (FTM_XCH == 5)
                 ESP_LOGI(TAG, "slot %llu schedule (park channel %u, rounds of %d ms):%s", (unsigned long long)slot,
