@@ -46,7 +46,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 6             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#define FTM_XCH 7             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
 #endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
                               // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
@@ -123,6 +123,23 @@ static const uint8_t XCH6_PLAN[14][13] = {
 static uint8_t s_xch6_chans, s_xch6_stag, s_xch6_skip, s_xch6_home;
 static int16_t s_deadline = XCH3_DEADLINE_MS;  // (FTM_XCH 6: this window's, XCH6_DEADLINE_MS by slot)
 static const int16_t XCH6_DEADLINE_MS[2] = {85, 70};
+// FTM_XCH 7 (2026-12-17): two tests, by slot % 6, at whatever Wi-Fi power is set (the bench: the lowest).
+//  0-3, pairs at once: FTM_XCH 5's rounds (4 nodes: 2 pairs a round, every pair both ways in 6), both pairs called
+//    at the same planned time (only the 0-999 us every call has, and the clocks' few ms). The round's first pair's
+//    responder on XCH7_CH, the second's XCH7_SEP[kind] channels above it; initiators park on XCH7_PARK. Kind 0:
+//    the first pair alone (the second doesn't call), the baseline. So: does CSMA interleave two bursts on one
+//    channel (gap 0), and what does 1 channel apart (no preamble to defer to) or 5 apart do.
+//  4-5, star with wide jitter: step k, node k responds on XCH7_CH, the 2 nodes after it each call at a random 0-59 ms
+//    (to the us) into the step: who gets the range, by how far apart the calls were.
+#define XCH7_CH 3
+#define XCH7_PARK 13
+#define XCH7_FIRST_MS 60
+#define XCH7_CALL_MS 15       // after a round's colour change: more than the clocks' few ms, so the responder has moved
+#define XCH7_ROUND_MS 140
+#define XCH7_STEP_MS 200      // star: 60 ms of jitter, 85 deadline, 30 for an ended session's report, margin
+#define XCH7_JIT_MS 60
+static const uint8_t XCH7_SEP[4] = {0, 0, 1, 5};
+static uint8_t s_xch7_kind;
 static uint8_t xch6_home(int k, int n)
 {
     if (s_xch6_chans == 0 || n < 2 || n > 13 || k >= n) return 1;  // (over 13: not planned yet)
@@ -728,6 +745,60 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 }
             s_ap_ch = first;  // (the first round's colour: from the start)
         }
+        if (FTM_XCH == 7) {
+            int me_k = 0;
+            for (int k = 0; k < n; k++)
+                if (ids[k] == s_me) me_k = k;
+            int m = n + (n & 1);
+            s_xch7_kind = (uint8_t)(slot % 6);
+            s_order_n = 0;
+            s_recolor_n = s_recolor_i = 0;
+            uint8_t cur = XCH7_PARK, first = XCH7_PARK;
+            int steps = s_xch7_kind < 4 ? 2 * (m - 1) : n;
+            for (int st = 0; st < steps && st < 32; st++) {
+                int t, call_at = -1, target = -1;
+                uint8_t ch = XCH7_PARK, tch = XCH7_CH;
+                if (s_xch7_kind < 4) {
+                    int pass = st / (m - 1), r = st % (m - 1);
+                    t = XCH7_FIRST_MS + st * XCH7_ROUND_MS;
+                    for (int i = 0; i < m / 2; i++) {
+                        int a = i == 0 ? m - 1 : (r + i) % (m - 1);
+                        int b = i == 0 ? r : (r - i + (m - 1)) % (m - 1);
+                        if (a >= n || b >= n || (a != me_k && b != me_k)) continue;
+                        int pi = 0;  // (the pair's place among the round's real pairs)
+                        for (int j = 0; j < i; j++) {
+                            int a2 = j == 0 ? m - 1 : (r + j) % (m - 1), b2 = j == 0 ? r : (r - j + (m - 1)) % (m - 1);
+                            if (a2 < n && b2 < n) pi++;
+                        }
+                        if (pi > 1 || (s_xch7_kind == 0 && pi == 1)) break;  // (alone: only the first pair)
+                        int ini = pass == 0 ? a : b, res = pass == 0 ? b : a;
+                        tch = (uint8_t)(XCH7_CH + (pi ? XCH7_SEP[s_xch7_kind] : 0));
+                        if (res == me_k) ch = tch;
+                        else if (ini == me_k) { target = res; call_at = t + XCH7_CALL_MS; }
+                    }
+                } else {
+                    t = XCH7_FIRST_MS + st * XCH7_STEP_MS;
+                    int d = (me_k - st + n) % n;
+                    if (d == 0) ch = XCH7_CH;
+                    else if (d <= 2 && n > 2) {
+                        target = st;
+                        call_at = t + XCH7_CALL_MS + (int)(esp_random() % XCH7_JIT_MS);
+                    }
+                }
+                if (st == 0) cur = first = ch;
+                else if (ch != cur && s_recolor_n < 32) {
+                    s_recolor_at[s_recolor_n] = (int16_t)t;
+                    s_recolor_ch[s_recolor_n++] = ch;
+                    cur = ch;
+                }
+                if (target >= 0 && s_order_n < 32) {
+                    s_order_ch[s_order_n] = tch;
+                    s_order_at[s_order_n] = (int16_t)call_at;
+                    s_order[s_order_n++] = ids[target];
+                }
+            }
+            s_ap_ch = first;
+        }
         s_oi = 0;
         s_resp = s_order_n ? s_order[0] : s_me;
         s_call_ms = ALL_CALL_MS + (int)(esp_random() % (ALL_JITTER_MS + 1));
@@ -744,7 +815,11 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 o += snprintf(sched + o, sizeof sched - o, " %04X@%d/ch%u", s_order[k], s_order_at[k], s_order_ch[k]);
             for (int k = 0; k < s_recolor_n && o < (int)sizeof sched - 20; k++)
                 o += snprintf(sched + o, sizeof sched - o, " recolour@%d->ch%u", s_recolor_at[k], s_recolor_ch[k]);
-            if (FTM_XCH == 6)
+            if (FTM_XCH == 7)
+                ESP_LOGI(TAG, "slot %llu schedule (test %s):%s", (unsigned long long)slot,
+                         s_xch7_kind == 0 ? "pair alone" : s_xch7_kind == 1 ? "pairs gap 0" : s_xch7_kind == 2 ? "pairs gap 1" :
+                         s_xch7_kind == 3 ? "pairs gap 5" : "star jitter 60", o ? sched : " none");
+            else if (FTM_XCH == 6)
                 ESP_LOGI(TAG, "slot %llu schedule (channels %s, stagger %d ms, skip %s, deadline %d ms; home %u, park %u):%s",
                          (unsigned long long)slot, s_xch6_chans == 0 ? "all 1" : "planned",
                          s_xch6_stag ? XCH6_STAGGER_MS : 0, s_xch6_skip ? "on" : "off", s_deadline, s_xch6_home, s_xch6_chans ? s_xch6_home : s_xch5_park,
