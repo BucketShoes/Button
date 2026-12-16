@@ -4155,6 +4155,14 @@ void app_main(void)
     // starts from 0: on from the newest logged event instead, so this button's events stay in order.
     int64_t newest_logged = tlog_init();
     if (newest_logged) mesh_time_floor(newest_logged + 1);
+#ifndef NET_SCRAMBLE_MS
+#define NET_SCRAMBLE_MS 30000  // (test, 2026-12-16) network time jumps a random 0 .. this forward at every start, as a
+#endif                         // badly kept clock would (an RC timer overnight): how fast does the network agree again?
+    if (NET_SCRAMBLE_MS) {
+        int64_t j = (int64_t)(esp_random() % NET_SCRAMBLE_MS);
+        mesh_time_floor(mesh_net_ms64() + j);
+        ESP_LOGW(TAG, "network time scrambled: +%lld ms (a test), now %lld", (long long)j, (long long)mesh_net_ms64());
+    }
     over_restore();  // (before the first reading)
     bool new_firmware = config_firmware_changed();
     if (new_firmware) {
