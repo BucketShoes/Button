@@ -452,6 +452,7 @@
         <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
         <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
+        <label title="Wi-Fi transmit power for ranging, 2 to 21 dBm (default 9). The radio uses the step at or below it: 2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18 or 20 dBm. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><input type="number" class="f-txdbm num" min="2" max="21" step="0.25"> dBm</span>
         <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
@@ -501,7 +502,7 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 7, CONFIG_LEN = 50, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 8, CONFIG_LEN = 51, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
              GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25 };
@@ -770,9 +771,9 @@ const lines = {
     this.render();
   },
 };
-// Version 7 (6 with the FTM offset on the end; 6 is 5 with the scan settings); 4 to 6 (still in older logs, and
-// from buttons not yet updated) are read too.
-const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
+// Version 8 (7 with the Wi-Fi power on the end; 7 is 6 with the FTM offset; 6 is 5 with the scan settings); 4 to 7
+// (still in older logs, and from buttons not yet updated) are read too.
+const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, 7: 50, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
 function parseConfig(dv) {
   const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
@@ -795,6 +796,8 @@ function parseConfig(dv) {
     scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 7, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
     // this node's own FTM offset, metres (version 7; the page takes it off every range the node is in)
     ftmOffset: dv.getUint8(0) >= 7 ? dv.getInt16(48, true) / 100 : 0,
+    // Wi-Fi transmit power, dBm (version 8, kept in 0.25 dBm; before: 9)
+    txDbm: dv.getUint8(0) >= 8 ? dv.getUint8(50) / 4 : 9,
   };
 }
 function encodeConfig(c) {
@@ -809,6 +812,7 @@ function encodeConfig(c) {
   (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
   dv.setUint8(46, c.scan ?? 7); dv.setUint8(47, c.reportDs || 10);
   dv.setInt16(48, Math.round(Math.max(-327, Math.min(327, c.ftmOffset || 0)) * 100), true);
+  dv.setUint8(50, Math.max(8, Math.min(84, Math.round((c.txDbm ?? 9) * 4))));
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -1936,6 +1940,7 @@ class Btn {
     $(e, ".f-stay").checked = !(c.scan & 8);
     $(e, ".f-period").value = c.reportDs / 10;
     $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
+    $(e, ".f-txdbm").value = c.txDbm;
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -1968,6 +1973,7 @@ class Btn {
         ($(e, ".f-stay").checked ? 0 : 8),
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       ftmOffset: +$(e, ".f-ftmoff").value || 0,
+      txDbm: +$(e, ".f-txdbm").value || 9,
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }

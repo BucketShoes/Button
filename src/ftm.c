@@ -152,7 +152,7 @@ static volatile bool s_ev_report;  // the running session was called with use_ge
 #define BEACON_TU 100         // the responder's beacon interval: IDF's least and default. The initiators' first bursts
                               // are spaced about a third of it apart (2026-12-14: 1000, 300 and 100 TU)
 #define FRM_COUNT 16          // FTM frames asked for per session (IDF made it 2 bursts of 8 on hardware)
-#define FTM_TX_QDBM 40        // +10 dBm
+static uint8_t s_tx_qdbm = 36;  // (ftm_tx_power: the setting, config_t.wifi_tx_qdbm)
 #define MAX_NODES 32
 #define RANGES 256
 
@@ -410,6 +410,8 @@ static bool linked_by_other(uint16_t id)
     return false;
 }
 
+void ftm_tx_power(uint8_t qdbm) { s_tx_qdbm = qdbm; }
+
 void ftm_config(bool on)
 {
     if (on != s_on) ESP_LOGI(TAG, "ranging %s", on ? "on" : "off");
@@ -529,9 +531,9 @@ static void wifi_start_as(bool ap, bool sta)
         ESP_LOGW(TAG, "wifi start: %s", esp_err_to_name(err));
         return;
     }
-    // Wi-Fi's default is about +20 dBm: +10 leaves 10 dB in hand for range, and overloads a close receiver less
-    // (a pile when calibrating). In 0.25 dBm units; it applies to the station and the AP alike.
-    err = esp_wifi_set_max_tx_power(FTM_TX_QDBM);
+    // The setting (default 9 dBm; Wi-Fi's own default is about +20 dBm): lower overloads a close receiver less (a
+    // pile when calibrating). In 0.25 dBm units; it applies to the station and the AP alike.
+    err = esp_wifi_set_max_tx_power((int8_t)s_tx_qdbm);
     if (err != ESP_OK) ESP_LOGW(TAG, "wifi power: %s", esp_err_to_name(err));
     s_started = true;
 }

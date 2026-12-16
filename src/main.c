@@ -1351,6 +1351,7 @@ static void scan_apply(void)
 {
     bool on = s_cfg.scan_flags & CONFIG_SCAN;
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
+    ftm_tx_power(s_cfg.wifi_tx_qdbm);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
     if (s_radio) ble_set_scan(on);
 }

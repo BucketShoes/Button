@@ -122,7 +122,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | config version (7); writes with a different version are ignored. A saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
+| 0 | u8 | config version (8); writes with a different version are ignored. A saved version 7 is loaded with the Wi-Fi power at its default; a saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
@@ -139,6 +139,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on), bit2 range other nodes with Wi-Fi FTM for the map (default on; `design/map.md`) |
 | 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
 | 48 | i16 | version 7: this node's own FTM offset in cm (its share of every range it's in; the page takes it off). Set by Calibrate (command 24) or by hand; kept through Defaults, not copied by "copy to all" |
+| 50 | u8 | version 8: Wi-Fi transmit power for FTM ranging, in 0.25 dBm (8..84, 2..21 dBm; default 36, 9 dBm). IDF rounds down to its steps: 2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
 
@@ -294,7 +295,7 @@ it's a whole place to start reading from.
 | 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
 | 11 | network time jumped | u32 ms (to take out of a running clock's time) |
 | 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
-| 13 | settings | `config_t` (48 bytes, as characteristic 3; 46 before version 6) |
+| 13 | settings | `config_t` (51 bytes, as characteristic 3; 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
 | 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most) |
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |

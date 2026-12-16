@@ -74,6 +74,7 @@ void config_defaults(config_t *c)
     c->switch_off_min = 121;
     c->scan_flags = CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM;
     c->report_ds = 10;
+    c->wifi_tx_qdbm = CONFIG_TX_DEFAULT;
 }
 
 void config_sanitise(config_t *c)
@@ -88,6 +89,8 @@ void config_sanitise(config_t *c)
     c->spare = 0;
     if (c->report_ds < 1) c->report_ds = 10;
     if (c->report_ds > 100) c->report_ds = 100;
+    if (c->wifi_tx_qdbm < CONFIG_TX_MIN) c->wifi_tx_qdbm = CONFIG_TX_MIN;
+    if (c->wifi_tx_qdbm > CONFIG_TX_MAX) c->wifi_tx_qdbm = CONFIG_TX_MAX;
 #define IDLE_CLAMP(f)     if (c->f > CONFIG_IDLE_MAX_MIN) c->f = CONFIG_IDLE_MAX_MIN
     IDLE_CLAMP(sparse_min);
     IDLE_CLAMP(dim_min);
@@ -131,6 +134,10 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
+    } else if (ver == 7 && len == CONFIG_V7_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V7_LEN);  // version 8 added the Wi-Fi power at the end: its default
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 7, Wi-Fi power defaulted)");
     } else if (ver == 6 && len == CONFIG_V6_LEN) {
         memcpy(c, &tmp.now, CONFIG_V6_LEN);  // version 7 added the FTM offset at the end: 0 until calibrated
         config_sanitise(c);

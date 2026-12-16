@@ -15,6 +15,6 @@ never by a guessed COM port.
 | `bleslog.py <name> <out dir> [last N sectors]` | downloads the scan log over BLE, as the page's Download does, into `<out dir>/scanlog.bin` laid out like the flash partition | trackers on the map, without USB |
 | `state.py names...` | the state characteristic: uptime, restarts, reset reason, power, USB | checking for crash restarts |
 | `stats.py <name>` | characteristic 8: light-sleep and radio stats since start, per set (on, auto-off, off, phone/USB). A set's totals are added when the mode changes, so the current set's are as of its start | the sleep checks |
-| `cfgread.py names...` / `cfgset.py <name> <scan flags>` | read the settings / change the scan flags (1 scan, 2 report, 4 FTM, 8 light sleep while on). The read-back can come before the button has applied it; read again | switching modes for comparisons |
+| `cfgread.py names...` / `cfgset.py <name> <scan flags> [wifi power]` | read the settings / change the scan flags (1 scan, 2 report, 4 FTM, 8 light sleep while on) and, given, the Wi-Fi power in 0.25 dBm (8 = 2 dBm, the lowest; config version 8 on). The read-back can come before the button has applied it; read again | switching modes for comparisons |
 | `cmd.py <name> <hex>` | writes any command (op byte first, `design/ble-protocol.md`) | general |
 | `usbdbg.py <name> [sub [args hex]]` | op 26 and characteristic 11: the USB block's state (pad, pulls, clock, whether the PC is sending frames) and setting its parts one by one | finding what brings back a port the PC marked as failed, without a replug |
