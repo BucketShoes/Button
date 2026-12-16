@@ -105,6 +105,8 @@ static uint8_t s_xch5_park;
 //    time as far apart in frequency as it can: found by a search over these rounds (2026-12-17). Odd counts: at least
 //    6 apart at 5 nodes, 4 at 7, 3 at 9, 2 at 11 and 13 (6 at once in 13 channels: as far as they go). Even counts
 //    are worse (1 apart from 8 up): the centre node runs with every other at some point, so it can't be clear of all.
+// (2026-12-17, overnight crash test of skip and fail-faster: channels always the plan, no stagger; by slot % 4:
+//  skip (slot % 2) and the deadline (XCH6_DEADLINE_MS[(slot / 2) % 2]: 85 ms, or 70, failing faster).)
 //  stagger ((slot / 2) % 2): 0 every pair of a round calls at its start; 1 odd pairs (by place in the round) call
 //    XCH6_STAGGER_MS later, so neighbouring channels don't burst together.
 //  skip ((slot / 4) % 2): 1 a call more than XCH6_SKIP_MS past its planned time isn't made (never a session ended:
@@ -119,6 +121,8 @@ static const uint8_t XCH6_PLAN[14][13] = {
     [10] = {1, 12, 9, 7, 2, 13, 11, 8, 3, 5}, [11] = {1, 12, 9, 7, 4, 2, 13, 11, 8, 5, 3},
     [12] = {8, 6, 4, 13, 11, 9, 7, 5, 3, 12, 10, 1}, [13] = {9, 11, 13, 2, 4, 6, 8, 10, 12, 1, 3, 5, 7}};
 static uint8_t s_xch6_chans, s_xch6_stag, s_xch6_skip, s_xch6_home;
+static int16_t s_deadline = XCH3_DEADLINE_MS;  // (FTM_XCH 6: this window's, XCH6_DEADLINE_MS by slot)
+static const int16_t XCH6_DEADLINE_MS[2] = {85, 70};
 static uint8_t xch6_home(int k, int n)
 {
     if (s_xch6_chans == 0 || n < 2 || n > 13 || k >= n) return 1;  // (over 13: not planned yet)
@@ -679,9 +683,10 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             s_xch5_park = XCH5_PARK[slot & 1];
             s_xch5_round = XCH5_ROUND_MS[(slot >> 1) & 1];
             if (FTM_XCH == 6) {
-                s_xch6_chans = (uint8_t)(slot % 2);
-                s_xch6_stag = (uint8_t)((slot / 2) % 2);
-                s_xch6_skip = (uint8_t)((slot / 4) % 2);
+                s_xch6_chans = 1;
+                s_xch6_stag = 0;
+                s_xch6_skip = (uint8_t)(slot % 2);
+                s_deadline = XCH6_DEADLINE_MS[(slot / 2) % 2];
                 s_xch5_park = XCH6_PARK;
                 s_xch5_round = XCH6_ROUND_MS;
             }
@@ -738,9 +743,9 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             for (int k = 0; k < s_recolor_n && o < (int)sizeof sched - 20; k++)
                 o += snprintf(sched + o, sizeof sched - o, " recolour@%d->ch%u", s_recolor_at[k], s_recolor_ch[k]);
             if (FTM_XCH == 6)
-                ESP_LOGI(TAG, "slot %llu schedule (channels %s, stagger %d ms, skip %s; home %u, park %u):%s",
+                ESP_LOGI(TAG, "slot %llu schedule (channels %s, stagger %d ms, skip %s, deadline %d ms; home %u, park %u):%s",
                          (unsigned long long)slot, s_xch6_chans == 0 ? "all 1" : "planned",
-                         s_xch6_stag ? XCH6_STAGGER_MS : 0, s_xch6_skip ? "on" : "off", s_xch6_home, s_xch6_chans ? s_xch6_home : s_xch5_park,
+                         s_xch6_stag ? XCH6_STAGGER_MS : 0, s_xch6_skip ? "on" : "off", s_deadline, s_xch6_home, s_xch6_chans ? s_xch6_home : s_xch5_park,
                          o ? sched : " none");
             else if (FTM_XCH == 5)
                 ESP_LOGI(TAG, "slot %llu schedule (park channel %u, rounds of %d ms):%s", (unsigned long long)slot,
@@ -788,7 +793,7 @@ static void all_next(bool cut)
 // FTM_XCH 3: end a session past its deadline; change colour on time.
 static void xch3_tick(int64_t net_ms)
 {
-    if (s_sess == SESS_RUNNING && s_call_at >= 0 && s_ended_at < 0 && net_ms >= s_win + s_call_at + XCH3_DEADLINE_MS) {
+    if (s_sess == SESS_RUNNING && s_call_at >= 0 && s_ended_at < 0 && net_ms >= s_win + s_call_at + s_deadline) {
         esp_wifi_ftm_end_session();
         s_ended_at = (int32_t)(net_ms - s_win);
         ESP_LOGI(TAG, "slot %llu all: #%d to %04X ended at its deadline (%d ms after the call)", (unsigned long long)s_slot,
@@ -1031,7 +1036,7 @@ int32_t ftm_wake_in(int64_t net_ms)
     }
     if (FTM_XCH >= 3 && s_win) {
         if (s_sess == SESS_RUNNING && s_call_at >= 0) {
-            int64_t d = s_ended_at >= 0 ? s_win + s_ended_at + XCH3_ENDED_MS : s_win + s_call_at + XCH3_DEADLINE_MS;
+            int64_t d = s_ended_at >= 0 ? s_win + s_ended_at + XCH3_ENDED_MS : s_win + s_call_at + s_deadline;
             if (d < t) t = d;
         }
         if (s_recolor_i < s_recolor_n && s_win + s_recolor_at[s_recolor_i] < t && !(FTM_XCH >= 5 && s_sess == SESS_RUNNING))
