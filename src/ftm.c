@@ -46,7 +46,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 7             // (test build, 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#define FTM_XCH 7             // (test build; 8: free-running, built with -DFTM_XCH=8), 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
 #endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
                               // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
@@ -140,6 +140,29 @@ static const int16_t XCH6_DEADLINE_MS[2] = {85, 70};
 #define XCH7_JIT_MS 60
 static const uint8_t XCH7_SEP[4] = {0, 0, 1, 5};
 static uint8_t s_xch7_kind;
+// FTM_XCH 8 (2026-12-17): free-running round robin, for any number of nodes. Each window the node list is put in a
+// fresh random order (seeded by the slot, so every node gets the same one); places in it give the home channels
+// (XCH6_PLAN; above 13 nodes they repeat) and the circle-method rounds (FTM_XCH 5's, both ways). A node's initiating
+// rounds come in runs (consecutive rounds as initiator). By slot % 3:
+//  0 lockstep: every call at its round's planned time (rounds of XCH8_ROUND_MS), the baseline;
+//  1 free-running: a run's first call at its planned time, each next one as soon as the last has reported (the waits
+//    after a failure and an ended session stay);
+//  2 free-running, with a role guard: a session is not started if it can't be done (XCH8_NEED_MS) before this
+//    node's next responding round starts; that target is skipped for this window.
+// Homes never move up to 13 nodes. Above, a node whose target shares its home moves its own AP to a park channel
+// (6 above the target's) just before the call, and back home after it.
+#define XCH8_FIRST_MS 60
+#define XCH8_ROUND_MS 100
+#define XCH8_CALL_MS 5
+#define XCH8_NEED_MS 45       // a full burst reports 31-39 ms after the call
+static uint8_t s_xch8_mode, s_xch8_home;
+static bool s_order_first[32];        // FTM_XCH 8: the first call of a run (made at its planned time)
+static int16_t s_order_due[32];       // FTM_XCH 8: when this node next responds, after zero (its run's end)
+static uint8_t xch8_home(int k, int n)
+{
+    if (n < 2) return 1;
+    return n <= 13 ? XCH6_PLAN[n][k] : XCH6_PLAN[13][k % 13];
+}
 static uint8_t xch6_home(int k, int n)
 {
     if (s_xch6_chans == 0 || n < 2 || n > 13 || k >= n) return 1;  // (over 13: not planned yet)
@@ -209,6 +232,7 @@ static volatile uint32_t s_sta_ev, s_ap_ev;  // local ms of IDF's STA_START / AP
 static uint16_t s_list_sum;  // the node list's sum, to log it when it changes
 static uint16_t s_order[MAX_NODES];  // FTM_ALL: this window's responders in this node's order
 _Static_assert(sizeof s_order_ch == MAX_NODES, "s_order_ch: one per node");
+_Static_assert(sizeof s_order_first == MAX_NODES && sizeof s_order_due == 2 * MAX_NODES, "FTM_XCH 8: one per node");
 static int s_order_n, s_oi;          // how many, and the one being ranged now
 
 
@@ -745,6 +769,62 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
                 }
             s_ap_ch = first;  // (the first round's colour: from the start)
         }
+        if (FTM_XCH == 8) {
+            uint16_t pl[MAX_NODES];
+            memcpy(pl, ids, sizeof pl[0] * n);
+            uint32_t x = (uint32_t)(slot * 2654435761u) ^ 0x9e3779b9u;  // (xorshift from the slot: the same on every node)
+            for (int k = n - 1; k > 0; k--) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                int j = (int)(x % (uint32_t)(k + 1));
+                uint16_t t = pl[k];
+                pl[k] = pl[j];
+                pl[j] = t;
+            }
+            int me_k = 0;
+            for (int k = 0; k < n; k++)
+                if (pl[k] == s_me) me_k = k;
+            int m = n + (n & 1);
+            s_xch8_mode = (uint8_t)(slot % 3);
+            s_xch8_home = xch8_home(me_k, n);
+            s_order_n = 0;
+            s_recolor_n = s_recolor_i = 0;
+            bool prev_init = false;
+            int open = 0;  // (this run's first entry)
+            for (int st = 0; st < 2 * (m - 1); st++) {
+                int pass = st / (m - 1), r = st % (m - 1);
+                int t = XCH8_FIRST_MS + st * XCH8_ROUND_MS, partner = -1;
+                bool init = false;
+                for (int i = 0; i < m / 2; i++) {
+                    int a = i == 0 ? m - 1 : (r + i) % (m - 1);
+                    int b = i == 0 ? r : (r - i + (m - 1)) % (m - 1);
+                    if (a == me_k || b == me_k) {
+                        partner = a == me_k ? b : a;
+                        init = (a == me_k) ^ (pass == 1);
+                    }
+                }
+                if (partner >= n) partner = -1;
+                bool ini = partner >= 0 && init;
+                if (ini && s_order_n < MAX_NODES) {
+                    if (!prev_init) open = s_order_n;
+                    s_order_first[s_order_n] = !prev_init;
+                    s_order_ch[s_order_n] = xch8_home(partner, n);
+                    s_order_at[s_order_n] = (int16_t)(t + XCH8_CALL_MS);
+                    s_order_due[s_order_n] = INT16_MAX;
+                    s_order[s_order_n++] = pl[partner];
+                }
+                if (!ini && partner >= 0)  // (a responding round: the run before it must be done by then)
+                    for (int k = open; k < s_order_n; k++)
+                        if (s_order_due[k] == INT16_MAX) s_order_due[k] = (int16_t)t;
+                if (partner >= 0) prev_init = ini;  // (a bye, odd n: the run goes on through it)
+            }
+            s_ap_ch = s_xch8_home;
+            char perm[MAX_NODES * 5 + 1] = "";
+            for (int k = 0; k < n; k++) snprintf(perm + 5 * k, 6, " %04X", pl[k]);
+            ESP_LOGI(TAG, "slot %llu free-run (mode %s): places%s; home %u", (unsigned long long)slot,
+                     s_xch8_mode == 0 ? "lockstep" : s_xch8_mode == 1 ? "free" : "free, role guard", perm, s_xch8_home);
+        }
         if (FTM_XCH == 7) {
             int me_k = 0;
             for (int k = 0; k < n; k++)
@@ -852,6 +932,14 @@ static void all_next(bool cut)
              (unsigned long long)s_slot, s_oi + 1, s_resp, s_mode, (long)s_call_at, (long)s_res_at,
              cut ? "cut off, " : "status ", cut ? 0 : s_res_status);
     bool bad = s_res_status != FTM_STATUS_SUCCESS;  // (no result: ended at the deadline, failed, or no report)
+    if (FTM_XCH == 8 && s_ap_ch != s_xch8_home) {  // (parked for a target on its home channel: back home)
+        wifi_config_t c;
+        esp_wifi_get_config(WIFI_IF_AP, &c);
+        c.ap.channel = s_xch8_home;
+        esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &c);
+        ESP_LOGI(TAG, "slot %llu back home to channel %u (%s)", (unsigned long long)s_slot, s_xch8_home, esp_err_to_name(e));
+        s_ap_ch = s_xch8_home;
+    }
     s_call_at = s_res_at = -1;
     s_res_status = 0xFF;
     s_ended_at = -1;
@@ -860,6 +948,8 @@ static void all_next(bool cut)
         s_mode = ALL_VARIANT >= 0 ? ALL_VARIANT : (uint8_t)(esp_random() % 3);
         s_code = (uint8_t)(3 | s_mode << 2 | 0x10 | (s_oi & 7) << 5);
         s_call_ms = FTM_XCH >= 3 ? s_order_at[s_oi] : since_w0(ms_now()) + VAR_MS[s_var][1];  // (the wait after the get: this window's variant)
+        if (FTM_XCH == 8 && s_xch8_mode && !s_order_first[s_oi]) s_call_ms = since_w0(ms_now());  // (free-running: at once)
+        if (FTM_XCH == 8 && s_xch8_mode && s_order_first[s_oi] && s_call_ms < since_w0(ms_now())) s_call_ms = since_w0(ms_now());
         if (FTM_XCH && bad && s_call_ms < since_w0(ms_now()) + BAD_WAIT_MS) s_call_ms = since_w0(ms_now()) + BAD_WAIT_MS;
         s_sess = SESS_WAIT;
     } else {
@@ -961,6 +1051,27 @@ static void win_end(void)
 
 static void call(void)
 {
+    if (FTM_XCH == 8 && s_xch8_mode == 2 && since_w0(ms_now()) + XCH8_NEED_MS > s_order_due[s_oi]) {
+        ESP_LOGI(TAG, "slot %llu all: #%d to %04X skipped: at %ld ms, it couldn't be done by %d ms (responding then)",
+                 (unsigned long long)s_slot, s_oi + 1, s_order[s_oi], (long)since_w0(ms_now()), s_order_due[s_oi]);
+        if (++s_oi < s_order_n) {
+            s_resp = s_order[s_oi];
+            s_call_ms = s_order_first[s_oi] && s_order_at[s_oi] > since_w0(ms_now()) ? s_order_at[s_oi] : since_w0(ms_now());
+            s_sess = SESS_WAIT;
+        } else s_sess = SESS_NONE;
+        return;
+    }
+    if (FTM_XCH == 8 && s_order_ch[s_oi] == s_ap_ch) {  // (above 13 nodes: the target shares this node's home)
+        wifi_config_t c;
+        esp_wifi_get_config(WIFI_IF_AP, &c);
+        c.ap.channel = (uint8_t)((s_order_ch[s_oi] + 5) % 13 + 1);
+        esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &c);
+        ESP_LOGI(TAG, "slot %llu parked on channel %u for %04X on %u (%s)", (unsigned long long)s_slot, c.ap.channel,
+                 s_order[s_oi], s_order_ch[s_oi], esp_err_to_name(e));
+        s_ap_ch = c.ap.channel;
+        s_call_ms = since_w0(ms_now()) + 3;  // (the move takes about 2 ms)
+        return;  // (still waiting: called on a later pass)
+    }
     if (FTM_XCH == 6 && s_xch6_skip && since_w0(ms_now()) - s_order_at[s_oi] > XCH6_SKIP_MS) {
         ESP_LOGI(TAG, "slot %llu all: #%d to %04X skipped, %ld ms past its planned %d ms", (unsigned long long)s_slot,
                  s_oi + 1, s_order[s_oi], (long)(since_w0(ms_now()) - s_order_at[s_oi]), s_order_at[s_oi]);
