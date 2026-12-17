@@ -1053,6 +1053,41 @@ const timeline = {
       for (const [o, list] of this.ev) if (list.some(e => this.isAdminEv(e))) this.admins.add(o);
     } catch (e) { console.warn("timeline:", e); }
   },
+  // The page of 3509d2df4c (2026-12-17, reverted the same day) kept the timeline in IndexedDB (database
+  // "timeline", store "ev": per origin, [t, type, Uint8Array]) and removed the localStorage copy. Read back in on
+  // every load, merged with what's here (sorted, the cap applied); the IndexedDB copy is left as it is.
+  async recoverIdb() {
+    if (!window.indexedDB) return;
+    try {
+      if (indexedDB.databases && !(await indexedDB.databases()).some(d => d.name === "timeline")) return;
+      const db = await new Promise((ok, fail) => {
+        const r = indexedDB.open("timeline");
+        r.onupgradeneeded = () => r.transaction.abort();  // (it isn't there: don't make one)
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => fail(r.error);
+      });
+      if (!db.objectStoreNames.contains("ev")) return db.close();
+      const got = await new Promise((ok, fail) => {
+        const out = [], r = db.transaction("ev").objectStore("ev").openCursor();
+        r.onsuccess = () => { const c = r.result; if (!c) return ok(out); out.push([+c.key, c.value]); c.continue(); };
+        r.onerror = () => fail(r.error);
+      });
+      db.close();
+      let added = 0;
+      for (const [o, list] of got) {
+        const cur = this.ev.get(o) || [];
+        const all = cur.concat(list.map(([t, type, d]) => ({ t, type, d: d instanceof Uint8Array ? d : Uint8Array.from(d) })))
+          .sort((a, b) => a.t - b.t).filter((e, i, a) => !i || a[i - 1].t !== e.t);
+        if (all.length > TL_MAX_PER_BUTTON) all.splice(0, all.length - TL_MAX_PER_BUTTON);
+        if (all.length === cur.length) continue;
+        added += all.length - cur.length;
+        this.ev.set(o, all);
+        this.dirty.add(o);
+        if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
+      }
+      if (added) { console.info(`timeline: ${added} events read back from IndexedDB`); this.saveSoon(); this.changed(); }
+    } catch (e) { console.warn("timeline (IndexedDB copy):", e); }
+  },
   saveSoon() {
     if (this.saveTimer || !this.persist) return;
     this.saveTimer = setTimeout(() => {
@@ -2384,7 +2419,7 @@ document.querySelector("#install a").addEventListener("click", async e => {
 });
 // The timeline (the demo's network time starts again with each load: it keeps nothing).
 timeline.persist = !new URLSearchParams(location.search).has("demo");
-if (timeline.persist) timeline.load();
+if (timeline.persist) { timeline.load(); timeline.recoverIdb(); }
 document.getElementById("tl-d").addEventListener("toggle", () => timeline.render());
 document.getElementById("tl-list-d").addEventListener("toggle", () => timeline.render());
 document.getElementById("tl-clear").addEventListener("click", () => {

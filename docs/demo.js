@@ -477,7 +477,7 @@
             for (const [o] of log) evPos.set(o, evHave.get(o) || 0);
             evReady = true;
           }
-        } else if (type === F_SLOGREQ) {
+        } else if (typeof F_SLOGREQ !== "undefined" && type === F_SLOGREQ) {  // (slog.js loads after this)
           // A made-up scan log (src/slog.c): a few sectors of seconds with this button's devices in them.
           if (!demoLog) demoLog = makeLog(sim.id);
           const op = v.getUint8(6), i32le = x => [x & 255, x >> 8 & 255, x >> 16 & 255, x >>> 24];
