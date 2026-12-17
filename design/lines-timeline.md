@@ -131,7 +131,7 @@ items replaced.
   shows at once. Older ones follow by themselves, newest first: whenever a link becomes the page's active one it
   asks that button for the last hour, then the 2 h before that, 4 h and so on, a window at a time, back to where its
   copy is already complete, or until the button says it holds nothing older (`design/ble-protocol.md`,
-  "Backfill"). The button sends them only while the link is idle. Complete: up to a minute before now while a
+  "Backfill"). The button sends them when live has nothing for that link, up to 3 frames in flight on it (of the link's 4). Complete: up to a minute before now while a
   finished download's link is still the active one and up, saved with the events; cut off part-way, the next link
   starts again from now. The Get buttons it replaced never brought much: a start point could only be one of the
   last 8 snapshots remembered per origin (hours back), and the one cursor going back held up the live events

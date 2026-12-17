@@ -28,7 +28,7 @@ static const char *TAG = "mesh";
 //              each origin's latest snapshot; 1: everything), whatever this page said it has. The live cursor
 //              goes back for it: pages from before 2026-12-17 (Get the last hour, Get everything)
 //   BACKFILL   (phones) u32 from, u32 to (network ms, low 32 bits; from 1: from the start; 0: stop): the
-//              events in that window, on a cursor of its own that sends only when the link is idle. (button to
+//              events in that window, on a cursor of its own that sends when live has nothing, up to 3 in flight. (button to
 //              page) u8 255 done and u8 1 if anything older is held (0: nothing), or 254 stopped
 // Event payload: u8 type and its data (a snapshot's starts with the high 40 bits of its time). Per origin,
 // in time order: each link reads them from the timeline ring with its own cursor (see "events" below).
@@ -458,8 +458,8 @@ static void on_logreq(link_t *l, const uint8_t *p, size_t n)
 // ---- a page's backfill ---------------------------------------------------------------
 // Older events for a page, one time window at a time as the page asks (newest first: it asks for the last hour,
 // then the hours before that, back to what it already has), on a cursor of its own: a frame of it goes only when
-// the link is idle (the live cursor has nothing to send and nothing is queued on the link), so it never holds up
-// a live frame, or anything else for the page. Each item carries its own time (a snapshot's whole, the rest as the
+// the live cursor has nothing to send, and while fewer than 3 frames are in flight on the link (the link's stream
+// cap is 4: one is always left for live and the rest). Each item carries its own time (a snapshot's whole, the rest as the
 // low 32 bits, which the page places within 24 days of the last one it has from that origin), so the two cursors'
 // items can arrive mixed. It reads from a snapshot at or before the window's start for every origin (tlog_from)
 // up to where the log ended when asked, and sends what's in the window. Held only while it runs.
@@ -560,11 +560,14 @@ static int bf_fill(bf_t *B, fb_t *f)
     return n;
 }
 
-// Its frame, when the live cursor had nothing for this link: only while nothing is queued on it.
+// Its frame, when the live cursor had nothing for this link, while fewer than BF_INFLIGHT_MAX frames are in flight on
+// it (of any kind: the link's stream cap is 4, so live and the rest always have one; a frame or two of scan reports
+// or a heartbeat no longer hold it back, as "nothing in flight" did: about a third of its speed, 2026-12-17).
+#define BF_INFLIGHT_MAX 3
 static void bf_send(link_t *l)
 {
     bf_t *B = s_bf[l - s_l];
-    if (!B || B->end || ble_link_inflight(l->conn) > 0) return;
+    if (!B || B->end || ble_link_inflight(l->conn) >= BF_INFLIGHT_MAX) return;
     fb_t f;
     fb_start(&f, F_ITEMS, ble_frame_max(l->conn));
     static tlog_cur_t undo;  // (static: big; the game loop is the only caller)

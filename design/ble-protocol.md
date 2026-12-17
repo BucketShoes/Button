@@ -275,8 +275,9 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 - **Backfill** (phones only, from 2026-12-17): u32 from, u32 to (network ms, low 32 bits; from 1: from the start of
   the log; from 0: stop). The events in that window, read from each origin's snapshot at or before `from` (the oldest
   record held when that snapshot isn't among the few remembered per origin) to where the log ended when asked, on a
-  cursor of its own: a frame of it goes only when the link is idle (the live cursor has nothing to send and nothing
-  is queued on the link), so it never holds up a live frame. Items as live ones (a snapshot carries its whole time,
+  cursor of its own: a frame of it goes only when the live cursor has nothing to send, and while fewer than 3 frames
+  of any kind are in flight on that link (its stream cap is 4, so one is always left for live and the rest; "nothing
+  in flight" ran it at about a third of its speed). Items as live ones (a snapshot carries its whole time,
   the rest the low 32 bits, placed within 24 days of the last one the page has from that origin), so the two
   cursors' items can arrive mixed. The button sends back u8 255 and u8 1 when the window is done and it holds
   something older (0: nothing older), or u8 254 when stopped. Dropped when the link goes or turns passive. Only
