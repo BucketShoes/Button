@@ -403,7 +403,12 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
     hold_scan(true);
     uint16_t pl[MAX_NODES];  // (the order: a shuffle by xorshift from the slot, the same on every node)
     memcpy(pl, ids, sizeof pl[0] * n);
-    uint32_t x = (uint32_t)(slot * 2654435761u) ^ 0x9e3779b9u;
+    uint32_t x = (uint32_t)(slot ^ slot >> 32);  // (murmur3's finaliser first: xorshift alone from consecutive
+    x ^= x >> 16;                                 //  slots repeated the last order half as often again as chance)
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
     for (int k = n - 1; k > 0; k--) {
         x ^= x << 13;
         x ^= x >> 17;
