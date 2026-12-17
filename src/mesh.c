@@ -23,11 +23,8 @@ static const char *TAG = "mesh";
 //   HEARTBEAT  u32 hash of the sender's event list (0 to phones)
 //   EVSUM      u8 flags (bit0 first part, bit1 last part), entries: u16 origin, u32 low bits of the newest
 //              event time held (0 none)
-//   LOGREQ     (phones) u32: nonzero, the backfill again, everything held (after Clear); 0: stop it. (buttons,
-//              to the page) u8 the backfill's progress: 0-100 %, 255 done, 254 stopped. The backfill (what the
-//              page hasn't got from before its live start) starts by itself when a page link becomes active, on
-//              a second cursor sent only when the live one has nothing. (Until 2026-12-17 the page asked for it,
-//              by a time, and the one cursor went back: live events waited behind the whole log.)
+//   LOGREQ     (phones) u32 network ms: send the log from each origin's snapshot at or before it (0: from
+//              each origin's latest snapshot; 1: everything), whatever this page said it has
 // Event payload: u8 type and its data (a snapshot's starts with the high 40 bits of its time). Per origin,
 // in time order: each link reads them from the timeline ring with its own cursor (see "events" below).
 // A page sends its own events (origin: the page) the same way: each frame starts with the newest of its
@@ -332,10 +329,7 @@ static int64_t ev_pos(ev_link_t *E, int s, uint16_t id)
 // than every origin's latest snapshot, so every origin's records can be placed in time from there. A
 // button's catch-up goes back EV_CAP at most. first: a new link (else it goes back only for an origin
 // the cursor has already sent past that the peer turns out not to have). req: a page asked for the log
-// from `from` (-1: everything), whatever it has (serial "c" only, for buttons). A page's live cursor starts every
-// origin at its latest snapshot: its current state comes first, at once, and what it hasn't got from before that
-// comes by the backfill (bf_begin), behind it. A button's starts at the snapshot at or before what the peer has
-// (its oldest, for an origin the peer has nothing of).
+// from `from` (0: from the latest snapshots), whatever it has.
 static void ev_plan(link_t *l, bool first, bool req, int64_t from)
 {
     ev_link_t *E = ev_of(l);
@@ -346,15 +340,12 @@ static void ev_plan(link_t *l, bool first, bool req, int64_t from)
         int64_t newest;
         if (!tlog_origin(s, &id, &newest)) continue;
         int64_t pos = ev_pos(E, s, id);
-        if (req) {
-            pos = E->pos[s] = E->passed[s] = 0;
-            E->contig &= ~(1ULL << s);  // (nothing of it is in sequence for the page until its snapshot)
-        }
+        if (req) pos = E->pos[s] = E->passed[s] = 0;
         bool need = newest > pos && !(l->kind == K_BUTTON && id == l->peer);
         if (!need) E->contig |= 1ULL << s;  // up to date: whatever comes next is next for it
         if (need && !req && !first && pos < E->passed[s]) back = true;
         uint32_t a = req ? (from < 0 ? tlog_start(s, 0, false) : tlog_start(s, from, from == 0))
-                   : need && !phone ? tlog_start(s, pos, false) : tlog_start(s, 0, true);
+                   : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
         if (a && a < start) start = a;
     }
     if (!back) return;
@@ -420,8 +411,6 @@ void mesh_pretend_behind(void)
     }
 }
 
-static void bf_begin(link_t *l, bool all);
-
 static void on_evsum(link_t *l, const uint8_t *p, size_t n)
 {
     if (n < 1) return;
@@ -448,165 +437,16 @@ static void on_evsum(link_t *l, const uint8_t *p, size_t n)
         ev_pos(E, s, id);
         E->pos[s] = 0;
     }
-    bool first = !E->ready;
-    ev_plan(l, first, false, 0);
+    ev_plan(l, !E->ready, false, 0);
     E->ready = true;
-    if (first && l->kind == K_ADMIN) bf_begin(l, false);
 }
 
-// A page's backfill: what it hasn't got from before its live cursor's start, on a cursor of its own (a few, shared
-// by the phone links), sent only when the link's live cursor has nothing to send. It starts by itself whenever a page
-// link becomes active (its event list says what it has), and again from a time when the page asks (LOGREQ). Each item
-// carries its own time (a snapshot's whole, the rest as the low 32 bits next to what the page already has, which
-// places it within 24 days), so it can come between live ones. A note every BF_NOTE_MS says how far it has got.
-#define BF_MAX 2
-#define BF_NOTE_MS 2000
-enum { BF_DONE = 255, BF_STOPPED = 254 };
-typedef struct {
-    bool used, on;
-    uint8_t link;      // s_l index
-    uint8_t end;       // the note still to send when it's over
-    uint32_t begin, stop, last_note;
-    tlog_cur_t cur;
-    uint16_t id[TLOG_ORIGINS];
-    int64_t have[TLOG_ORIGINS];  // per tlog slot: the page has up to here (an origin's older records aren't sent)
-} bf_t;
-static bf_t s_bf[BF_MAX];
-static uint8_t s_bf_wait[MAX_LINKS];  // per link: 1, one is wanted (all in use): from what the page has; 2: everything
-
-static bf_t *bf_of(const link_t *l)
-{
-    for (int k = 0; k < BF_MAX; k++)
-        if (s_bf[k].used && s_bf[k].link == l - s_l) return &s_bf[k];
-    return NULL;
-}
-
-static bool bf_note(link_t *l, uint8_t v)
-{
-    fb_t f;
-    fb_start(&f, F_LOGREQ, 16);
-    f.b[HDR] = v;
-    f.n = HDR + 1;
-    return fb_send_ctl(l, &f);
-}
-
-static uint8_t bf_pct(const bf_t *B)
-{
-    if (B->stop <= B->begin || B->cur.addr >= B->stop) return 100;
-    return (uint8_t)((uint64_t)(B->cur.addr - B->begin) * 100 / (B->stop - B->begin));
-}
-
-// Over (done or stopped): its last note, then the slot is free; tried again each tick until it goes.
-static void bf_finish(link_t *l, bf_t *B, uint8_t why)
-{
-    B->on = false;
-    B->end = why;
-    ESP_LOGI(TAG, "conn %d: backfill %s", l->conn, why == BF_DONE ? "done" : "stopped");
-    if (bf_note(l, why)) B->used = false;
-}
-
-// Starts one (replacing this link's own, if it has one). all: everything held, whatever the page said it has
-// (a page that asks); else from each origin's snapshot at or before what the page has (its oldest, for an origin it
-// has nothing of), up to where the ring's tail is now. Nothing to send: none. No slot free: waits for one.
-static void bf_begin(link_t *l, bool all)
-{
-    int li = (int)(l - s_l);
-    ev_link_t *E = ev_of(l);
-    bf_t *B = bf_of(l);
-    for (int k = 0; k < BF_MAX && !B; k++)
-        if (!s_bf[k].used) B = &s_bf[k];
-    if (!B) {
-        s_bf_wait[li] = all ? 2 : 1;
-        return;
-    }
-    s_bf_wait[li] = 0;
-    memset(B, 0, sizeof *B);
-    uint32_t start = UINT32_MAX;
-    for (int s = 0; s < TLOG_ORIGINS; s++) {
-        uint16_t id;
-        int64_t newest;
-        if (!tlog_origin(s, &id, &newest)) continue;
-        int64_t have = all ? 0 : ev_pos(E, s, id);
-        if (newest <= have) continue;
-        B->id[s] = id;
-        B->have[s] = have;
-        uint32_t a = tlog_start(s, have, false);  // (at or before it; nothing: the oldest held)
-        if (a && a < start) start = a;
-    }
-    uint32_t tail = tlog_tail();
-    if (start >= tail) {  // (the page has it all)
-        bf_note(l, BF_DONE);
-        return;
-    }
-    B->used = B->on = true;
-    B->link = (uint8_t)li;
-    B->begin = start;
-    B->stop = tail;
-    B->last_note = s_now - BF_NOTE_MS;  // (a note at once: the page knows it started)
-    tlog_cur_init(&B->cur, start);
-    ESP_LOGI(TAG, "conn %d: backfill from %lu to %lu%s", l->conn, (unsigned long)start, (unsigned long)tail,
-             all ? ", everything" : "");
-}
-
-static void bf_tick(link_t *l)
-{
-    bf_t *B = bf_of(l);
-    if (!B) {
-        uint8_t w = s_bf_wait[l - s_l];
-        if (w && ev_of(l)->ready) bf_begin(l, w == 2);
-        return;
-    }
-    if (!B->on) {
-        if (bf_note(l, B->end)) B->used = false;
-    } else if (s_now - B->last_note >= BF_NOTE_MS && bf_note(l, bf_pct(B))) {
-        B->last_note = s_now;
-    }
-}
-
-static void bf_drop(const link_t *l)  // (the link gone, or no longer the page's active one)
-{
-    bf_t *B = bf_of(l);
-    if (B) B->used = false;
-    s_bf_wait[l - s_l] = 0;
-}
-
-// LOGREQ from a page: u32 nonzero, everything again from the start (after Clear); 0: stop (the page's own).
 static void on_logreq(link_t *l, const uint8_t *p, size_t n)
 {
     if (l->kind != K_ADMIN) return;
-    uint32_t v = n >= 4 ? rd32(p) : 0;
-    bf_t *B = bf_of(l);
-    if (v) bf_begin(l, true);
-    else if (B && B->on) bf_finish(l, B, BF_STOPPED);
-    else s_bf_wait[l - s_l] = 0;
-}
-
-// The backfill's events into the frame (any origin's, placed by the cursor: one it can't place yet, before that
-// origin's first snapshot from where it started, isn't sent).
-static int bf_fill(bf_t *B, fb_t *f)
-{
-    int n = 0;
-    for (int k = 0; k < EV_SCAN && n < EV_PER_FRAME && B->cur.addr < B->stop; k++) {
-        uint32_t at = B->cur.addr;
-        tlog_rec_t r;
-        if (!tlog_read(&B->cur, &r)) break;
-        if (!r.t) continue;
-        int sl = tlog_slot(r.origin);
-        if (sl < 0 || B->id[sl] != r.origin || r.t <= B->have[sl]) continue;  // (one the page has, or didn't need)
-        uint8_t b[EV_ITEM_MAX];
-        int bn = 0;
-        b[bn++] = r.type;
-        if (r.type == TLOG_SNAP)
-            for (int k2 = 0; k2 < 5; k2++) b[bn++] = (uint8_t)((r.t >> 24) >> (8 * k2));
-        memcpy(b + bn, r.pl, r.n);
-        bn += r.n;
-        if (!fb_item(f, r.origin, S_EV, (uint32_t)r.t, b, (uint8_t)bn)) {
-            B->cur.addr = at;
-            break;
-        }
-        n++;
-    }
-    return n;
+    uint32_t from = n >= 4 ? rd32(p) : 0;  // (1: everything)
+    ev_plan(l, true, true, from == 1 ? -1 : from ? widen(mesh_net_ms64(), from) : 0);
+    ev_of(l)->ready = true;
 }
 
 // The time an event item stands for (0: can't be placed); moves p past the type (and a snapshot's time).
@@ -723,20 +563,8 @@ static void send_data(link_t *l)
     static tlog_cur_t undo;  // (static: big; the game loop is the only caller)
     ev_sent_t ev[EV_PER_FRAME];
     undo = E->cur;
-    int n_ev = E->cur.addr < tlog_tail() ? ev_fill(l, &f, ev) : 0;
-    if (!n_ev) {
-        // Live has nothing (or went over records the peer has): a frame of the page's backfill, if it has one.
-        bf_t *B = l->kind == K_ADMIN && E->cur.addr >= tlog_tail() ? bf_of(l) : NULL;
-        if (!B || !B->on) return;
-        undo = B->cur;
-        if (!bf_fill(B, &f)) {
-            if (B->cur.addr >= B->stop) bf_finish(l, B, BF_DONE);
-            return;
-        }
-        if (!fb_send(l, &f)) B->cur = undo;
-        else l->last_data = s_now;
-        return;
-    }
+    int n_ev = ev_fill(l, &f, ev);
+    if (!n_ev) return;  // (nothing to send: the cursor went over records the peer has)
     if (!fb_send(l, &f)) {
         E->cur = undo;
         return;
@@ -755,10 +583,7 @@ static bool link_has_data(const link_t *l)
     if (l->kind == K_ADMIN && !l->active) return false;
     if (l->kind != K_BUTTON && l->kind != K_ADMIN) return false;
     const ev_link_t *E = &s_ev[l - s_l];
-    if (!E->ready) return false;
-    if (E->cur.addr < tlog_tail()) return true;
-    const bf_t *B = l->kind == K_ADMIN ? bf_of(l) : NULL;
-    return B && B->on;
+    return E->ready && E->cur.addr < tlog_tail();
 }
 
 // ---- scan reports ---------------------------------------------------------------------
@@ -1180,10 +1005,7 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
         l->ready = true;
         l->active = active;
         if (active != was) ESP_LOGI(TAG, "conn %d: phone %04X, %s", l->conn, id, active ? "active" : "passive");
-        if (!active) {
-            s_ev[l - s_l].ready = false;  // until it's active again and says what it has
-            bf_drop(l);
-        }
+        if (!active) s_ev[l - s_l].ready = false;  // until it's active again and says what it has
     } else {
         return;
     }
@@ -1333,7 +1155,6 @@ void mesh_tick(uint32_t now)
         } else if (e.kind == BLE_EV_DOWN) {
             if (l->kind) ESP_LOGI(TAG, "conn %d: %s %04X gone", l->conn, l->kind == K_BUTTON ? "button" : "phone", l->peer);
             scan_link_down((int)(l - s_l));
-            bf_drop(l);
             l->used = false;
         } else {
             on_frame(l, e.data, e.len);
@@ -1361,7 +1182,7 @@ void mesh_tick(uint32_t now)
         if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;
         if (now - l->last_data >= gap && link_has_data(l)) send_data(l);
         if (now - s_sl[k].last >= gap) send_scan(l);  // (events first: they're what the game runs on)
-        if (l->kind == K_ADMIN) send_names(l), send_ranges(l), send_slog(l), bf_tick(l);
+        if (l->kind == K_ADMIN) send_names(l), send_ranges(l), send_slog(l);
         if (now - l->last_hb >= HB_MS) send_heartbeat(l);
     }
 }

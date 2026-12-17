@@ -239,19 +239,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   be missing. Buttons send it once when a link comes up (and again after a heartbeat mismatch); a page sends it
   whenever it makes a link active, and gets events only after that. From then on each side sends the other whatever
   it has that's newer, oldest first.
-- **Log request and backfill** (pages): a page's events come in two streams on its link. Live, from each origin's
-  latest snapshot, so the page shows the network's current state at once; and a backfill, what the page hasn't got
-  from before that, sent only when live has nothing to send. The backfill starts by itself when a page makes a
-  link active, from each origin's snapshot at or before the time the page listed for it (its oldest held, for an
-  origin not listed), up to where the log ended then, skipping what the page listed as having. A page lists how
-  far its copy is complete, not its newest event: up to its newest when a backfill finished, then on with that
-  link's events while it stays active; so an interrupted backfill carries on where it was, and hours missed in the
-  middle are filled. A button runs two backfills at a time (a third waits). Each item carries its own time (a
-  snapshot's whole; others as the low 32 bits, placed next to the last one from that origin, within 24 days), so
-  the two streams' items can come in any order. Page to button: u32, nonzero for everything held again, whatever
-  the page has (after Clear), 0 to stop. Button to page: u8, the backfill's progress every 2 s, 0–100 %, then 255
-  done (also sent when there's nothing to fill) or 254 stopped. (Until 2026-12-17: the page asked, by a time, and
-  the one cursor went back to it, so live events waited behind the whole log.)
+- **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
 - **Scan reports:** report items, each starting with its own length, as many as fit: `u8 len` (the bytes after it),
   `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8` kind and names (bits
   0–4 the number of names, 5–7 the kind: 3 hits and misses, 1 FTM ranges; 2 and 0 from older buttons).
@@ -287,9 +275,8 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 The payload is u8 type, then its data. The time is the item's version (the low 32 bits of network ms, unique per
 origin); a snapshot's data starts with the high 40 bits of its time, and every other event is placed as the first
 time at or after the one before it from the same origin. So a receiver takes an origin's events only in order, and
-from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to: its
-oldest still held (a button's catch-up goes back 64 KB of the log at most; a page's, its latest, with the rest by
-the backfill). Every button keeps every button's events
+from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to (a
+button's catch-up goes back 64 KB of the log at most). Every button keeps every button's events
 (`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line and the status, so
 it's a whole place to start reading from.
 
