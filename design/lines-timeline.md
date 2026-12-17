@@ -128,12 +128,15 @@ items replaced.
   every path that changes it is covered. A capture implies running and out of any game pause; a win stops it; a
   game resume runs it if it was running.
 - **The page's download** (2026-12-17): live events start at each origin's latest snapshot, so the current state
-  shows at once; whenever a link becomes the page's active one it asks that button for a backfill from where its
-  copy is known to be complete (everything held, the first time), on a second cursor that sends only when live has
-  nothing (`design/ble-protocol.md`, "Backfill"). Complete: up to a minute before the last time a backfill had
-  finished on the active link and it was still up, kept with the events. The Get buttons it replaced never brought
-  much: a start point could only be one of the last 8 snapshots remembered per origin (hours back), and the one
-  cursor going back held up the live events while it ran.
+  shows at once. Older ones follow by themselves, newest first: whenever a link becomes the page's active one it
+  asks that button for the last hour, then the 2 h before that, 4 h and so on, a window at a time, back to where its
+  copy is already complete, or until the button says it holds nothing older (`design/ble-protocol.md`,
+  "Backfill"). The button sends them only while the link is idle. Complete: up to a minute before now while a
+  finished download's link is still the active one and up, saved with the events; cut off part-way, the next link
+  starts again from now. The Get buttons it replaced never brought much: a start point could only be one of the
+  last 8 snapshots remembered per origin (hours back), and the one cursor going back held up the live events
+  while it ran. The page keeps 50,000 events a button in IndexedDB (it was 6000 in localStorage), with Export
+  and Import in the event list to keep a copy elsewhere.
 - **After a power-on**, network time starts from just after the newest event in the log, not 0, so this
   button's events stay in order. The time it was unpowered is lost until it hears a button further ahead.
 - **A network time jump only changes the stamps** used to say when things happened. A button keeps track of

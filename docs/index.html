@@ -363,11 +363,17 @@
       </details>
       <details id="tl-list-d">
         <summary>Event list</summary>
+        <div class="row">
+          <button id="tl-export">Export…</button>
+          <button id="tl-import">Import…</button>
+          <input id="tl-import-f" type="file" accept=".json,application/json" hidden>
+        </div>
         <div id="tl-list" class="tl-list"></div>
       </details>
-      <p class="note">Every button keeps every button's events, so the one you're connected to gives the whole game.
-        Events come in live while you watch; after a gap, the rest since each button's latest snapshot. "Get" asks for older
-        ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
+      <p class="note">Every button keeps every button's events (about two days of them), so the one you're connected to
+        gives the whole game. The current state comes first; older events follow by themselves, newest first, and after a
+        gap the page gets what it missed. Kept on this phone until cleared: Export saves them to a file, Import adds a
+        file's back in. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
   <h3 class="sect" id="det-title" hidden>Each button</h3>
@@ -929,7 +935,7 @@ const net = {
   // that haven't come back yet.
   sendSummary(link) {
     timeline.sendSummary(link);
-    timeline.backfill(link);
+    timeline.histStart(link);
     admin.send(true);
     devices.askNames(link);
     if (typeof map !== "undefined") map.askRanges(link);  // (map.js may still be loading: a reconnect at start)
@@ -1028,11 +1034,29 @@ function frame(type, bodyLen) {
 // ---- the timeline: every button's events ------------------------------------------------
 // The buttons keep everyone's events in a flash log and pass them on in order. Live ones arrive as items
 // (stream 4); after a gap, the button this page is connected to sends what this page doesn't have, from
-// each button's latest snapshot (the whole game state, its settings, line and status) on. Older ones by the
-// backfill, behind them (timeline.backfill). Kept in localStorage. Times are network ms: a snapshot carries all of it, other events the low
-// 32 bits, placed from the one before them from the same origin. Everything shown about a button comes from
-// replaying its events (TL.replay).
-const TL_KEY = "timeline-v2", TL_COMPLETE_KEY = "timeline-complete", TL_MAX_PER_BUTTON = 6000;
+// each button's latest snapshot (the whole game state, its settings, line and status) on, so the page shows the
+// current state at once. Older ones come behind them, newest first (timeline.hist). Times are network ms: a
+// snapshot carries all of it, other events the low 32 bits, placed from the one before them from the same origin.
+// Everything shown about a button comes from replaying its events (TL.replay).
+// Kept in IndexedDB (database "timeline", store "ev": per origin, [t, type, Uint8Array] in time order), up to
+// TL_MAX_PER_BUTTON a button. Until 2026-12-17 it was one localStorage item (6000 events a button); that copy is
+// merged in once and left where it is (TL_MOVED_KEY), so an older page still shows what it had.
+const TL_KEY = "timeline-v2", TL_MOVED_KEY = "timeline-v2-moved", TL_COMPLETE_KEY = "timeline-complete";
+const TL_DB = "timeline", TL_MAX_PER_BUTTON = 50000;
+function tlDb() {
+  return tlDb.p ??= new Promise((ok, fail) => {
+    const r = indexedDB.open(TL_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("ev");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
+// Sorted, one per time, the cap applied (the oldest go).
+function tlMerge(a, b) {
+  const all = a.concat(b).sort((x, y) => x.t - y.t).filter((e, i, l) => !i || l[i - 1].t !== e.t);
+  if (all.length > TL_MAX_PER_BUTTON) all.splice(0, all.length - TL_MAX_PER_BUTTON);
+  return all;
+}
 const timeline = {
   ev: new Map(),   // origin -> [{t, type, d: Uint8Array}], in time order
   ctx: new Map(),  // origin -> time of the last event received (places the next one)
@@ -1040,62 +1064,77 @@ const timeline = {
   fresh: new Set(),   // origins heard of from the network in this session (not just from storage)
   dirty: new Set(),   // origins with new events since they were last replayed
   replays: new Map(), // origin -> TL.replay(...)
+  unsaved: new Set(), // origins with changes not yet in the store
+  saveErr: "",        // the last save's failure, shown by the count ("" once one works)
 
-  load() {
+  // What's kept, merged with anything that came in meanwhile (and the old localStorage copy, once).
+  async load() {
     try { this.complete = +localStorage.getItem(TL_COMPLETE_KEY) || 0; } catch {}
+    const got = new Map();
     try {
-      const j = JSON.parse(localStorage.getItem(TL_KEY) || "null");
-      if (!j) return;
-      for (const [o, list] of Object.entries(j)) {
-        this.ev.set(+o, list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) })));
-        this.dirty.add(+o);
-      }
-      for (const [o, list] of this.ev) if (list.some(e => this.isAdminEv(e))) this.admins.add(o);
-    } catch (e) { console.warn("timeline:", e); }
-  },
-  // The page of 3509d2df4c (2026-12-17, reverted the same day) kept the timeline in IndexedDB (database
-  // "timeline", store "ev": per origin, [t, type, Uint8Array]) and removed the localStorage copy. Read back in on
-  // every load, merged with what's here (sorted, the cap applied); the IndexedDB copy is left as it is.
-  async recoverIdb() {
-    if (!window.indexedDB) return;
-    try {
-      if (indexedDB.databases && !(await indexedDB.databases()).some(d => d.name === "timeline")) return;
-      const db = await new Promise((ok, fail) => {
-        const r = indexedDB.open("timeline");
-        r.onupgradeneeded = () => r.transaction.abort();  // (it isn't there: don't make one)
-        r.onsuccess = () => ok(r.result);
+      const db = await tlDb();
+      await new Promise((ok, fail) => {
+        const r = db.transaction("ev").objectStore("ev").openCursor();
+        r.onsuccess = () => {
+          const c = r.result;
+          if (!c) return ok();
+          got.set(+c.key, c.value.map(([t, type, d]) => ({ t, type, d: d instanceof Uint8Array ? d : Uint8Array.from(d) })));
+          c.continue();
+        };
         r.onerror = () => fail(r.error);
       });
-      if (!db.objectStoreNames.contains("ev")) return db.close();
-      const got = await new Promise((ok, fail) => {
-        const out = [], r = db.transaction("ev").objectStore("ev").openCursor();
-        r.onsuccess = () => { const c = r.result; if (!c) return ok(out); out.push([+c.key, c.value]); c.continue(); };
-        r.onerror = () => fail(r.error);
-      });
-      db.close();
-      let added = 0;
-      for (const [o, list] of got) {
-        const cur = this.ev.get(o) || [];
-        const all = cur.concat(list.map(([t, type, d]) => ({ t, type, d: d instanceof Uint8Array ? d : Uint8Array.from(d) })))
-          .sort((a, b) => a.t - b.t).filter((e, i, a) => !i || a[i - 1].t !== e.t);
-        if (all.length > TL_MAX_PER_BUTTON) all.splice(0, all.length - TL_MAX_PER_BUTTON);
-        if (all.length === cur.length) continue;
-        added += all.length - cur.length;
-        this.ev.set(o, all);
-        this.dirty.add(o);
-        if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
-      }
-      if (added) { console.info(`timeline: ${added} events read back from IndexedDB`); this.saveSoon(); this.changed(); }
-    } catch (e) { console.warn("timeline (IndexedDB copy):", e); }
+    } catch (e) { this.saveErr = "can't open the store: " + (e && e.message); console.warn("timeline:", e); }
+    let old = null;
+    try { if (!localStorage.getItem(TL_MOVED_KEY)) old = JSON.parse(localStorage.getItem(TL_KEY) || "null"); }
+    catch (e) { console.warn("timeline (localStorage copy):", e); }
+    if (old) for (const [o, list] of Object.entries(old)) {
+      got.set(+o, (got.get(+o) || []).concat(list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) }))));
+      this.unsaved.add(+o);
+    }
+    for (const [o, list] of got) {
+      const mine = this.ev.get(o) || [];
+      const all = tlMerge(list, mine);
+      this.ev.set(o, all);
+      this.dirty.add(o);
+      if (mine.length) this.unsaved.add(o);
+      if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
+    }
+    this.loaded = true;
+    await this.save();
+    if (old && !this.saveErr) try { localStorage.setItem(TL_MOVED_KEY, "1"); } catch {}
+    this.changed();
   },
   saveSoon() {
     if (this.saveTimer || !this.persist) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      const j = {};
-      for (const [o, list] of this.ev) j[o] = list.map(e => [e.t, e.type, [...e.d]]);
-      try { localStorage.setItem(TL_KEY, JSON.stringify(j)); this.saveComplete(); } catch (e) { console.warn("timeline save:", e.message); }
-    }, 2000);
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.save(); }, 2000);
+  },
+  // The origins changed since the last save (and how far the copy is complete, once they're in).
+  async save() {
+    if (!this.persist || !this.loaded) return;
+    const os = [...this.unsaved];
+    this.unsaved.clear();
+    try {
+      if (os.length) {
+        const db = await tlDb();
+        await new Promise((ok, fail) => {
+          const tx = db.transaction("ev", "readwrite"), st = tx.objectStore("ev");
+          for (const o of os) {
+            const l = this.ev.get(o);
+            if (l && l.length) st.put(l.map(e => [e.t, e.type, e.d]), o);
+            else st.delete(o);
+          }
+          tx.oncomplete = ok;
+          tx.onerror = tx.onabort = () => fail(tx.error);
+        });
+      }
+      localStorage.setItem(TL_COMPLETE_KEY, String(this.complete));
+      if (this.saveErr) { this.saveErr = ""; this.render(); }
+    } catch (e) {
+      for (const o of os) this.unsaved.add(o);
+      this.saveErr = (e && e.message) || String(e);
+      console.warn("timeline save:", e);
+      this.render();
+    }
   },
   newest(o) { const l = this.ev.get(o); return l && l.length ? l[l.length - 1].t : 0; },
   newestAll() { let n = 0; for (const l of this.ev.values()) if (l.length && l[l.length - 1].t > n) n = l[l.length - 1].t; return n; },
@@ -1105,14 +1144,15 @@ const timeline = {
   insert(origin, t, type, d) {
     let list = this.ev.get(origin);
     if (!list) this.ev.set(origin, list = []);
-    let i = list.length;
-    while (i > 0 && list[i - 1].t > t) i--;
-    if (i > 0 && list[i - 1].t === t) return false;  // have it
+    let lo = 0, hi = list.length;  // (the first one later than t: older ones come in by the history, far back)
+    while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].t > t) hi = m; else lo = m + 1; }
+    if (lo > 0 && list[lo - 1].t === t) return false;  // have it
     const e = { t, type, d };
-    list.splice(i, 0, e);
+    list.splice(lo, 0, e);
     if (list.length > TL_MAX_PER_BUTTON) list.splice(0, list.length - TL_MAX_PER_BUTTON);
     if (this.isAdminEv(e)) this.admins.add(origin);
     this.dirty.add(origin);
+    this.unsaved.add(origin);
     this.saveSoon();
     this.changed();
     return true;
@@ -1136,6 +1176,7 @@ const timeline = {
     this.fresh.add(origin);
     if (origin === net.origin) admin.back(t);
     this.insert(origin, t, type, new Uint8Array(p.buffer, p.byteOffset + off, p.byteLength - off).slice());
+    if (this.hist && this.hist.from === null) this.histNext();  // (waiting for network time: it's known now)
   },
   // This page's own event, shown before it's back from the network.
   addOwn(t, type, body) { this.insert(net.origin, t, type, body.slice()); },
@@ -1181,51 +1222,115 @@ const timeline = {
       i += n; first = false;
     } while (i < all.length);
   },
-  // The rest of the log, behind the live events (which start at each button's latest snapshot): asked for whenever
-  // a link becomes the active one, from where this page's copy is known to be complete (`complete`), or everything
-  // the button holds if that isn't known (or is more than 20 days back: the button places the low 32 bits within
-  // 24 days). Complete: up to a minute before the last time a backfill had finished on the active link and it was
-  // still up, so a page away for hours gets them, and one that was cut off part-way gets the rest. Firmware from
-  // before 2026-12-17 ignores it (and sends no notes: nothing shows).
+  // Older events, behind the live ones (which start at each button's latest snapshot), newest first: the last
+  // hour, then the 2 h before that, 4 h, and so on, one window at a time from the active link, each when the one
+  // before is done, back to where this page's copy is already complete (`complete`), or to the start of the
+  // button's log (it says when there's nothing older), so tonight's events come first and older days last. The
+  // button sends them only while the link is idle. Asked for whenever a link becomes the active one, once network
+  // time is known; only from a button that says it serves them (firmware from 2026-12-17). Complete: up to a minute
+  // before now while a finished history's link is still the active one and up (saved with the events), so a page
+  // away for hours gets what it missed. Cut off part-way: the next link starts again from now.
   complete: 0,
-  fill: null,  // the backfill's progress, 0-100 (null: none running)
-  backfill(link) {
+  hist: null,  // { link, from, to, span, last } (from null: not asked yet)
+  histStart(link) {
     link.complete = false;
-    this.fill = null;
-    const now = net.now64(), c = this.complete;
-    const from = !c || (now !== null && now - c > 20 * 864e5) ? 1 : (c >>> 0) <= 1 ? 2 : c >>> 0;
-    const [f, dv] = frame(F_BACKFILL, 4);
-    dv.setUint32(6, from, true);
-    link.write(f).catch(e => console.warn("backfill:", e.message));
+    this.hist = link.servesHist ? { link, from: null, to: null, span: 3600e3, last: false } : null;
+    this.histNext();
   },
-  // A note from the active link's backfill: 0-100 how far, 255 done, 254 stopped.
-  onBackfill(link, v) {
-    this.fill = v <= 100 ? v : null;
+  histNext() {
+    const h = this.hist, now = net.now64();
+    if (!h || now === null) return;  // (network time not known yet: the tick tries again)
+    if (!h.link.up || net.active !== h.link) { this.hist = null; this.render(); return; }
+    if (h.from === null) h.to = now;
+    else { h.to = h.from; h.span *= 2; }
+    h.from = h.to - h.span;
+    if (this.complete && h.from <= this.complete) { h.from = this.complete; h.last = true; }
+    let from = h.from >>> 0;
+    if (now - h.from > 20 * 864e5) { from = 1; h.last = true; }  // (beyond what the button places: all that's left)
+    else if (from <= 1) from = 2;
+    const [f, dv] = frame(F_BACKFILL, 8);
+    dv.setUint32(6, from, true);
+    dv.setUint32(10, h.to >>> 0, true);
+    h.link.write(f).catch(e => console.warn("history:", e.message));
+    this.render();
+  },
+  // The active link's window ended: 255 done (older: it holds more before it), 254 stopped.
+  onBackfill(link, v, older) {
+    const h = this.hist;
+    if (!h || h.link !== link || h.from === null) return;  // (none asked for on this link)
+    if (v === 255 && !h.last && older) return this.histNext();
+    this.hist = null;
     if (v === 255) { link.complete = true; this.keepComplete(); }
     this.render();
   },
-  // Moved on while the active link's backfill is done and it's still up; written with the events (or alone when
-  // they're all saved), so it never says more than what's kept.
+  // Every 10 s: the history waiting for network time, or cut off; and the copy complete up to now.
   keepComplete() {
+    const h = this.hist;
+    if (h && h.from === null) this.histNext();
+    else if (h && (!h.link.up || net.active !== h.link)) { this.hist = null; this.render(); }
     const l = net.active, now = net.now64();
-    if (l && l.up && l.complete && now !== null && now - 60e3 > this.complete) this.complete = now - 60e3;
-    if (!this.saveTimer) this.saveComplete();
+    if (l && l.up && l.complete && now !== null && now - 60e3 > this.complete) { this.complete = now - 60e3; this.saveSoon(); }
   },
-  saveComplete() {
-    if (!this.persist) return;
-    try { localStorage.setItem(TL_COMPLETE_KEY, String(this.complete)); } catch (e) { console.warn("timeline save:", e.message); }
+  histText() {
+    const h = this.hist;
+    if (!h || h.from === null) return "";
+    const now = net.now64(), d = new Date(Date.now() - ((now ?? h.from) - h.from));
+    const same = d.toDateString() === new Date().toDateString();
+    return ` getting older ones: back to ${same ? "" : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + " "}` +
+      d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   },
   clear() {
-    this.complete = 0;
-    this.fill = null;
-    this.saveComplete();
     this.ev.clear();
     this.ctx.clear();
     this.replays.clear();
     this.admins.clear();
-    try { localStorage.removeItem(TL_KEY); } catch {}
-    if (net.active && net.active.up) this.backfill(net.active);  // (everything the button holds, again)
+    this.unsaved.clear();
+    this.complete = 0;
+    try { localStorage.setItem(TL_COMPLETE_KEY, "0"); localStorage.setItem(TL_MOVED_KEY, "1"); } catch {}
+    tlDb().then(db => db.transaction("ev", "readwrite").objectStore("ev").clear()).catch(e => console.warn("timeline clear:", e));
+    if (net.active && net.active.up) this.histStart(net.active);  // (everything the button holds, again)
     this.render();
+  },
+  // A file of everything kept (to keep it somewhere other than this phone), and one read back in (merged).
+  exportFile() {
+    const ev = {};
+    let n = 0;
+    for (const [o, l] of this.ev) {
+      ev[o] = l.map(e => [e.t, e.type, [...e.d].map(b => b.toString(16).padStart(2, "0")).join("")]);
+      n += l.length;
+    }
+    const blob = new Blob([JSON.stringify({ format: "capture-buttons-timeline", version: 1, exported: new Date().toISOString(), ev })],
+      { type: "application/json" });
+    const a = document.createElement("a"), t = new Date();
+    a.href = URL.createObjectURL(blob);
+    a.download = `timeline-${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}-` +
+      `${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return n;
+  },
+  async importFile(file) {
+    const j = JSON.parse(await file.text());
+    if (!j || j.format !== "capture-buttons-timeline" || !j.ev) throw new Error("not a timeline file from this page");
+    let added = 0;
+    for (const [k, list] of Object.entries(j.ev)) {
+      const o = +k, mine = this.ev.get(o) || [];
+      if (!Number.isInteger(o) || !Array.isArray(list)) continue;
+      const theirs = list.filter(x => Array.isArray(x) && Number.isFinite(x[0]) && Number.isInteger(x[1]) && typeof x[2] === "string")
+        .map(([t, type, hex]) => ({ t, type, d: Uint8Array.from(hex.match(/../g) || [], b => parseInt(b, 16)) }));
+      const all = tlMerge(mine, theirs);
+      if (all.length === mine.length) continue;
+      added += all.length - mine.length;
+      this.ev.set(o, all);
+      this.dirty.add(o);
+      this.unsaved.add(o);
+      if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
+    }
+    this.saveSoon();
+    this.changed();
+    return added;
   },
 
   // ---- text for the event list
@@ -1285,8 +1390,8 @@ const timeline = {
     const box = document.getElementById("tl-list");
     let count = 0;
     for (const list of this.ev.values()) count += list.length;
-    document.getElementById("tl-count").textContent = (count ? `(${count} events)` : "") +
-      (this.fill !== null ? ` getting older ones: ${this.fill}%` : "");
+    document.getElementById("tl-count").textContent = (count ? `(${count} events)` : "") + this.histText() +
+      (this.saveErr ? ` not saved on this phone: ${this.saveErr}` : "");
     if (!box || !document.getElementById("tl-d").open || !document.getElementById("tl-list-d").open) return;
     const all = [];
     for (const [o, list] of this.ev) for (const e of list) all.push([o, e]);
@@ -1699,7 +1804,13 @@ class Link {
     else if (net.off === null) net.clock(dv.getUint32(2, true));
     switch (dv.getUint8(1)) {
       case F_HELLO:
-        if (dv.byteLength >= 10 && dv.getUint8(8) === K_BUTTON) { this.nodeId = dv.getUint16(6, true); timeline.changed(); }
+        if (dv.byteLength >= 10 && dv.getUint8(8) === K_BUTTON) {
+          this.nodeId = dv.getUint16(6, true);
+          const serves = !!(dv.getUint8(9) & 2);  // (it serves the older events: timeline.hist)
+          if (serves && !this.servesHist && net.active === this && !timeline.hist) { this.servesHist = true; timeline.histStart(this); }
+          this.servesHist = serves;
+          timeline.changed();
+        }
         break;
       case F_ITEMS:
         if (this === net.active) net.onItems(dv);
@@ -1718,7 +1829,7 @@ class Link {
         slog.onFrame(this, dv);
         break;
       case F_BACKFILL:
-        if (this === net.active && dv.byteLength >= 7) timeline.onBackfill(this, dv.getUint8(6));
+        if (dv.byteLength >= 7) timeline.onBackfill(this, dv.getUint8(6), dv.byteLength >= 8 && dv.getUint8(7) === 1);
         break;
     }
   }
@@ -2419,9 +2530,22 @@ document.querySelector("#install a").addEventListener("click", async e => {
 });
 // The timeline (the demo's network time starts again with each load: it keeps nothing).
 timeline.persist = !new URLSearchParams(location.search).has("demo");
-if (timeline.persist) { timeline.load(); timeline.recoverIdb(); }
+if (timeline.persist) timeline.load();
+else timeline.loaded = true;
 document.getElementById("tl-d").addEventListener("toggle", () => timeline.render());
 document.getElementById("tl-list-d").addEventListener("toggle", () => timeline.render());
+document.getElementById("tl-export").addEventListener("click", () => {
+  if (!timeline.ev.size) return alert("No events kept on this phone.");
+  timeline.exportFile();
+});
+document.getElementById("tl-import").addEventListener("click", () => document.getElementById("tl-import-f").click());
+document.getElementById("tl-import-f").addEventListener("change", async e => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  try { alert(`${await timeline.importFile(f)} events added from ${f.name}.`); }
+  catch (err) { alert(`Couldn't read ${f.name}: ${err.message}`); }
+});
 document.getElementById("tl-clear").addEventListener("click", () => {
   if (confirm("Clear the timeline kept on this phone? The buttons still have theirs.")) timeline.clear();
 });

@@ -226,7 +226,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
-- **Hello:** u16 node or origin id, u8 kind (1 button, 2 admin), u8 flags (bit0: this admin link is *active*).
+- **Hello:** u16 node or origin id, u8 kind (1 button, 2 admin), u8 flags (bit0: this admin link is *active*; bit1, a button's: it serves a page's backfill, from 2026-12-17).
   A phone sends one after subscribing, and again to switch between active and passive. The button answers with
   its own hello, which tells the phone its node id. Button links exchange hellos too.
 - **Items:** any number of `u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len,
@@ -272,15 +272,16 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   page's one cursor goes back for it, so live events wait behind it. Pages from before 2026-12-17 send it (Get the
   last hour, Get everything); from then, "everything" starts at the oldest record held, not the oldest of the few
   snapshots remembered per origin (which reached only hours back).
-- **Backfill** (phones only, from 2026-12-17): u32 network ms. The log from each origin's snapshot at or before that
-  time (1: everything held), up to where the log ends when it's asked, on a cursor of its own: a frame of it goes
-  only when the live cursor has nothing to send, and only while fewer than 2 frames are queued on the link (the
-  stream may have 4), so a live frame never waits behind more than that. Items as live ones (a snapshot carries its
-  whole time, the rest the low 32 bits, placed within 24 days of the last one the page has from that origin), so the
-  two can arrive mixed. 0 stops it. The button sends back u8, every 2 s, how far it has got (0–100 %), then 255
-  done (also when there was nothing to send) or 254 stopped. Dropped when the link goes or turns passive. A page asks
-  for it each time a link becomes its active one, from where its copy is known to be complete (`docs/index.html`,
-  `timeline.backfill`).
+- **Backfill** (phones only, from 2026-12-17): u32 from, u32 to (network ms, low 32 bits; from 1: from the start of
+  the log; from 0: stop). The events in that window, read from each origin's snapshot at or before `from` (the oldest
+  record held when that snapshot isn't among the few remembered per origin) to where the log ended when asked, on a
+  cursor of its own: a frame of it goes only when the link is idle (the live cursor has nothing to send and nothing
+  is queued on the link), so it never holds up a live frame. Items as live ones (a snapshot carries its whole time,
+  the rest the low 32 bits, placed within 24 days of the last one the page has from that origin), so the two
+  cursors' items can arrive mixed. The button sends back u8 255 and u8 1 when the window is done and it holds
+  something older (0: nothing older), or u8 254 when stopped. Dropped when the link goes or turns passive. Only
+  from a button whose hello has flags bit1. The page asks a window at a time, newest first (`docs/index.html`,
+  `timeline.hist`).
 
 ### Events
 

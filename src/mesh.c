@@ -27,9 +27,9 @@ static const char *TAG = "mesh";
 //   LOGREQ     (phones) u32 network ms: send the log from each origin's snapshot at or before it (0: from
 //              each origin's latest snapshot; 1: everything), whatever this page said it has. The live cursor
 //              goes back for it: pages from before 2026-12-17 (Get the last hour, Get everything)
-//   BACKFILL   (phones) u32 network ms: the log from each origin's snapshot at or before it (1: everything held)
-//              up to where it ends now, on a cursor of its own that sends only when the live one has nothing
-//              (0: stop it). (button to page) u8 how far it has got, every 2 s: 0-100 %, 255 done, 254 stopped
+//   BACKFILL   (phones) u32 from, u32 to (network ms, low 32 bits; from 1: from the start; 0: stop): the
+//              events in that window, on a cursor of its own that sends only when the link is idle. (button to
+//              page) u8 255 done and u8 1 if anything older is held (0: nothing), or 254 stopped
 // Event payload: u8 type and its data (a snapshot's starts with the high 40 bits of its time). Per origin,
 // in time order: each link reads them from the timeline ring with its own cursor (see "events" below).
 // A page sends its own events (origin: the page) the same way: each frame starts with the newest of its
@@ -295,7 +295,7 @@ static void send_hello(link_t *l)
     fb_start(&f, F_HELLO, 32);
     wr16(f.b + HDR, s_me);
     f.b[HDR + 2] = K_BUTTON;
-    f.b[HDR + 3] = 0;
+    f.b[HDR + 3] = 2;  // (bit1: serves a page's backfill; from 2026-12-17)
     f.n = HDR + 4;
     if (fb_send_ctl(l, &f)) l->hello_sent = true;  // (else the tick sends it again: a page needs it to know us)
 }
@@ -456,27 +456,31 @@ static void on_logreq(link_t *l, const uint8_t *p, size_t n)
 }
 
 // ---- a page's backfill ---------------------------------------------------------------
-// What a page asks for from before its live events (which start at each origin's latest snapshot), on a second
-// cursor: a frame of it goes only when the live cursor has nothing to send, and only while fewer than
-// BF_INFLIGHT frames are queued on the link, so a live one never waits behind more than that. Each item carries
-// its own time (a snapshot's whole, the rest as the low 32 bits, which the page places within 24 days of the last
-// one it has from that origin), so the two cursors' items can arrive mixed. Held only while it runs.
-#define BF_INFLIGHT 2
-#define BF_NOTE_MS 2000
+// Older events for a page, one time window at a time as the page asks (newest first: it asks for the last hour,
+// then the hours before that, back to what it already has), on a cursor of its own: a frame of it goes only when
+// the link is idle (the live cursor has nothing to send and nothing is queued on the link), so it never holds up
+// a live frame, or anything else for the page. Each item carries its own time (a snapshot's whole, the rest as the
+// low 32 bits, which the page places within 24 days of the last one it has from that origin), so the two cursors'
+// items can arrive mixed. It reads from a snapshot at or before the window's start for every origin (tlog_from)
+// up to where the log ended when asked, and sends what's in the window. Held only while it runs.
 enum { BF_DONE = 255, BF_STOPPED = 254 };
 typedef struct {
     tlog_cur_t cur;
-    uint32_t begin, stop, last_note;
-    uint8_t end;  // over: the note still to send (0: it's running)
+    uint32_t stop;
+    int64_t from, to;  // the window (from 0: from the start)
+    bool older;        // something older than the window is held (the page asks for the next one back)
+    uint8_t end;       // over: the note still to send (0: it's running)
 } bf_t;
 static bf_t *s_bf[MAX_LINKS];
 
-static bool bf_note(link_t *l, uint8_t v)
+// Its end, to the page: u8 255 done (u8 1: more held before the window; 0: nothing older) or 254 stopped.
+static bool bf_note(link_t *l, const bf_t *B)
 {
     fb_t f;
     fb_start(&f, F_BACKFILL, 16);
-    f.b[HDR] = v;
-    f.n = HDR + 1;
+    f.b[HDR] = B->end;
+    f.b[HDR + 1] = B->older;
+    f.n = HDR + 2;
     return fb_send_ctl(l, &f);
 }
 
@@ -487,19 +491,21 @@ static void bf_free(const link_t *l)
     s_bf[i] = NULL;
 }
 
-// Over: its last note, sent now or by the tick.
+// Over: its note, sent now or by the tick.
 static void bf_end(link_t *l, uint8_t why)
 {
     bf_t *B = s_bf[l - s_l];
-    ESP_LOGI(TAG, "conn %d: backfill %s", l->conn, why == BF_DONE ? "done" : "stopped");
+    ESP_LOGI(TAG, "conn %d: backfill %s%s", l->conn, why == BF_DONE ? "done" : "stopped",
+             why == BF_DONE && B->older ? ", more before it" : "");
     B->end = why;
-    if (bf_note(l, why)) bf_free(l);
+    if (bf_note(l, B)) bf_free(l);
 }
 
+// u32 from, u32 to: network ms, low 32 bits (from 1: from the start of the log); from 0: stop.
 static void on_backfill(link_t *l, const uint8_t *p, size_t n)
 {
-    if (l->kind != K_ADMIN || n < 4) return;
-    uint32_t from = rd32(p);
+    if (l->kind != K_ADMIN || n < 8) return;
+    uint32_t from = rd32(p), to = rd32(p + 4);
     int i = (int)(l - s_l);
     if (!from) {
         if (s_bf[i] && !s_bf[i]->end) bf_end(l, BF_STOPPED);
@@ -511,15 +517,20 @@ static void on_backfill(link_t *l, const uint8_t *p, size_t n)
     }
     bf_t *B = s_bf[i];
     memset(B, 0, sizeof *B);
-    B->begin = tlog_from(from == 1 ? 0 : widen(mesh_net_ms64(), from));
+    int64_t now = mesh_net_ms64();
+    B->from = from == 1 ? 0 : widen(now, from);
+    B->to = widen(now, to);
+    uint32_t begin = tlog_from(B->from);
     B->stop = tlog_tail();
-    B->last_note = s_now - BF_NOTE_MS;  // (its first note at once)
-    tlog_cur_init(&B->cur, B->begin);
-    ESP_LOGI(TAG, "conn %d: backfill from %lu to %lu", l->conn, (unsigned long)B->begin, (unsigned long)B->stop);
-    if (B->begin >= B->stop) bf_end(l, BF_DONE);
+    // Older ones held: before where it reads from (unless that's the start of the log), or met on the way.
+    B->older = B->from && begin > tlog_oldest();
+    tlog_cur_init(&B->cur, begin);
+    ESP_LOGI(TAG, "conn %d: backfill %lld s to %lld s ago, from %lu to %lu", l->conn, (long long)(now - B->from) / 1000,
+             (long long)(now - B->to) / 1000, (unsigned long)begin, (unsigned long)B->stop);
+    if (begin >= B->stop) bf_end(l, BF_DONE);
 }
 
-// A frame of it into f (any origin's records, as the cursor places them: an origin's start from its first snapshot).
+// A frame of it into f: what's in the window, as the cursor places it.
 static int bf_fill(bf_t *B, fb_t *f)
 {
     int n = 0;
@@ -527,7 +538,12 @@ static int bf_fill(bf_t *B, fb_t *f)
         uint32_t at = B->cur.addr;
         tlog_rec_t r;
         if (!tlog_read(&B->cur, &r)) break;
-        if (!r.t) continue;
+        if (!r.t) continue;  // (one the cursor can't place yet: before its origin's first snapshot from here)
+        if (r.t < B->from) {
+            B->older = true;
+            continue;
+        }
+        if (r.t >= B->to) continue;
         uint8_t b[EV_ITEM_MAX];
         int bn = 0;
         b[bn++] = r.type;
@@ -544,11 +560,11 @@ static int bf_fill(bf_t *B, fb_t *f)
     return n;
 }
 
-// Its frame, when the live cursor had nothing for this one.
+// Its frame, when the live cursor had nothing for this link: only while nothing is queued on it.
 static void bf_send(link_t *l)
 {
     bf_t *B = s_bf[l - s_l];
-    if (!B || B->end || ble_link_inflight(l->conn) >= BF_INFLIGHT) return;
+    if (!B || B->end || ble_link_inflight(l->conn) > 0) return;
     fb_t f;
     fb_start(&f, F_ITEMS, ble_frame_max(l->conn));
     static tlog_cur_t undo;  // (static: big; the game loop is the only caller)
@@ -561,17 +577,10 @@ static void bf_send(link_t *l)
     else l->last_data = s_now;
 }
 
-static void bf_tick(link_t *l)
+static void bf_tick(link_t *l)  // (its note, if it couldn't go when it ended)
 {
     bf_t *B = s_bf[l - s_l];
-    if (!B) return;
-    if (B->end) {
-        if (bf_note(l, B->end)) bf_free(l);
-        return;
-    }
-    if (s_now - B->last_note < BF_NOTE_MS) return;
-    uint8_t pct = B->stop > B->begin ? (uint8_t)((uint64_t)(B->cur.addr - B->begin) * 100 / (B->stop - B->begin)) : 100;
-    if (bf_note(l, pct > 100 ? 100 : pct)) B->last_note = s_now;
+    if (B && B->end && bf_note(l, B)) bf_free(l);
 }
 
 // The time an event item stands for (0: can't be placed); moves p past the type (and a snapshot's time).
