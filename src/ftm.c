@@ -46,7 +46,7 @@ static const int16_t SWEEP_CALL_MS[4] = {40, 70, 100, 150};
 #endif
 #ifndef FTM_SPLIT
 #ifndef FTM_XCH
-#define FTM_XCH 7             // (test build; 8: free-running, built with -DFTM_XCH=8), 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
+#define FTM_XCH 8             // (test build; 7: the pairs-at-once and wide-jitter star tests), 2026-12-16) cross channel (IDF: a session off the station's/AP's channel
 #endif                        // is a single burst, ASAP). 1: each window every node's AP on one of XCH_CH (by its place
                               // and the slot), ranging only the nodes on other channels. 2: each window half the nodes
                               // are responders only, AP on channel 11, and the other half initiators, AP on channel 1,
