@@ -329,7 +329,10 @@ static int64_t ev_pos(ev_link_t *E, int s, uint16_t id)
 // than every origin's latest snapshot, so every origin's records can be placed in time from there. A
 // button's catch-up goes back EV_CAP at most. first: a new link (else it goes back only for an origin
 // the cursor has already sent past that the peer turns out not to have). req: a page asked for the log
-// from `from` (0: from the latest snapshots), whatever it has.
+// from `from` (0: from the latest snapshots; -1: everything), whatever it has. An origin the peer has nothing of
+// starts at its oldest snapshot still in the ring: a page gets everything this button holds (before 2026-12-17,
+// only from the latest snapshot: a cleared page, or one whose newest event was older than the ring, got the last
+// half hour or so).
 static void ev_plan(link_t *l, bool first, bool req, int64_t from)
 {
     ev_link_t *E = ev_of(l);
@@ -340,12 +343,15 @@ static void ev_plan(link_t *l, bool first, bool req, int64_t from)
         int64_t newest;
         if (!tlog_origin(s, &id, &newest)) continue;
         int64_t pos = ev_pos(E, s, id);
-        if (req) pos = E->pos[s] = E->passed[s] = 0;
+        if (req) {
+            pos = E->pos[s] = E->passed[s] = 0;
+            E->contig &= ~(1ULL << s);  // (nothing of it is in sequence for the page until its snapshot)
+        }
         bool need = newest > pos && !(l->kind == K_BUTTON && id == l->peer);
         if (!need) E->contig |= 1ULL << s;  // up to date: whatever comes next is next for it
         if (need && !req && !first && pos < E->passed[s]) back = true;
         uint32_t a = req ? (from < 0 ? tlog_start(s, 0, false) : tlog_start(s, from, from == 0))
-                   : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
+                   : need ? tlog_start(s, pos, false) : tlog_start(s, 0, true);
         if (a && a < start) start = a;
     }
     if (!back) return;

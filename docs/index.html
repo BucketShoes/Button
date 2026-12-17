@@ -81,6 +81,7 @@
   .tl-scroll { overflow-x: auto; overflow-y: hidden; }
   .tl-svg { display: block; cursor: crosshair; }
   .tl-ax { fill: var(--muted); font-size: 10px; }
+  .tl-ax.tl-day { fill: var(--text); font-weight: 700; }
   .tl-grid-l { stroke: var(--line); stroke-width: 1; }
   .tl-mk { fill: var(--text); font-size: 12px; }
   .tl-won { opacity: .65; }
@@ -96,7 +97,7 @@
   .tl-sum th, .tl-sum td { padding: 2px 6px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
   .tl-sum td:first-child { text-align: left; }
   .tl-tot td { font-weight: 700; }
-  .tl-row { display: grid; grid-template-columns: 6.5em 7em 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--line); }
+  .tl-row { display: grid; grid-template-columns: 9.5em 7em 1fr; gap: 6px; padding: 2px 0; border-bottom: 1px solid var(--line); }
   .tl-t { color: var(--muted); font-variant-numeric: tabular-nums; }
   #tl-batt { position: relative; }
   .bt-wrap { position: relative; margin: 6px 0; }
@@ -1031,7 +1032,18 @@ function frame(type, bodyLen) {
 // request. Kept in localStorage. Times are network ms: a snapshot carries all of it, other events the low
 // 32 bits, placed from the one before them from the same origin. Everything shown about a button comes from
 // replaying its events (TL.replay).
-const TL_KEY = "timeline-v2", TL_MAX_PER_BUTTON = 6000;
+// Kept in IndexedDB (database "timeline", a record per origin: [t, type, bytes] each). Until 2026-12-17 it was one
+// localStorage item, whose few MB filled at about 25,000 events: saves then failed, and the cap of 6000 a button
+// dropped anything older that came in. A button's ring holds about 4,500 of its own events (2 days).
+const TL_KEY = "timeline-v2", TL_DB = "timeline", TL_MAX_PER_BUTTON = 50000;
+function tlDb() {
+  return tlDb.p ??= new Promise((ok, fail) => {
+    const r = indexedDB.open(TL_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("ev");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
 const timeline = {
   ev: new Map(),   // origin -> [{t, type, d: Uint8Array}], in time order
   ctx: new Map(),  // origin -> time of the last event received (places the next one)
@@ -1040,25 +1052,66 @@ const timeline = {
   dirty: new Set(),   // origins with new events since they were last replayed
   replays: new Map(), // origin -> TL.replay(...)
 
-  load() {
+  unsaved: new Set(),  // origins changed since the last save
+  saveErr: "",
+  // What's kept, merged with anything that came in meanwhile (and the old localStorage copy, moved over once).
+  async load() {
+    const got = new Map();
     try {
-      const j = JSON.parse(localStorage.getItem(TL_KEY) || "null");
-      if (!j) return;
-      for (const [o, list] of Object.entries(j)) {
-        this.ev.set(+o, list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) })));
-        this.dirty.add(+o);
-      }
-      for (const [o, list] of this.ev) if (list.some(e => this.isAdminEv(e))) this.admins.add(o);
-    } catch (e) { console.warn("timeline:", e); }
+      const db = await tlDb();
+      await new Promise((ok, fail) => {
+        const st = db.transaction("ev").objectStore("ev"), r = st.openCursor();
+        r.onsuccess = () => {
+          const c = r.result;
+          if (!c) return ok();
+          got.set(+c.key, c.value.map(([t, type, d]) => ({ t, type, d })));
+          c.continue();
+        };
+        r.onerror = () => fail(r.error);
+      });
+    } catch (e) { this.saveErr = "can't open the store: " + e.message; console.warn("timeline:", e); }
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(TL_KEY) || "null"); } catch (e) { console.warn("timeline (old copy):", e); }
+    if (old) for (const [o, list] of Object.entries(old))
+      got.set(+o, (got.get(+o) || []).concat(list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) }))));
+    for (const [o, list] of got) {
+      const all = list.concat(this.ev.get(o) || []).sort((a, b) => a.t - b.t).filter((e, i, a) => !i || a[i - 1].t !== e.t);
+      if (all.length > TL_MAX_PER_BUTTON) all.splice(0, all.length - TL_MAX_PER_BUTTON);
+      this.ev.set(o, all);
+      this.dirty.add(o);
+      if (old) this.unsaved.add(o);
+      if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
+    }
+    if (old) await this.save().then(() => { if (!this.saveErr) localStorage.removeItem(TL_KEY); });
+    this.changed();
   },
   saveSoon() {
     if (this.saveTimer || !this.persist) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      const j = {};
-      for (const [o, list] of this.ev) j[o] = list.map(e => [e.t, e.type, [...e.d]]);
-      try { localStorage.setItem(TL_KEY, JSON.stringify(j)); } catch (e) { console.warn("timeline save:", e.message); }
-    }, 2000);
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.save(); }, 2000);
+  },
+  async save() {
+    const os = [...this.unsaved];
+    this.unsaved.clear();
+    if (!os.length) return;
+    try {
+      const db = await tlDb();
+      await new Promise((ok, fail) => {
+        const tx = db.transaction("ev", "readwrite"), st = tx.objectStore("ev");
+        for (const o of os) {
+          const l = this.ev.get(o);
+          if (l && l.length) st.put(l.map(e => [e.t, e.type, e.d]), o);
+          else st.delete(o);
+        }
+        tx.oncomplete = ok;
+        tx.onerror = tx.onabort = () => fail(tx.error);
+      });
+      if (this.saveErr) { this.saveErr = ""; this.render(); }
+    } catch (e) {
+      for (const o of os) this.unsaved.add(o);
+      this.saveErr = e.message || String(e);
+      console.warn("timeline save:", e);
+      this.render();
+    }
   },
   newest(o) { const l = this.ev.get(o); return l && l.length ? l[l.length - 1].t : 0; },
   newestAll() { let n = 0; for (const l of this.ev.values()) if (l.length && l[l.length - 1].t > n) n = l[l.length - 1].t; return n; },
@@ -1076,6 +1129,7 @@ const timeline = {
     if (list.length > TL_MAX_PER_BUTTON) list.splice(0, list.length - TL_MAX_PER_BUTTON);
     if (this.isAdminEv(e)) this.admins.add(origin);
     this.dirty.add(origin);
+    this.unsaved.add(origin);
     this.saveSoon();
     this.changed();
     return true;
@@ -1158,7 +1212,9 @@ const timeline = {
     this.ctx.clear();
     this.replays.clear();
     this.admins.clear();
+    this.unsaved.clear();
     try { localStorage.removeItem(TL_KEY); } catch {}
+    tlDb().then(db => db.transaction("ev", "readwrite").objectStore("ev").clear()).catch(e => console.warn("timeline clear:", e));
     this.render();
   },
 
@@ -1219,7 +1275,8 @@ const timeline = {
     const box = document.getElementById("tl-list");
     let count = 0;
     for (const list of this.ev.values()) count += list.length;
-    document.getElementById("tl-count").textContent = count ? `(${count} events)` : "";
+    document.getElementById("tl-count").textContent = (count ? `(${count} events)` : "") +
+      (this.saveErr ? ` not saved on this phone: ${this.saveErr}` : "");
     if (!box || !document.getElementById("tl-d").open || !document.getElementById("tl-list-d").open) return;
     const all = [];
     for (const [o, list] of this.ev) for (const e of list) all.push([o, e]);
@@ -1227,7 +1284,8 @@ const timeline = {
     const now = net.now();
     box.innerHTML = all.slice(0, 300).map(([o, e]) => {
       const name = this.admins.has(o) ? (o === net.origin ? "This page" : `Admin ${hex4(o)}`) : this.name(o);
-      const at = now === null ? "" : new Date(Date.now() - ((now - (e.t >>> 0)) | 0)).toLocaleTimeString();
+      const d = now === null ? null : new Date(Date.now() - ((now - (e.t >>> 0)) | 0));
+      const at = !d ? "" : (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " ") + d.toLocaleTimeString();
       return `<div class="tl-row"><span class="tl-t">${at}</span><span class="tl-b">${escHtml(name)}</span><span>${escHtml(this.text(e, o))}</span></div>`;
     }).join("") || `<p class="note">No events yet.</p>`;
   },

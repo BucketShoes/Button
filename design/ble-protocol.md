@@ -275,8 +275,8 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 The payload is u8 type, then its data. The time is the item's version (the low 32 bits of network ms, unique per
 origin); a snapshot's data starts with the high 40 bits of its time, and every other event is placed as the first
 time at or after the one before it from the same origin. So a receiver takes an origin's events only in order, and
-from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to (a
-button's catch-up goes back 64 KB of the log at most). Every button keeps every button's events
+from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to: its
+oldest still held (a button's catch-up goes back 64 KB of the log at most; a page gets it all). Every button keeps every button's events
 (`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line and the status, so
 it's a whole place to start reading from.
 
