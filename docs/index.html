@@ -81,7 +81,9 @@
   .tl-scroll { overflow-x: auto; overflow-y: hidden; }
   .tl-svg { display: block; cursor: crosshair; }
   .tl-ax { fill: var(--muted); font-size: 10px; }
+  .tl-ax.tl-day { fill: var(--text); font-weight: 600; }
   .tl-grid-l { stroke: var(--line); stroke-width: 1; }
+  .tl-grid-l.tl-day { stroke: var(--muted); }
   .tl-mk { fill: var(--text); font-size: 12px; }
   .tl-won { opacity: .65; }
   .tl-range { fill: #ffffff30; }
@@ -352,8 +354,6 @@
     <details id="tl-d">
       <summary>Timeline <span id="tl-count" class="note"></span></summary>
       <div class="row">
-        <button id="tl-hour">Get the last hour</button>
-        <button id="tl-all">Get everything</button>
         <button id="tl-clear" class="danger">Clear</button>
       </div>
       <div id="tl-view"></div>
@@ -854,7 +854,7 @@ const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 // walking out of its range. What an admin does is an event too, from this page's own origin: sent through the
 // active link and passed on like any other, so it can't be lost or happen twice.
 const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6;
-const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_NAMES2 = 15;  // devices heard (design/trackers.md); 8 (mute) is between buttons
+const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_NAMES2 = 15, F_BACKFILL = 16;  // devices heard (design/trackers.md); 8 (mute) is between buttons
 const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
 const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
@@ -929,6 +929,7 @@ const net = {
   // that haven't come back yet.
   sendSummary(link) {
     timeline.sendSummary(link);
+    timeline.backfill(link);
     admin.send(true);
     devices.askNames(link);
     if (typeof map !== "undefined") map.askRanges(link);  // (map.js may still be loading: a reconnect at start)
@@ -1027,11 +1028,11 @@ function frame(type, bodyLen) {
 // ---- the timeline: every button's events ------------------------------------------------
 // The buttons keep everyone's events in a flash log and pass them on in order. Live ones arrive as items
 // (stream 4); after a gap, the button this page is connected to sends what this page doesn't have, from
-// each button's latest snapshot (the whole game state, its settings, line and status) on. Older ones on
-// request. Kept in localStorage. Times are network ms: a snapshot carries all of it, other events the low
+// each button's latest snapshot (the whole game state, its settings, line and status) on. Older ones by the
+// backfill, behind them (timeline.backfill). Kept in localStorage. Times are network ms: a snapshot carries all of it, other events the low
 // 32 bits, placed from the one before them from the same origin. Everything shown about a button comes from
 // replaying its events (TL.replay).
-const TL_KEY = "timeline-v2", TL_MAX_PER_BUTTON = 6000;
+const TL_KEY = "timeline-v2", TL_COMPLETE_KEY = "timeline-complete", TL_MAX_PER_BUTTON = 6000;
 const timeline = {
   ev: new Map(),   // origin -> [{t, type, d: Uint8Array}], in time order
   ctx: new Map(),  // origin -> time of the last event received (places the next one)
@@ -1041,6 +1042,7 @@ const timeline = {
   replays: new Map(), // origin -> TL.replay(...)
 
   load() {
+    try { this.complete = +localStorage.getItem(TL_COMPLETE_KEY) || 0; } catch {}
     try {
       const j = JSON.parse(localStorage.getItem(TL_KEY) || "null");
       if (!j) return;
@@ -1057,7 +1059,7 @@ const timeline = {
       this.saveTimer = null;
       const j = {};
       for (const [o, list] of this.ev) j[o] = list.map(e => [e.t, e.type, [...e.d]]);
-      try { localStorage.setItem(TL_KEY, JSON.stringify(j)); } catch (e) { console.warn("timeline save:", e.message); }
+      try { localStorage.setItem(TL_KEY, JSON.stringify(j)); this.saveComplete(); } catch (e) { console.warn("timeline save:", e.message); }
     }, 2000);
   },
   newest(o) { const l = this.ev.get(o); return l && l.length ? l[l.length - 1].t : 0; },
@@ -1144,21 +1146,50 @@ const timeline = {
       i += n; first = false;
     } while (i < all.length);
   },
-  // Older events: from msAgo back (0: everything the button has).
-  request(msAgo) {
-    const link = net.active && net.active.up ? net.active : null;
-    if (!link || net.now() === null) return alert("Not connected to any button.");
-    const [f, dv] = frame(F_LOGREQ, 4);
-    dv.setUint32(6, msAgo ? (net.now() - msAgo) >>> 0 || 2 : 1, true);
-    this.ctx.clear();
-    link.write(f).catch(e => alert("That didn't reach the button: " + e.message));
+  // The rest of the log, behind the live events (which start at each button's latest snapshot): asked for whenever
+  // a link becomes the active one, from where this page's copy is known to be complete (`complete`), or everything
+  // the button holds if that isn't known (or is more than 20 days back: the button places the low 32 bits within
+  // 24 days). Complete: up to a minute before the last time a backfill had finished on the active link and it was
+  // still up, so a page away for hours gets them, and one that was cut off part-way gets the rest. Firmware from
+  // before 2026-12-17 ignores it (and sends no notes: nothing shows).
+  complete: 0,
+  fill: null,  // the backfill's progress, 0-100 (null: none running)
+  backfill(link) {
+    link.complete = false;
+    this.fill = null;
+    const now = net.now64(), c = this.complete;
+    const from = !c || (now !== null && now - c > 20 * 864e5) ? 1 : (c >>> 0) <= 1 ? 2 : c >>> 0;
+    const [f, dv] = frame(F_BACKFILL, 4);
+    dv.setUint32(6, from, true);
+    link.write(f).catch(e => console.warn("backfill:", e.message));
+  },
+  // A note from the active link's backfill: 0-100 how far, 255 done, 254 stopped.
+  onBackfill(link, v) {
+    this.fill = v <= 100 ? v : null;
+    if (v === 255) { link.complete = true; this.keepComplete(); }
+    this.render();
+  },
+  // Moved on while the active link's backfill is done and it's still up; written with the events (or alone when
+  // they're all saved), so it never says more than what's kept.
+  keepComplete() {
+    const l = net.active, now = net.now64();
+    if (l && l.up && l.complete && now !== null && now - 60e3 > this.complete) this.complete = now - 60e3;
+    if (!this.saveTimer) this.saveComplete();
+  },
+  saveComplete() {
+    if (!this.persist) return;
+    try { localStorage.setItem(TL_COMPLETE_KEY, String(this.complete)); } catch (e) { console.warn("timeline save:", e.message); }
   },
   clear() {
+    this.complete = 0;
+    this.fill = null;
+    this.saveComplete();
     this.ev.clear();
     this.ctx.clear();
     this.replays.clear();
     this.admins.clear();
     try { localStorage.removeItem(TL_KEY); } catch {}
+    if (net.active && net.active.up) this.backfill(net.active);  // (everything the button holds, again)
     this.render();
   },
 
@@ -1219,7 +1250,8 @@ const timeline = {
     const box = document.getElementById("tl-list");
     let count = 0;
     for (const list of this.ev.values()) count += list.length;
-    document.getElementById("tl-count").textContent = count ? `(${count} events)` : "";
+    document.getElementById("tl-count").textContent = (count ? `(${count} events)` : "") +
+      (this.fill !== null ? ` getting older ones: ${this.fill}%` : "");
     if (!box || !document.getElementById("tl-d").open || !document.getElementById("tl-list-d").open) return;
     const all = [];
     for (const [o, list] of this.ev) for (const e of list) all.push([o, e]);
@@ -1649,6 +1681,9 @@ class Link {
         break;
       case F_SLOG:
         slog.onFrame(this, dv);
+        break;
+      case F_BACKFILL:
+        if (this === net.active && dv.byteLength >= 7) timeline.onBackfill(this, dv.getUint8(6));
         break;
     }
   }
@@ -2295,6 +2330,7 @@ function tick() {
   for (const b of all) { b.now(); b.render(); }
 }
 setInterval(tick, 200);
+setInterval(() => timeline.keepComplete(), 10000);
 setInterval(() => net.links.forEach(l => l.readLink()), 5000);  // RSSI changes; PHY and interval settle after connect
 tick();
 // Keep the screen on while the page is in front (on by default; the choice is remembered).
@@ -2351,8 +2387,6 @@ timeline.persist = !new URLSearchParams(location.search).has("demo");
 if (timeline.persist) timeline.load();
 document.getElementById("tl-d").addEventListener("toggle", () => timeline.render());
 document.getElementById("tl-list-d").addEventListener("toggle", () => timeline.render());
-document.getElementById("tl-hour").addEventListener("click", () => timeline.request(3600 * 1000));
-document.getElementById("tl-all").addEventListener("click", () => timeline.request(0));
 document.getElementById("tl-clear").addEventListener("click", () => {
   if (confirm("Clear the timeline kept on this phone? The buttons still have theirs.")) timeline.clear();
 });

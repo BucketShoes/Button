@@ -139,6 +139,24 @@ uint32_t tlog_start(int slot, int64_t after, bool latest)
     return best ? best : first;
 }
 
+uint32_t tlog_from(int64_t t)
+{
+    uint32_t oldest = tlog_oldest(), start = UINT32_MAX;
+    if (t <= 0) return oldest;
+    for (int i = 0; i < TLOG_ORIGINS; i++) {
+        const origin_t *o = &s_o[i];
+        if (!o->id || o->newest <= t) continue;  // (nothing of it after t)
+        uint32_t best = 0;
+        int64_t best_t = -1;
+        for (int k = 0; k < o->n_snap; k++)
+            if (o->snap[k].addr >= oldest && o->snap[k].t <= t && o->snap[k].t > best_t)
+                best = o->snap[k].addr, best_t = o->snap[k].t;
+        if (!best) return oldest;  // (its snapshot at or before t isn't among those remembered: from the start)
+        if (best < start) start = best;
+    }
+    return start == UINT32_MAX ? tlog_tail() : start;
+}
+
 // ---- reading ----------------------------------------------------------------------
 
 static int64_t place(int64_t ctx, uint32_t low)

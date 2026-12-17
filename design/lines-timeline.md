@@ -100,7 +100,8 @@ items replaced.
   resume, win, win undone. Then hold started, hold released (with the held time: "released at 2.3 s"), power,
   start (boot), time jumped. A settings change is a snapshot, with no detail of the settings.
 - **Page:** events heard live go into the timeline, so someone watching never needs a download. Otherwise the page
-  gets everything since each button's latest snapshot, with buttons to get the last hour, or everything.
+  gets everything since each button's latest snapshot, with buttons to get the last hour, or everything. (From
+  2026-12-17 the rest comes by itself, behind the live events, instead of by the buttons: "As built".)
 - **Rewind** is mostly the page: pause all, set every button to the state at the chosen point, resume all at once.
   The setting shows in the timeline as admin changes: owners, clocks, line lockouts and running. Settings like
   colours and idle times are left alone. Everything is still logged.
@@ -126,6 +127,13 @@ items replaced.
 - **Events** (`src/main.c`, "timeline"): most come from comparing the game state with what was last logged, so
   every path that changes it is covered. A capture implies running and out of any game pause; a win stops it; a
   game resume runs it if it was running.
+- **The page's download** (2026-12-17): live events start at each origin's latest snapshot, so the current state
+  shows at once; whenever a link becomes the page's active one it asks that button for a backfill from where its
+  copy is known to be complete (everything held, the first time), on a second cursor that sends only when live has
+  nothing (`design/ble-protocol.md`, "Backfill"). Complete: up to a minute before the last time a backfill had
+  finished on the active link and it was still up, kept with the events. The Get buttons it replaced never brought
+  much: a start point could only be one of the last 8 snapshots remembered per origin (hours back), and the one
+  cursor going back held up the live events while it ran.
 - **After a power-on**, network time starts from just after the newest event in the log, not 0, so this
   button's events stay in order. The time it was unpowered is lost until it hears a button further ahead.
 - **A network time jump only changes the stamps** used to say when things happened. A button keeps track of

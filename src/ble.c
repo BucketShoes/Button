@@ -1415,6 +1415,8 @@ static int link_inflight(uint16_t h)
 #define LINK_INFLIGHT_CONTROL 8
 #define TX_INFLIGHT_CONTROL   18
 #define CONTROL_SMALL_MAX     64
+int ble_link_inflight(uint16_t conn) { return link_inflight(conn); }
+
 int ble_tx_inflight(void)
 {
     int n = 0;

@@ -27,6 +27,12 @@
   // ---- time: positions are network ms as of now, with each button's later jumps taken out (TL, in index.html)
   const now64 = () => TL.nowPos();
   const wall = (pos, nowPos) => new Date(Date.now() - (nowPos - pos));
+  const DAY = 864e5;
+  // "Thu 10" (with month: "Thu 10 Dec"), in the phone's language (built up: some locales put the day first).
+  const dayText = (d, month) => `${d.toLocaleDateString([], { weekday: "short" })} ${d.getDate()}` +
+    (month ? ` ${d.toLocaleDateString([], { month: "short" })}` : "");
+  // A moment in words: its time, with the day when it isn't today.
+  const when = d => (d.toDateString() === new Date().toDateString() ? "" : dayText(d, true) + " ") + d.toLocaleTimeString();
   const stateAt = TL.stateAt;
 
   function build() {
@@ -87,8 +93,8 @@
     return c ? c.colour[team] : team === 0 ? "#9600ff" : "#ffaa00";
   };
 
-  // What's drawn runs from tonight's (or all) start to now; the span is how much of it fits the width (scrolled).
-  // fit: all of it (and at least an hour).
+  // What's drawn runs from the first event to now (see render); the span is how much of it fits the width
+  // (scrolled). fit: tonight's or all of it (and at least an hour).
   function fit(from) {
     const B = view.built;
     view.from = from;
@@ -111,12 +117,14 @@
     const B = view.built;
     if (!B.rows.length) { svg.innerHTML = ""; names.innerHTML = ""; info.innerHTML = view.infoHtml = ""; document.getElementById("tl-span").textContent = ""; return; }
     if (!view.span) fit("tonight");
+    // What's being looked at stays where it is on the screen when it's drawn again (unless following now).
+    const mid = view.scale && !view.follow ? view.t0 + (scroll.scrollLeft + scroll.clientWidth / 2) / view.scale : null;
+    const anchor = view.centre ?? mid;
     view.t1 = B.nowPos;
-    view.t0 = Math.min(view.from === "all" ? B.first : B.tonight, view.t1 - view.span);
-    if (view.cursor !== null) view.t0 = Math.min(view.t0, view.cursor);
-    if (view.start !== null) view.t0 = Math.min(view.t0, view.start);
-    // Zoomed far in on a long night: draw at most 150 screens' worth back from what's being looked at.
-    const near = Math.min(view.cursor ?? view.t1, view.start ?? view.t1, view.centre ?? view.t1);
+    // From the first event, so scrolling reaches all of it; zoomed far in, at most 150 screens' worth back from
+    // what's being looked at, drawn again further back when it's scrolled near that edge (the scroll listener).
+    view.t0 = Math.min(B.first, view.t1 - view.span);
+    const near = Math.min(view.cursor ?? view.t1, view.start ?? view.t1, anchor ?? view.t1);
     view.t0 = Math.max(view.t0, near - 150 * view.span);
     view.scale = Math.max(200, scroll.clientWidth - 2) / view.span;
     legend();
@@ -131,15 +139,28 @@
       return `url(#${id})`;
     };
 
-    // Axis: wall-clock ticks, about 80 px apart.
-    const steps = [1e3, 5e3, 15e3, 6e4, 3e5, 6e5, 9e5, 18e5, 36e5, 72e5, 108e5, 216e5];
+    // Axis: local-time ticks at least 80 px apart, counted from each local midnight (days by the calendar). A tick
+    // at midnight, and every tick a day or more apart, is the date.
+    const steps = [1e3, 5e3, 15e3, 6e4, 3e5, 6e5, 9e5, 18e5, 36e5, 72e5, 108e5, 216e5, 432e5, DAY, 2 * DAY, 7 * DAY, 14 * DAY];
     const step = steps.find(s => s * view.scale >= 80) || steps[steps.length - 1];
-    const wall0 = wall(view.t0, B.nowPos).getTime(), off = view.t0 - wall0;
-    for (let w = Math.ceil(wall0 / step) * step; w + off <= view.t1; w += step) {
+    const wall0 = wall(view.t0, B.nowPos).getTime(), off = view.t0 - wall0, wEnd = view.t1 - off;
+    const ticks = [], d = new Date(wall0);
+    d.setHours(0, 0, 0, 0);
+    if (step >= DAY) {
+      for (; d.getTime() <= wEnd; d.setDate(d.getDate() + step / DAY)) if (d.getTime() >= wall0) ticks.push(d.getTime());
+    } else {
+      for (; d.getTime() <= wEnd; d.setDate(d.getDate() + 1)) {
+        const m = d.getTime(), next = new Date(d);
+        next.setDate(next.getDate() + 1);
+        for (let w = m + Math.ceil(Math.max(0, wall0 - m) / step) * step; w < next.getTime() && w <= wEnd; w += step) ticks.push(w);
+      }
+    }
+    for (const w of ticks) {
       const px = x(w + off), dt = new Date(w);
-      const lab = step < 6e4 ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-        : dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      out.push(`<line x1="${px}" y1="${AXIS - 4}" x2="${px}" y2="${H}" class="tl-grid-l"/><text x="${px + 2}" y="${AXIS - 7}" class="tl-ax">${lab}</text>`);
+      const day = step >= DAY || (dt.getHours() === 0 && dt.getMinutes() === 0 && dt.getSeconds() === 0);
+      const lab = day ? dayText(dt, step >= DAY)
+        : dt.toLocaleTimeString([], step < 6e4 ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+      out.push(`<line x1="${px}" y1="${AXIS - 4}" x2="${px}" y2="${H}" class="tl-grid-l${day ? " tl-day" : ""}"/><text x="${px + 2}" y="${AXIS - 7}" class="tl-ax${day ? " tl-day" : ""}">${lab}</text>`);
     }
 
     // Who's winning: buttons held per team, stacked (team 1 from the top, team 2 from the bottom).
@@ -208,12 +229,18 @@
     svg.innerHTML = `<defs>${[...defs.values()].join("")}</defs>${out.join("")}`;
     names.innerHTML = `<div style="height:${AXIS}px"></div><div class="tl-nm note" style="height:${STRIP}px">held</div>` +
       B.rows.map(r => `<div class="tl-nm" style="height:${ROW}px" title="${escHtml(r.name)}">${escHtml(r.name)}</div>`).join("");
-    scroll.scrollLeft = view.centre !== null && view.centre !== undefined ? x(view.centre) - scroll.clientWidth / 2 : view.follow ? W : keep;
+    scroll.scrollLeft = anchor !== null && anchor !== undefined ? x(anchor) - scroll.clientWidth / 2 : view.follow ? W : keep;
     view.centre = null;
-    const span = view.span;
-    document.getElementById("tl-span").textContent =
-      `${span >= 36e5 ? (span / 36e5).toFixed(1) + " h" : Math.round(span / 6e4) + " min"} shown`;
+    spanText();
     renderInfo();
+  }
+  // How much is shown, and the day in the middle of the screen.
+  function spanText() {
+    const B = view.built, span = view.span;
+    if (!B || !view.scale) return;
+    const mid = wall(view.t0 + (scroll.scrollLeft + scroll.clientWidth / 2) / view.scale, B.nowPos);
+    document.getElementById("tl-span").textContent =
+      `${span >= 2 * DAY ? (span / DAY).toFixed(1) + " days" : span >= 36e5 ? (span / 36e5).toFixed(1) + " h" : Math.round(span / 6e4) + " min"} shown, ${dayText(mid, true)}`;
   }
 
   // ---- the moment tapped, and the round
@@ -230,7 +257,7 @@
       const lab = ms => ms < 60e3 ? `${ms / 1000} s` : ms < 3600e3 ? `${ms / 60e3} min` : `${ms / 3600e3} h`;
       parts.push(`<div class="row tl-seek"><button data-s="prev" title="The event before">◀ event</button>
         <button data-s="${-big}">−${lab(big)}</button><button data-s="${-small}">−${lab(small)}</button>
-        <b>${wall(p, B.nowPos).toLocaleTimeString()}</b>
+        <b>${when(wall(p, B.nowPos))}</b>
         <button data-s="${small}">+${lab(small)}</button><button data-s="${big}">+${lab(big)}</button>
         <button data-s="next" title="The event after">event ▶</button></div>
         <div class="row"><button data-r="start">Round starts here</button><button data-r="end">Round ends here</button>
@@ -246,7 +273,7 @@
     }
     if (view.start !== null || view.end !== null) {
       const a = view.start ?? B.first, b = view.end ?? B.nowPos;
-      parts.push(`<div class="row"><b>Round</b> ${wall(a, B.nowPos).toLocaleTimeString()} – ${wall(b, B.nowPos).toLocaleTimeString()}
+      parts.push(`<div class="row"><b>Round</b> ${when(wall(a, B.nowPos))} – ${when(wall(b, B.nowPos))}
         (${fmtMs(b - a)}) <button data-r="clear">Clear</button></div>` + summary(B, a, b));
     }
     const html = parts.join("");
@@ -298,9 +325,15 @@
     else zoomTo(+z);                           // 1 min, 10 min, 1 h: that much across
     render();
   });
-  // Scrolled back from the right-hand end: stop following now.
+  // Scrolled back from the right-hand end: stop following now. Near the left-hand edge of what's drawn, with
+  // more events before it: drawn again around the middle of the screen (render keeps it where it is).
   scroll.addEventListener("scroll", () => {
     view.follow = scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 4;
+    const B = view.built;
+    if (!B) return;
+    spanText();
+    if (!view.follow && scroll.scrollLeft < scroll.clientWidth && view.t0 > B.first + 1 && !view.more)
+      view.more = setTimeout(() => { view.more = 0; render(); }, 50);
   });
   svg.addEventListener("click", e => {
     const r = svg.getBoundingClientRect();
@@ -339,7 +372,7 @@
       return `${r.name}: ${st}${clk}${lineChange ? (then ? ` (back into line ${lineNo(then.id)}, #${then.index})` : " (out of its line)") : ""}` +
         `${modeChange ? ` (back to ${MODES[s.mode] || s.mode}, counting ${s.up ? "up" : "down"})` : ""}`;
     });
-    if (!confirm(`Rewind every button to ${wall(p, B.nowPos).toLocaleTimeString()}?\n\n${text.join("\n")}` +
+    if (!confirm(`Rewind every button to ${when(wall(p, B.nowPos))}?\n\n${text.join("\n")}` +
       (unknown.length ? `\n\nNot known then, left as they are: ${unknown.join(", ")}` : "") +
       "\n\nThe game is paused first and stays paused: press Resume game when play starts again.")) return;
     // In this order on every button (they're events: none can be lost, and each button takes them in order):

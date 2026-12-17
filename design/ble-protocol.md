@@ -222,7 +222,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges, 13 scan log request, 14 scan log, 15 names with intervals (`design/logging.md`; pages on a direct link only: 13 is u8 0 for the info, or u8 1 and u32 seq for the first sector after it; 14 is u8 0 and the info (u32 epoch, u32 oldest seq, u32 newest seq, u16 sectors, u32 partition bytes), u8 1, u32 seq, u16 offset and a sector's bytes, u8 2, u32 seq, u16 length at its end, or u8 3 for no more) (4 was the summary, no longer used) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges, 13 scan log request, 14 scan log, 15 names with intervals, 16 backfill (`design/logging.md`; pages on a direct link only: 13 is u8 0 for the info, or u8 1 and u32 seq for the first sector after it; 14 is u8 0 and the info (u32 epoch, u32 oldest seq, u32 newest seq, u16 sectors, u32 partition bytes), u8 1, u32 seq, u16 offset and a sector's bytes, u8 2, u32 seq, u16 length at its end, or u8 3 for no more) (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
@@ -268,7 +268,19 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   to the end. (Buttons before 2026-12-09 sent **names** frames (10), with 8-byte records.)
 - **Ranges request** (phones only): the button sends every FTM range it has kept (the latest per pair, its own and from
   the others' items), as **ranges** frames: entries of `u16 from, u16 to, u16 cm, u8 spread, u16 age in seconds`.
-  before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
+  before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has. The
+  page's one cursor goes back for it, so live events wait behind it. Pages from before 2026-12-17 send it (Get the
+  last hour, Get everything); from then, "everything" starts at the oldest record held, not the oldest of the few
+  snapshots remembered per origin (which reached only hours back).
+- **Backfill** (phones only, from 2026-12-17): u32 network ms. The log from each origin's snapshot at or before that
+  time (1: everything held), up to where the log ends when it's asked, on a cursor of its own: a frame of it goes
+  only when the live cursor has nothing to send, and only while fewer than 2 frames are queued on the link (the
+  stream may have 4), so a live frame never waits behind more than that. Items as live ones (a snapshot carries its
+  whole time, the rest the low 32 bits, placed within 24 days of the last one the page has from that origin), so the
+  two can arrive mixed. 0 stops it. The button sends back u8, every 2 s, how far it has got (0–100 %), then 255
+  done (also when there was nothing to send) or 254 stopped. Dropped when the link goes or turns passive. A page asks
+  for it each time a link becomes its active one, from where its copy is known to be complete (`docs/index.html`,
+  `timeline.backfill`).
 
 ### Events
 
