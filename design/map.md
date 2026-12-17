@@ -20,30 +20,47 @@ a line, points by how close it is to each end, the gate blown when the bomb reac
 ## Ranging (src/ftm.c)
 
 FTM measures the round trip of Wi-Fi frames between an initiator (a station) and a responder (an AP with the FTM
-responder on). An AP beacons and takes airtime, and the C6 has one radio for Wi-Fi and BLE, so no node runs its AP
-except for its own short turn, and every node knows when that is without any messages: the turns come from network
-time and a list of nodes every node works out the same way.
+responder on). An AP beacons and takes airtime, and the C6 has one radio for Wi-Fi and BLE, so Wi-Fi runs only in
+short windows, and every node knows when they are and what to do in them without any messages: it all comes from
+network time and a list of nodes every node works out the same way.
 
 - **The list:** every node whose place event says it can range (setting on, with its SoftAP MAC), that isn't known to
   be off (its power events), and that another node lists among its links in its latest status. The last rule leaves
   out buttons from an old log that nobody's linked to any more. In node-id order.
 - **Slots:** back to back on network time from 0, each a Wi-Fi window then 8 s (`SLOT_LISTEN_MS`) of BLE device
-  scanning with Wi-Fi stopped: a tracker advertising every 3.5 s is heard twice between windows. A window is 700 ms
-  plus 100 ms per initiator, in whole scan-log seconds (`SLOG_SEC_MS`, 1 s), so 1 s with 2-4 nodes and a slot is
-  9 s. The window's start ("zero") is a multiple of the slot on network time, so it's also a scan-log second's
-  start: every node in it holds its BLE device scan from zero to the window's end, and the scan log's seconds are
-  each all scanning or all not.
-- **In a window:** one node is the responder and every other node ranges it, all at once. At zero the responder
-  calls `esp_wifi_start()` as an AP only (hidden, channel 11, beacons every 100 TU, FTM responder on) and each
-  initiator `esp_wifi_start()` as a station; each initiator calls `esp_wifi_ftm_initiate_session()` (16 frames) a
-  set time after zero (`FTM_CALL_MS`), or when its station has started if that's later. At the window's end every
-  node ends a session still going (counted as cut off), calls `esp_wifi_stop()` and lets the scan go. A node that
-  comes to a window more than 100 ms after zero (woken late, or the clock jumped) sits it out.
-- **Who responds:** fixed and mobile nodes in turn: even slots the next fixed node (in id order, round and round),
-  odd slots the next mobile node; with only one kind, just those in turn.
-- **The log:** one console line per window per node, every time from zero on its own clock: `esp_wifi_start()`'s
-  own time, IDF's `AP_START` or `STA_START`, the call, the result and its status, the stop and `esp_wifi_stop()`'s
-  own time. Each session's scan-log record has the time from the call to the result.
+  scanning with Wi-Fi stopped: a tracker advertising every 3.5 s is heard twice between windows. A window is 60 ms,
+  the rounds (below) and 100 ms, in whole scan-log seconds (`SLOG_SEC_MS`, 1 s): 1 s with 2-4 nodes, 2 s with 5-10,
+  so a slot is 9 s with up to 4. The window's start ("zero") is a multiple of the slot on network time, so it's also
+  a scan-log second's start: every node in it holds its BLE device scan from zero to the window's end, and the scan
+  log's seconds are each all scanning or all not. A node that comes to a window more than 100 ms after zero (woken
+  late, or the clock jumped) sits it out.
+- **In a window:** every node is an AP (hidden, beacons every 100 TU, FTM responder on) and a station at once, from
+  zero to the window's end, and they range each other in lockstep rounds of 100 ms, every pair both ways: the circle
+  method on the node list put in a fresh random order each window (shuffled from the slot number, so every node has
+  the same order). In a round a node initiates to its partner, responds, or (odd counts) sits it out; with n nodes
+  (n odd: n + 1) there are 2 (n - 1) rounds. Each call is 5 ms into its round, or later if the session before it ran
+  over.
+- **Channels:** each node's AP sits on a home channel, 1, 6 or 11 by its place in the order, and never moves while
+  it may be responding. A session to a responder on another channel than the initiator's own AP is a single burst
+  of 8 frames (IDF's "ASAP"), reported about 35 ms after the call, or 60-80 ms when frames were missed. A two-burst
+  session (both on one channel) can have its report written after it has ended, into freed heap: the crashes of
+  2026-12-15/16. So an initiator whose target shares its home moves only its own AP to the next home channel just
+  before calling (about 2 ms) and back home after. Nothing is recoloured across the network. Pairs on one channel in
+  one round share it by CSMA: on 2026-12-17 two pairs at once on one channel ranged as well as one pair alone. A
+  responder serves one initiator at a time (whoever called first, about 90 % of the time once the calls are 10 ms or
+  more apart); the rounds keep that from happening.
+- **Failures:** a session not reported 85 ms after its call is ended, and its report (status 6) waited for up to
+  30 ms; after any session with no result, the next call waits at least 40 ms. The crashes of 2026-12-15/16, and
+  the one in the overnight test of 2026-12-17 (in about 158,000 sessions, with a 70 ms deadline), came just after
+  such ends. About 13 % of
+  sessions end this way, mostly the 85 ms deadline with no reply at all (one pair alone as often as two at once).
+- **Own kind skipped when late:** a call to a node of this node's own kind (both fixed, or both mobile: the ranges
+  that are least use to the map) more than 15 ms past its planned time isn't made: the session is never started,
+  so nothing is ended. Calls to the other kind are made late. The fresh order each window spreads which pairs that
+  hits.
+- **The log:** per window, the order, this node's home and its calls (target, planned time, channel, own kind);
+  per session, the call, the planned time, the result and its status; an end at the deadline, a skip, and the
+  window's count of calls made. Each session's scan-log record has the time from the call to the result.
 - **Not straight after starting:** the rounds are at network times, which a node only has once it has a button
   link (the low-power timer drifts while it's off), and nodes are usually still being put in place then. So a node
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
@@ -58,8 +75,9 @@ time and a list of nodes every node works out the same way.
 - **Each session:** the result (distance, and the spread of the round trips as a guide to trust) goes out at once
   as a range item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the
   device reports; a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that
-  asks. Channel 11 keeps clear of BLE's advertising channels.
-- **Found before the slots (2026-12-14, test rounds, 4 nodes):** IDF negotiates every session as non-ASAP: a
+  asks.
+- **Found before the slots (2026-12-14, test rounds, 4 nodes, all on one channel):** IDF negotiates every
+  session on the responder's own channel as non-ASAP: a
   session's first burst comes just after one of the responder's beacon times, never the one as its AP comes up,
   since the responder answers only once its AP is up; then two bursts of 8 frames 100 ms apart. Several initiators
   calling at once are all served, their first bursts about a third of a beacon interval apart (about 340, 100 and
@@ -70,8 +88,8 @@ time and a list of nodes every node works out the same way.
   results came by about 300 ms after the AP's start, a few (the retry) up to about 1 s. At most 15 of the 16 frames
   give readings, typically 13-15. The two directions of a pair read the same within 30 cm. A started station stops
   light sleep altogether (0 sleeps in 4.5 h), so it's started only for the windows.
-- **Timing in auto-off:** the game loop wakes for each of ranging's steps (`ftm_wake_in`: zero, the call, the
-  window's end) and when a result comes in or the station starts, instead of its usual once a second there.
+- **Timing in auto-off:** the game loop wakes for each of ranging's steps (`ftm_wake_in`: zero, each call, a
+  session's deadline, the window's end) and when a result comes in or the station starts, instead of its usual once a second there.
 
 ## Where a node is (the place event)
 

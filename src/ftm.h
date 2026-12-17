@@ -1,17 +1,14 @@
 // Ranging between nodes with Wi-Fi FTM (fine timing measurement), for the map (design/map.md).
 // Nodes range each other in slots back to back on network time (ftm.c): each slot starts with a Wi-Fi window in
-// which one node is the responder (its SoftAP up, FTM responder on) and every other node ranges it, all at once;
-// then 8 s of BLE device scanning with Wi-Fi stopped. Responders: the next fixed node and the next mobile node, in
-// turn. Wi-Fi runs only in the windows, and the BLE device scan is held for all of each window.
+// which every node is an FTM responder and initiator at once, and they range each other in lockstep rounds, every
+// pair both ways; then 8 s of BLE device scanning with Wi-Fi stopped. Wi-Fi runs only in the windows, and the BLE
+// device scan is held for all of each window.
 // Results go out as range items (scan.h, SCAN_KIND_RANGES) through the same spreading as scan reports.
 // Everything but the Wi-Fi event handler runs on the game loop (ftm_tick).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 #include "scan.h"
-
-#define FTM_CHANNEL 11  // clear of BLE's advertising channels (37 at 2402, 38 at 2426, 39 at 2480 MHz)
-#define FTM_HOME_CHANNEL FTM_CHANNEL  // the station's own channel between sessions
 
 // Place modes (the place event, design/ble-protocol.md): where a node is, as the page set it.
 enum { PLACE_FREE = 0, PLACE_LOCKED = 1, PLACE_MOBILE = 2 };

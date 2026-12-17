@@ -1681,7 +1681,7 @@ static bool s_dim, s_sparse;
 static esp_pm_lock_handle_t s_usb_lock;
 static bool s_usb_lock_held;
 static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
-// What USB power does to light sleep (until a restart): USB_KEEP awake (the usual), USB_IGNORE (serial "u0", op 26
+// What USB does to light sleep (until a restart): USB_KEEP awake for a host (usb_lock_update; the usual), USB_IGNORE (serial "u0", op 26
 // sub 1 mode 2: light sleep as on a battery, the port stops), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
 enum { USB_KEEP = 0, USB_FORCE = 1, USB_IGNORE = 2 };
 static uint8_t s_usb_mode;
@@ -1857,9 +1857,12 @@ static bool countdown_running(void)
     return s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner) && !s_cfg.count_up;
 }
 
-// USB power keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on,
-// peeking or auto-off; switched off it never does. IDF's own lock (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, now off)
-// wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
+// USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on, peeking or
+// auto-off (switched off it never does): for USB_PLUG_MS after USB power appears (or a start, or turning on, with it
+// there), so a host can enumerate, and then for as long as a host sends frames (SOF, every 1 ms to a configured
+// device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power bank) then lets it
+// light-sleep, which stops the USB port until a restart (the page's Reboot brings it back). IDF's own lock
+// (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, off) wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
 // and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
 // and it lets go of both its lock and the BBPLL. The CPU's next drop to 40 MHz then turns the BBPLL off, the USB
 // block stops, it never sees another frame, and the port is dead until a replug (2026-12-10: ports died seconds
@@ -1875,19 +1878,35 @@ static bool countdown_running(void)
 // Serial "u0" only stops USB power keeping it awake (for testing light sleep on USB, with the setting off).
 #define SLEEP_ON_MARK 0x736c706fu  // s_sleep_on_mark: light sleep was allowed while on, peeking or auto-off
 static RTC_NOINIT_ATTR uint32_t s_sleep_on_mark;
+#define USB_PLUG_MS 30000
+#define USB_FRAMES_MS 3000
+static uint32_t s_usb_until;  // local ms: awake for a host until then
+static uint16_t s_usb_sof;    // the USB block's frame number when last looked at
+static bool s_usb_was_off = true;
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
+    if (usb && (!s_usb_seen || (s_usb_was_off && s_pwr != PWR_OFF))) {
+        s_usb_until = now + USB_PLUG_MS;
+        ESP_LOGI(TAG, "USB: awake %d s for a host to connect", USB_PLUG_MS / 1000);
+    }
     s_usb_seen = usb;
+    s_usb_was_off = s_pwr == PWR_OFF;
+    if (usb && s_usb_lock_held) {  // (the frame number only moves with the USB clock running)
+        uint16_t f = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        if (f != s_usb_sof && (int32_t)(s_usb_until - (now + USB_FRAMES_MS)) < 0) s_usb_until = now + USB_FRAMES_MS;
+        s_usb_sof = f;
+    }
+    bool host = usb && (int32_t)(s_usb_until - now) > 0;
     bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
-    bool want = ((usb && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE || stay) && s_pwr != PWR_OFF;
+    bool want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE || stay) && s_pwr != PWR_OFF;
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
     if (want == s_usb_lock_held) return;
     s_usb_lock_held = want;
     diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
-    ESP_LOGI(TAG, "USB: %s", want ? (usb ? "staying awake (USB power)" : "staying awake (on)") : "light sleep allowed again");
+    ESP_LOGI(TAG, "USB: %s", want ? (host ? "staying awake (a USB host)" : "staying awake (on)") : "light sleep allowed again");
     if (want) esp_pm_lock_acquire(s_usb_lock);
     portDISABLE_INTERRUPTS();
     if (want) rtc_clk_bbpll_add_consumer();
@@ -4042,7 +4061,8 @@ static void over_wake(bool by_usb)
 // Serial commands on the USB console, for testing without the page. A line "f<0-7>" sets the scan flags
 // (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "u0" lets it light-sleep on USB
 // power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts;
-// "n" prints the network time.
+// "n" prints the network time; "j" moves the network time a random 0-30 s on, as a badly kept clock would (an RC
+// timer overnight): how fast does the network agree again?
 // Polled from the game loop, straight from the USB block's receive FIFO (the console has no driver installed
 // to read it).
 static void serial_cmd_poll(uint32_t now)
@@ -4071,6 +4091,10 @@ static void serial_cmd_poll(uint32_t now)
             // The network time, at once (polled each game-loop pass: a PC times its question and this answer, and
             // keeps the answers that came back quickest, to compare the buttons' network clocks).
             ESP_LOGW(TAG, "NET %lld", (long long)mesh_net_ms64());
+        } else if (!strcmp(line, "j")) {
+            int64_t j = (int64_t)(esp_random() % 30000);
+            mesh_time_floor(mesh_net_ms64() + j);
+            ESP_LOGW(TAG, "serial: network time moved on %lld ms, now %lld", (long long)j, (long long)mesh_net_ms64());
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
             s_usb_mode = line[1] == '0' ? USB_IGNORE : USB_KEEP;
             ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
@@ -4087,7 +4111,7 @@ static void serial_cmd_poll(uint32_t now)
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), u0 light sleep on USB power, a1 advert/scan trace, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), n network time, j network time jump, u0 light sleep on USB power, a1 advert/scan trace, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
         }
     }
 }
@@ -4156,14 +4180,6 @@ void app_main(void)
     // starts from 0: on from the newest logged event instead, so this button's events stay in order.
     int64_t newest_logged = tlog_init();
     if (newest_logged) mesh_time_floor(newest_logged + 1);
-#ifndef NET_SCRAMBLE_MS
-#define NET_SCRAMBLE_MS 30000  // (test, 2026-12-16) network time jumps a random 0 .. this forward at every start, as a
-#endif                         // badly kept clock would (an RC timer overnight): how fast does the network agree again?
-    if (NET_SCRAMBLE_MS) {
-        int64_t j = (int64_t)(esp_random() % NET_SCRAMBLE_MS);
-        mesh_time_floor(mesh_net_ms64() + j);
-        ESP_LOGW(TAG, "network time scrambled: +%lld ms (a test), now %lld", (long long)j, (long long)mesh_net_ms64());
-    }
     over_restore();  // (before the first reading)
     bool new_firmware = config_firmware_changed();
     if (new_firmware) {
