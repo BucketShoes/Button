@@ -36,8 +36,9 @@ static const char *TAG = "ftm";
 //    (status 6) waited for, up to ENDED_MS. After a session with no result, at least BAD_WAIT_MS before the next call:
 //    every crash overnight came after one. A late call is still made, into the next round if need be...
 //  - ... except to a node of this node's own kind (both fixed, or both mobile: those ranges are the least use to the
-//    map): a call to one more than LATE_SKIP_MS past its planned time isn't made (a session never started, not one
-//    ended). The fresh order each window spreads which pairs that hits.
+//    map), when even a normal session (NORMAL_MS) started now couldn't be done by the time its target has its next
+//    round's session (the next round's call time), or, in the window's last round, by the window's end: that call
+//    isn't made (a session never started, not one ended). The fresh order each window spreads which pairs that hits.
 #define SLOT_LISTEN_MS 8000   // the BLE device scan between windows: 8000 hears a tracker advertising every 3500 ms twice
 #define FIRST_MS 60           // the first round, after zero
 #define ROUND_MS 100
@@ -49,7 +50,7 @@ static const char *TAG = "ftm";
                               // at once spoilt it)
 #define BAD_WAIT_MS 40        // after a session with no result (ended at the deadline, failed...), at least this
                               // before the next call
-#define LATE_SKIP_MS 15       // a call to a node of this node's own kind later than this after its planned time: skipped
+#define NORMAL_MS 40          // a session with every frame: reported 31-39 ms after the call
 #define PARK_MS 3             // from moving this node's AP off its target's channel to the call
 #define REPORT_WAIT_MS 10     // from ending a session still running at the window's end to stopping Wi-Fi
 static const uint8_t HOME_CH[3] = {1, 6, 11};
@@ -91,6 +92,7 @@ static uint16_t s_order[MAX_NODES];
 static uint8_t s_order_ch[MAX_NODES];
 static int16_t s_order_at[MAX_NODES];
 static bool s_order_own[MAX_NODES];
+static int16_t s_order_by[MAX_NODES];  // an own-kind call: done by then (after zero), or not made
 static int s_order_n, s_oi, s_tried;  // how many, the one now, how many called
 static uint8_t s_home, s_ap_ch;       // this window's home channel, and the AP's channel now
 static uint8_t s_sess;                // the session (SESS_*) to s_order[s_oi]
@@ -437,6 +439,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             s_order[s_order_n] = pl[res];
             s_order_ch[s_order_n] = HOME_CH[res % 3];
             s_order_at[s_order_n] = (int16_t)(FIRST_MS + st * ROUND_MS + CALL_MS);
+            s_order_by[s_order_n] = (int16_t)(st == 2 * (m - 1) - 1 ? window_ms(n) : FIRST_MS + (st + 1) * ROUND_MS + CALL_MS);
             s_order_own[s_order_n++] = is_mobile(pl[res]) == mob;
         }
     }
@@ -524,9 +527,9 @@ static void win_end(void)
 static void call(void)
 {
     int32_t now = since_w0(ms_now());
-    while (s_sess == SESS_WAIT && s_order_own[s_oi] && now - s_order_at[s_oi] > LATE_SKIP_MS) {
-        ESP_LOGI(TAG, "slot %llu #%d to %04X skipped: its own kind, %ld ms past its planned %d ms", (unsigned long long)s_slot,
-                 s_oi + 1, s_resp, (long)(now - s_order_at[s_oi]), s_order_at[s_oi]);
+    while (s_sess == SESS_WAIT && s_order_own[s_oi] && now + NORMAL_MS > s_order_by[s_oi]) {
+        ESP_LOGI(TAG, "slot %llu #%d to %04X skipped: its own kind, at %ld ms (planned %d), couldn't be done by %d ms",
+                 (unsigned long long)s_slot, s_oi + 1, s_resp, (long)now, s_order_at[s_oi], s_order_by[s_oi]);
         next_from(s_oi + 1, false);
     }
     if (s_sess != SESS_WAIT || now < s_call_ms) {  // (none left, or the next one's later: home meanwhile, as this

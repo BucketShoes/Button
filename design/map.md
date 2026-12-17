@@ -55,8 +55,9 @@ network time and a list of nodes every node works out the same way.
   such ends. About 13 % of
   sessions end this way, mostly the 85 ms deadline with no reply at all (one pair alone as often as two at once).
 - **Own kind skipped when late:** a call to a node of this node's own kind (both fixed, or both mobile: the ranges
-  that are least use to the map) more than 15 ms past its planned time isn't made: the session is never started,
-  so nothing is ended. Calls to the other kind are made late. The fresh order each window spreads which pairs that
+  that are least use to the map) isn't made when even a session with every frame (40 ms) started now couldn't be
+  done by the next round's call time, when its target has its next session (in the window's last round: by the
+  window's end). The session is never started, so nothing is ended. Calls to the other kind are made late. The fresh order each window spreads which pairs that
   hits.
 - **The log:** per window, the order, this node's home and its calls (target, planned time, channel, own kind);
   per session, the call, the planned time, the result and its status; an end at the deadline, a skip, and the
