@@ -45,8 +45,8 @@ typedef struct __attribute__((packed)) {
     // the page's Calibrate or by hand. The page takes it off; ranges are reported raw. Kept through Defaults: it's
     // a measurement of this board, not a game setting.
     int16_t ftm_offset_cm;        // 48
-    // Version 8: Wi-Fi transmit power (FTM ranging), in 0.25 dBm (IDF's unit), CONFIG_TX_MIN..CONFIG_TX_MAX. IDF
-    // rounds it down to its steps: 2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm (default 36, 9 dBm: 8.5).
+    // Version 8: Wi-Fi transmit power (FTM ranging), in 0.25 dBm (IDF's unit): one of IDF's steps, CONFIG_TX_STEPS
+    // (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Anything else is taken down to a step.
     uint8_t wifi_tx_qdbm;         // 50
 } config_t;                       // 51 bytes
 
@@ -57,9 +57,8 @@ typedef struct __attribute__((packed)) {
 #define CONFIG_V5_LEN 46
 #define CONFIG_V6_LEN 48
 #define CONFIG_V7_LEN 50
-#define CONFIG_TX_MIN 8   // 2 dBm
-#define CONFIG_TX_MAX 84  // 21 dBm
-#define CONFIG_TX_DEFAULT 36  // 9 dBm
+#define CONFIG_TX_STEPS {8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80}  // IDF esp_wifi_set_max_tx_power's, 0.25 dBm
+#define CONFIG_TX_DEFAULT 34  // 8.5 dBm
 
 _Static_assert(sizeof(config_t) == 51, "config_t layout is part of the BLE protocol");
 _Static_assert(__builtin_offsetof(config_t, volume) == 4, "the flags must share byte 3");

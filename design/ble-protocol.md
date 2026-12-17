@@ -139,7 +139,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on), bit2 range other nodes with Wi-Fi FTM for the map (default on; `design/map.md`) |
 | 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
 | 48 | i16 | version 7: this node's own FTM offset in cm (its share of every range it's in; the page takes it off). Set by Calibrate (command 24) or by hand; kept through Defaults, not copied by "copy to all" |
-| 50 | u8 | version 8: Wi-Fi transmit power for FTM ranging, in 0.25 dBm (8..84, 2..21 dBm; default 36, 9 dBm). IDF rounds down to its steps: 2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm |
+| 50 | u8 | version 8: Wi-Fi transmit power for FTM ranging, in 0.25 dBm: one of the radio's steps 8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80 (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Other values are taken down to a step |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
 

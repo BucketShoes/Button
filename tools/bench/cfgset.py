@@ -1,5 +1,5 @@
 # cfgset.py <name> <scan_flags> [wifi_tx_qdbm]: reads the settings, changes the scan flags (and, given, the Wi-Fi
-# power in 0.25 dBm: 8 = 2 dBm, the lowest; config version 8 on), writes them back
+# power in 0.25 dBm, one of 8 20 28 34 44 52 56 60 66 72 80: 8 = 2 dBm, the lowest; config version 8 on), writes them back
 import asyncio, sys
 from bleak import BleakClient, BleakScanner
 CFG = "5c0b0003-7a1e-4d2b-9f3a-6b1e2d3c4f50"

@@ -452,7 +452,7 @@
         <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
         <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
-        <label title="Wi-Fi transmit power for ranging, 2 to 21 dBm (default 9). The radio uses the step at or below it: 2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18 or 20 dBm. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><input type="number" class="f-txdbm num" min="2" max="21" step="0.25"> dBm</span>
+        <label title="Wi-Fi transmit power for ranging (default 8.5 dBm). These are the radio's only steps. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><select class="f-txdbm"><option value="2">2</option><option value="5">5</option><option value="7">7</option><option value="8.5">8.5</option><option value="11">11</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16.5">16.5</option><option value="18">18</option><option value="20">20</option></select> dBm</span>
         <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
@@ -796,10 +796,13 @@ function parseConfig(dv) {
     scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 7, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
     // this node's own FTM offset, metres (version 7; the page takes it off every range the node is in)
     ftmOffset: dv.getUint8(0) >= 7 ? dv.getInt16(48, true) / 100 : 0,
-    // Wi-Fi transmit power, dBm (version 8, kept in 0.25 dBm; before: 9)
-    txDbm: dv.getUint8(0) >= 8 ? dv.getUint8(50) / 4 : 9,
+    // Wi-Fi transmit power, dBm (version 8, kept in 0.25 dBm as one of the radio's steps; before: 8.5)
+    txDbm: dv.getUint8(0) >= 8 ? txStep(dv.getUint8(50) / 4) : 8.5,
   };
 }
+// The Wi-Fi power steps the radio has (dBm): a value is taken down to one, as the button does.
+const TX_STEPS = [2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20];
+const txStep = d => TX_STEPS.filter(s => s <= d).pop() ?? TX_STEPS[0];
 function encodeConfig(c) {
   const b = new ArrayBuffer(CONFIG_LEN), dv = new DataView(b);
   dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet);
@@ -812,7 +815,7 @@ function encodeConfig(c) {
   (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
   dv.setUint8(46, c.scan ?? 7); dv.setUint8(47, c.reportDs || 10);
   dv.setInt16(48, Math.round(Math.max(-327, Math.min(327, c.ftmOffset || 0)) * 100), true);
-  dv.setUint8(50, Math.max(8, Math.min(84, Math.round((c.txDbm ?? 9) * 4))));
+  dv.setUint8(50, Math.round(txStep(c.txDbm ?? 8.5) * 4));
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -1940,7 +1943,7 @@ class Btn {
     $(e, ".f-stay").checked = !(c.scan & 8);
     $(e, ".f-period").value = c.reportDs / 10;
     $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
-    $(e, ".f-txdbm").value = c.txDbm;
+    $(e, ".f-txdbm").value = String(c.txDbm);
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -1973,7 +1976,7 @@ class Btn {
         ($(e, ".f-stay").checked ? 0 : 8),
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       ftmOffset: +$(e, ".f-ftmoff").value || 0,
-      txDbm: +$(e, ".f-txdbm").value || 9,
+      txDbm: +$(e, ".f-txdbm").value || 8.5,
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }

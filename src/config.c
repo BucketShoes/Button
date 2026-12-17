@@ -89,8 +89,13 @@ void config_sanitise(config_t *c)
     c->spare = 0;
     if (c->report_ds < 1) c->report_ds = 10;
     if (c->report_ds > 100) c->report_ds = 100;
-    if (c->wifi_tx_qdbm < CONFIG_TX_MIN) c->wifi_tx_qdbm = CONFIG_TX_MIN;
-    if (c->wifi_tx_qdbm > CONFIG_TX_MAX) c->wifi_tx_qdbm = CONFIG_TX_MAX;
+    {  // (down to IDF's step at or below it, as IDF itself would; below the lowest: the lowest)
+        static const uint8_t STEPS[] = CONFIG_TX_STEPS;
+        uint8_t q = STEPS[0];
+        for (size_t i = 0; i < sizeof STEPS; i++)
+            if (STEPS[i] <= c->wifi_tx_qdbm) q = STEPS[i];
+        c->wifi_tx_qdbm = q;
+    }
 #define IDLE_CLAMP(f)     if (c->f > CONFIG_IDLE_MAX_MIN) c->f = CONFIG_IDLE_MAX_MIN
     IDLE_CLAMP(sparse_min);
     IDLE_CLAMP(dim_min);

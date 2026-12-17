@@ -192,7 +192,7 @@ static volatile bool s_ev_report;  // the running session was called with use_ge
 #define BEACON_TU 100         // the responder's beacon interval: IDF's least and default. The initiators' first bursts
                               // are spaced about a third of it apart (2026-12-14: 1000, 300 and 100 TU)
 #define FRM_COUNT 16          // FTM frames asked for per session (IDF made it 2 bursts of 8 on hardware)
-static uint8_t s_tx_qdbm = 36;  // (ftm_tx_power: the setting, config_t.wifi_tx_qdbm)
+static uint8_t s_tx_qdbm = 34;  // (ftm_tx_power: the setting, config_t.wifi_tx_qdbm)
 #define MAX_NODES 32
 #define RANGES 256
 
