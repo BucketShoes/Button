@@ -786,7 +786,8 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             for (int k = 0; k < n; k++)
                 if (pl[k] == s_me) me_k = k;
             int m = n + (n & 1);
-            s_xch8_mode = (uint8_t)(slot % 3);
+            s_xch8_mode = 0;  // (lockstep only, 2026-12-17: free-running gave the same ranges a second of ranging at 4
+                              //  nodes, fewer a window, and calls over 30 ms early mostly found the target still busy)
             s_xch8_home = xch8_home(me_k, n);
             s_order_n = 0;
             s_recolor_n = s_recolor_i = 0;
