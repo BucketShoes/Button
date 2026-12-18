@@ -1869,12 +1869,13 @@ static bool countdown_running(void)
 // to minutes after plugging in or opening them, every button). The same hook still adds and drops IDF's BBPLL
 // consumer without the option, so ours is still needed. The BBPLL count is IDF's (esp_private/rtc_clk.h);
 // its tick hook changes it from an interrupt, so ours is changed with interrupts off.
-// "Stay awake while on" (the setting: CONFIG_SLEEP_ON clear, the default): the same lock on a battery too (on,
+// "Stay awake while on" (the setting: CONFIG_STAY_AWAKE; off by default since 2026-12-18): the same lock on a battery too (on,
 // peeking, auto-off), so no light sleep and no CPU clock changes with the radio running. A workaround, not a fix:
 // 2026-12-10 light sleep with BLE running hung a button for good twice on this branch (12 min in on ESP-IDF 5.5.1,
 // about 7 s in on 5.5.6, caught by the LP watchdog); main never needed it, and what in this branch makes it needed
-// isn't known yet. Once it is, it belongs to that condition only. The cost is battery current while on (not
-// measured). A crash with light sleep allowed while on puts the setting back to awake (stay_awake_after_crash).
+// isn't known yet (it was the default while that was investigated, before the reboot command's USB restart).
+// The cost is battery current while on (not measured). A crash with light sleep allowed while on sets it
+// (stay_awake_after_crash).
 // Serial "u0" only stops USB power keeping it awake (for testing light sleep on USB, with the setting off).
 #define SLEEP_ON_MARK 0x736c706fu  // s_sleep_on_mark: light sleep was allowed while on, peeking or auto-off
 static RTC_NOINIT_ATTR uint32_t s_sleep_on_mark;
@@ -1900,7 +1901,7 @@ static void usb_lock_update(uint32_t now)
         s_usb_sof = f;
     }
     bool host = usb && (int32_t)(s_usb_until - now) > 0;
-    bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
+    bool stay = s_cfg.scan_flags & CONFIG_STAY_AWAKE;
     bool want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE || stay) && s_pwr != PWR_OFF;
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
     if (want == s_usb_lock_held) return;
@@ -4119,7 +4120,7 @@ static void serial_cmd_poll(uint32_t now)
 }
 
 // A crash (panic, a watchdog, the LP watchdog catching a frozen loop) while light sleep was allowed while on, peeking
-// or auto-off: the stay-awake setting goes back on (saved, so the page shows it), in case light sleep is what froze
+// or auto-off: the stay-awake setting goes on (saved, so the page shows it), in case light sleep is what froze
 // it. Not after a crash while held awake or switched off (off light-sleeps as main does), a brown-out or a restart.
 static void stay_awake_after_crash(void)
 {
@@ -4128,8 +4129,8 @@ static void stay_awake_after_crash(void)
                  why == ESP_RST_CPU_LOCKUP;
     bool was = s_sleep_on_mark == SLEEP_ON_MARK;
     s_sleep_on_mark = 0;
-    if (!crash || !was || !(s_cfg.scan_flags & CONFIG_SLEEP_ON)) return;
-    s_cfg.scan_flags &= (uint8_t)~CONFIG_SLEEP_ON;
+    if (!crash || !was || (s_cfg.scan_flags & CONFIG_STAY_AWAKE)) return;
+    s_cfg.scan_flags |= CONFIG_STAY_AWAKE;
     config_save(&s_cfg);
     diag_ev(DEV_STAY_AWAKE, (uint8_t)why, 0);
     ESP_LOGW(TAG, "crash (reset reason %d) with light sleep allowed while on: stay awake while on is set again", why);

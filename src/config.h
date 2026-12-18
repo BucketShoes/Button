@@ -38,8 +38,9 @@ typedef struct __attribute__((packed)) {
     // Version 6: BLE devices heard (trackers, phones; design/trackers.md). Scanning runs while on or auto-off.
     uint8_t scan_flags;           // 46 bit0: scan for devices (1), bit1: send what it hears to the network (1),
                                   //    bit2: range other nodes with Wi-Fi FTM, for the map (1; design/map.md),
-                                  //    bit3: light sleep allowed while on, peeking or auto-off (0: stays awake;
-                                  //    main.c usb_lock_update. Cleared after a crash caught with it allowed),
+                                  //    bit3: stay awake while on, peeking or auto-off (0, the default: light sleep
+                                  //    allowed; main.c usb_lock_update. Set after a crash caught with it clear.
+                                  //    Until 2026-12-18 the bit meant the opposite, light sleep allowed),
     uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100)
     // Version 7: this node's own FTM offset (its radio's delays: its share of every range it's in), in cm, set by
     // the page's Calibrate or by hand. The page takes it off; ranges are reported raw. Kept through Defaults: it's
@@ -53,7 +54,7 @@ typedef struct __attribute__((packed)) {
 #define CONFIG_SCAN 1
 #define CONFIG_REPORT 2
 #define CONFIG_FTM 4
-#define CONFIG_SLEEP_ON 8  // (0, the default and what older pages write: stays awake while on)
+#define CONFIG_STAY_AWAKE 8  // (0, the default: light sleep allowed while on)
 #define CONFIG_V5_LEN 46
 #define CONFIG_V6_LEN 48
 #define CONFIG_V7_LEN 50
