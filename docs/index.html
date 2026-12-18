@@ -456,7 +456,7 @@
         <label title="Listens for Bluetooth devices (trackers, phones, headphones, other buttons) while on or auto-off. Uses more battery: the radio receives nearly all the time.">Scan for devices</label><input type="checkbox" class="f-scan">
         <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
         <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
-        <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. Off by default. A workaround for a light-sleep hang seen during development; with scanning on it can hardly sleep anyway. A crash with it off turns it on.">Stay awake while on</label><input type="checkbox" class="f-stay">
+        <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
         <label title="Wi-Fi transmit power for ranging (default 8.5 dBm). These are the radio's only steps. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><select class="f-txdbm"><option value="2">2</option><option value="5">5</option><option value="7">7</option><option value="8.5">8.5</option><option value="11">11</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16.5">16.5</option><option value="18">18</option><option value="20">20</option></select> dBm</span>
         <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
@@ -2121,7 +2121,7 @@ class Btn {
     $(e, ".f-scan").checked = !!(c.scan & 1);
     $(e, ".f-report").checked = !!(c.scan & 2);
     $(e, ".f-ftm").checked = !!(c.scan & 4);
-    $(e, ".f-stay").checked = !!(c.scan & 8);
+    $(e, ".f-stay").checked = !(c.scan & 8);
     $(e, ".f-period").value = c.reportDs / 10;
     $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
     $(e, ".f-txdbm").value = String(c.txDbm);
@@ -2154,7 +2154,7 @@ class Btn {
       volume: Math.round(+$(e, ".f-vol").value), ledLevel: Math.round(+$(e, ".f-led").value * 2.55),
       awake: $(e, ".f-awake").checked,
       scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0) |
-        ($(e, ".f-stay").checked ? 8 : 0),
+        ($(e, ".f-stay").checked ? 0 : 8),
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       ftmOffset: +$(e, ".f-ftmoff").value || 0,
       txDbm: +$(e, ".f-txdbm").value || 8.5,
