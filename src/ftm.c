@@ -65,7 +65,7 @@ static const uint8_t HOME_CH[3] = {1, 6, 11};
 // (SLOT_LISTEN_TEST_MS: slots of 3 s; the BLE device scan was off for this test). The scan log's record has
 // the kind (test bits 0-4: 0x10 alone, 0x11 with another session on the same channel, 0x12 on the adjacent one),
 // the channel and the slot.
-#define FTM_CSMA_TEST 1
+#define FTM_CSMA_TEST 0  // (off: the normal schedule; 1 for the distance test)
 #define SLOT_LISTEN_TEST_MS 1000
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
