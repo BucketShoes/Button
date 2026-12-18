@@ -2139,7 +2139,7 @@ static int batt_deep(bool off)
 // s_pwr_unset: from the start-up's placeholder (s_pwr = PWR_PEEK, nothing set up) until the first transition done.
 // The first power_set runs even to PWR_PEEK: a press or USB waking it from deep sleep asks for a peek, which used to
 // return at once ("already peek"), so nothing was powered or shown and it went back to sleep when let go (since
-// 43486d8, 2026-11-22; startup-fault-investigation-notes.md, open item 2).
+// 43486d8, 2026-11-22; design/notes/startup-fault-investigation-notes.md, open item 2).
 static bool s_pwr_unset;
 // The LP watchdog (RWDT), armed while on, peeking or auto-off, fed every loop pass (the loop runs at least once a
 // second then): a button whose loop stops for LP_WDT_MS is reset, light sleep included (the timer groups' watchdogs

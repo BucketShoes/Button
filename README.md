@@ -177,6 +177,7 @@ See [Documatation index](INDEX.md) for more detailed list of documentation/markd
 | [`design/plans.md`](design/plans.md) | What's planned, and what's been decided |
 | [`design/`](design) | The detailed designs: network, lines and timeline, power, audio, Wi-Fi (parked) |
 | [`design/design-notes.md`](design/design-notes.md) | The original concept notes from the board design (legacy, not updated) |
+| [`design/notes/`](design/notes) | Investigation notes: dated logs of faults and field tests, kept as found |
 | [`pcb/`](pcb) | KiCad 10 project for board b43, and the JLC production files |
 | [`case/`](case) | Case STEP (lid, shell and sleeve, v43) as sent to JLC3DP |
 | [`design/next-revision.md`](design/next-revision.md) | **Read this before building your own:** what we'd change after the first boards and cases arrived, and the cost |

@@ -272,7 +272,7 @@ a general review of the network frame formats, with an audit of typical airtime:
 (heartbeats were about 40% of an idle button's sent bytes on 2026-12-18). Ideas so far: the frame version implied
 by the type; some times as u24; the items' stream byte (always 4, events).
 in the same rework, the event-list check sees holes, not just each origin's newest
-(`design/event-gap-2026-12-14.md`): a running CRC per origin over its events since its latest snapshot (full
+(`design/notes/event-gap-2026-12-14.md`): a running CRC per origin over its events since its latest snapshot (full
 64-bit times, so a high-bits mismatch shows too); the heartbeat digest 8 bits of a hash over those, salted by
 the frame's own network time (seconds), so a chance agreement doesn't last; the event summary carries 8 bits per
 origin, so it shows whose events differ, and a summary that agrees by chance is followed 30 s later by another.
