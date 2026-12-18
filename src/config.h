@@ -53,7 +53,7 @@ typedef struct __attribute__((packed)) {
 #define CONFIG_SCAN 1
 #define CONFIG_REPORT 2
 #define CONFIG_FTM 4
-#define CONFIG_SLEEP_ON 8  // (0, the default and what older pages write: stays awake while on)
+#define CONFIG_SLEEP_ON 8  // (set by default from 2026-12-18; until then clear by default: stays awake while on)
 #define CONFIG_V5_LEN 46
 #define CONFIG_V6_LEN 48
 #define CONFIG_V7_LEN 50

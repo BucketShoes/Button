@@ -72,7 +72,7 @@ void config_defaults(config_t *c)
     c->dim_min = 31;
     c->auto_off_min = 61;
     c->switch_off_min = 121;
-    c->scan_flags = CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM;
+    c->scan_flags = CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM | CONFIG_SLEEP_ON;  // (light sleep allowed: the default from 2026-12-18)
     c->report_ds = 10;
     c->wifi_tx_qdbm = CONFIG_TX_DEFAULT;
 }

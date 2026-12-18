@@ -1869,7 +1869,7 @@ static bool countdown_running(void)
 // to minutes after plugging in or opening them, every button). The same hook still adds and drops IDF's BBPLL
 // consumer without the option, so ours is still needed. The BBPLL count is IDF's (esp_private/rtc_clk.h);
 // its tick hook changes it from an interrupt, so ours is changed with interrupts off.
-// "Stay awake while on" (the setting: CONFIG_SLEEP_ON clear, the default): the same lock on a battery too (on,
+// "Stay awake while on" (the setting: CONFIG_SLEEP_ON clear; the default until 2026-12-18): the same lock on a battery too (on,
 // peeking, auto-off), so no light sleep and no CPU clock changes with the radio running. A workaround, not a fix:
 // 2026-12-10 light sleep with BLE running hung a button for good twice on this branch (12 min in on ESP-IDF 5.5.1,
 // about 7 s in on 5.5.6, caught by the LP watchdog); main never needed it, and what in this branch makes it needed
