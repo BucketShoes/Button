@@ -54,6 +54,17 @@ static const char *TAG = "ftm";
 #define PARK_MS 3             // from moving this node's AP off its target's channel to the call
 #define REPORT_WAIT_MS 10     // from ending a session still running at the window's end to stopping Wi-Fi
 static const uint8_t HOME_CH[3] = {1, 6, 11};
+// A test build (2026-12-18, the distance test; to come out again): does CSMA keep two sessions at once as good as one
+// alone, at low RSSI (preamble detection) and high (energy), on one channel and on adjacent ones? Each window picks
+// a channel c (1-10) at random from the slot, and the slots take turns: one session at a time (every pair both ways, a
+// round each; APs on c or c + 1 by place parity); two at once with every AP on c; two at once with the APs on c or
+// c + 1 by place parity, so a round's two sessions are on one channel or on adjacent ones as the places fall (about a
+// third and two thirds). In all, about 33 % alone, 44 % sharing a channel, 22 % adjacent. An initiator whose target
+// shares its AP's channel moves its AP 5-6 channels off.
+// The window is long enough for one at a time (4 nodes: 2 s, slots of 10 s) either way. The scan log's record has
+// the kind (test bits 0-4: 0x10 alone, 0x11 with another session on the same channel, 0x12 on the adjacent one),
+// the channel and the slot.
+#define FTM_CSMA_TEST 1
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
 #define BEACON_TU 100         // the AP's beacon interval: IDF's least and default
@@ -95,6 +106,8 @@ static bool s_order_own[MAX_NODES];
 static int16_t s_order_by[MAX_NODES];  // an own-kind call: done by then (after zero), or not made
 static int s_order_n, s_oi, s_tried;  // how many, the one now, how many called
 static uint8_t s_home, s_ap_ch;       // this window's home channel, and the AP's channel now
+static uint8_t s_order_with[MAX_NODES];  // (FTM_CSMA_TEST) 0 alone, 1 another session on its channel, 2 on the next
+static uint8_t s_far;                    // (FTM_CSMA_TEST) where the AP goes when its target shares its channel
 static uint8_t s_sess;                // the session (SESS_*) to s_order[s_oi]
 static uint16_t s_resp;               // its target
 static int s_call_ms;                 // when to call it, after zero
@@ -319,7 +332,7 @@ static int node_list(uint16_t *ids)
 static int64_t window_ms(int n)
 {
     int m = n + (n & 1);
-    int64_t w = FIRST_MS + (int64_t)(n >= 2 ? 2 * (m - 1) : 0) * ROUND_MS + TAIL_MS;
+    int64_t w = FIRST_MS + (int64_t)(n >= 2 ? 2 * (m - 1) * (FTM_CSMA_TEST ? m / 2 : 1) : 0) * ROUND_MS + TAIL_MS;
     return (w + SLOG_SEC_MS - 1) / SLOG_SEC_MS * SLOG_SEC_MS;
 }
 
@@ -394,7 +407,11 @@ static void hold_scan(bool on)
 static int32_t since_w0(uint32_t local) { return (int32_t)(local - s_w0); }
 
 // The scan log's record of a session (slog_ftm_t.test): a round-robin window's session, its place in the order.
-static uint8_t slog_code(void) { return (uint8_t)(0x1F | (s_oi & 7) << 5); }
+static uint8_t slog_code(void)
+{
+    if (FTM_CSMA_TEST) return (uint8_t)(0x10 | s_order_with[s_oi & (MAX_NODES - 1)] | (s_oi & 7) << 5);
+    return (uint8_t)(0x1F | (s_oi & 7) << 5);
+}
 
 static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uint16_t *ids)
 {
@@ -425,6 +442,18 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
         if (pl[k] == s_me) me = k;
     bool mob = is_mobile(s_me);
     s_home = s_ap_ch = HOME_CH[me % 3];
+    uint8_t tc = 0, split = 1;  // (FTM_CSMA_TEST: the window's channel; whether the APs are on c and c + 1)
+    bool alone = false;
+    if (FTM_CSMA_TEST) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        tc = (uint8_t)(1 + x % 10);
+        alone = slot % 3 == 0;
+        split = slot % 3 == 1 ? 0 : 1;
+        s_home = s_ap_ch = (uint8_t)(tc + (me & split));
+        s_far = (uint8_t)(tc <= 5 ? tc + 6 : tc - 5);
+    }
     // The circle method: place m-1 (n odd: a dummy, whose partner sits the round out) fixed, the rest turning; every
     // pair once in m-1 rounds, then again with the roles swapped.
     int m = n + (n & 1);
@@ -437,9 +466,22 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
             int ini = pass == 0 ? a : b, res = pass == 0 ? b : a;
             if (ini != me || res >= n || s_order_n >= MAX_NODES) continue;
             s_order[s_order_n] = pl[res];
-            s_order_ch[s_order_n] = HOME_CH[res % 3];
-            s_order_at[s_order_n] = (int16_t)(FIRST_MS + st * ROUND_MS + CALL_MS);
-            s_order_by[s_order_n] = (int16_t)(st == 2 * (m - 1) - 1 ? window_ms(n) : FIRST_MS + (st + 1) * ROUND_MS + CALL_MS);
+            s_order_ch[s_order_n] = FTM_CSMA_TEST ? (uint8_t)(tc + (res & split)) : HOME_CH[res % 3];
+            int rd = st, last = 2 * (m - 1) - 1;  // (its round; FTM_CSMA_TEST one at a time: a round per pair)
+            if (FTM_CSMA_TEST && alone) rd = st * (m / 2) + i, last = 2 * (m - 1) * (m / 2) - 1;
+            s_order_at[s_order_n] = (int16_t)(FIRST_MS + rd * ROUND_MS + CALL_MS);
+            s_order_by[s_order_n] = (int16_t)(rd == last ? window_ms(n) : FIRST_MS + (rd + 1) * ROUND_MS + CALL_MS);
+            s_order_with[s_order_n] = 0;
+            if (FTM_CSMA_TEST && !alone)  // (the round's other sessions: their responders' channels)
+                for (int i2 = 0; i2 < m / 2; i2++) {
+                    int a2 = i2 == 0 ? m - 1 : (r + i2) % (m - 1);
+                    int b2 = i2 == 0 ? r : (r - i2 + (m - 1)) % (m - 1);
+                    int res2 = pass == 0 ? b2 : a2;
+                    if (i2 == i || a2 >= n || b2 >= n) continue;
+                    uint8_t ch2 = (uint8_t)(tc + (res2 & split));
+                    if (ch2 == s_order_ch[s_order_n]) s_order_with[s_order_n] = 1;
+                    else if (!s_order_with[s_order_n]) s_order_with[s_order_n] = 2;
+                }
             s_order_own[s_order_n++] = is_mobile(pl[res]) == mob;
         }
     }
@@ -447,10 +489,12 @@ static void win_start(int64_t zero, int64_t net, uint64_t slot, int n, const uin
     for (int k = 0; k < n; k++) snprintf(places + 5 * k, 6, " %04X", pl[k]);
     int o = 0;
     for (int k = 0; k < s_order_n && o < (int)sizeof calls - 22; k++)
-        o += snprintf(calls + o, sizeof calls - o, " %04X@%d/ch%u%s", s_order[k], s_order_at[k], s_order_ch[k],
-                      s_order_own[k] ? "/own" : "");
-    ESP_LOGI(TAG, "slot %llu at net %lld: places%s; home %u; calls:%s", (unsigned long long)slot, (long long)zero, places,
-             s_home, o ? calls : " none");
+        o += snprintf(calls + o, sizeof calls - o, " %04X@%d/ch%u%s%s", s_order[k], s_order_at[k], s_order_ch[k],
+                      s_order_own[k] ? "/own" : "",
+                      !FTM_CSMA_TEST ? "" : s_order_with[k] == 1 ? "/same" : s_order_with[k] == 2 ? "/adj" : "/alone");
+    ESP_LOGI(TAG, "slot %llu at net %lld: places%s; home %u%s; calls:%s", (unsigned long long)slot, (long long)zero,
+             places, s_home, !FTM_CSMA_TEST ? "" : alone ? " (test: one at a time)" : " (test: at once)",
+             o ? calls : " none");
     s_oi = s_tried = 0;
     s_call_at = s_res_at = s_ended_at = -1;
     s_res_status = 0xFF;
@@ -510,7 +554,8 @@ static void win_end(void)
     if (s_sess == SESS_RUNNING) {
         esp_wifi_ftm_end_session();
         slog_ftm_t lr = {.peer = s_resp, .status = 0xFE, .cm = 0xFFFF, .spread = 255,
-                         .ms = (uint16_t)(ms_now() - s_w0 - (uint32_t)s_call_at), .test = slog_code()};
+                         .ms = (uint16_t)(ms_now() - s_w0 - (uint32_t)s_call_at), .test = slog_code(),
+                         .ch = s_order_ch[s_oi], .slot = (uint32_t)s_slot};
         slog_ftm(&lr);
         ESP_LOGI(TAG, "slot %llu #%d to %04X cut off at the window's end", (unsigned long long)s_slot, s_oi + 1, s_resp);
         vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (before Wi-Fi stops)
@@ -537,7 +582,9 @@ static void call(void)
         return;
     }
     uint8_t want = s_home;  // (the target shares this node's home: off it, to the next home, for a single burst)
-    if (s_order_ch[s_oi] == s_home) {
+    if (FTM_CSMA_TEST) {
+        if (s_order_ch[s_oi] == s_home) want = s_far;
+    } else if (s_order_ch[s_oi] == s_home) {
         int h = 0;
         while (h < 2 && HOME_CH[h] != s_home) h++;
         want = HOME_CH[(h + 1) % 3];
@@ -625,7 +672,8 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
                              .rtt_raw = (uint16_t)(r.rtt_raw > 0xFFFF ? 0xFFFF : r.rtt_raw),
                              .rtt_est = (uint16_t)(r.rtt_est > 0xFFFF ? 0xFFFF : r.rtt_est), .frames = r.frames,
                              .valid = r.valid, .rssi = r.rssi, .spread = r.spread,
-                             .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took), .test = code};
+                             .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took), .test = code,
+                             .ch = ours ? s_order_ch[s_oi] : 0, .slot = (uint32_t)s_slot};
             slog_ftm(&lr);
             uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
             if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);
