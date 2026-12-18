@@ -3,7 +3,8 @@
 Design and first build, 2026-12-08. Nodes (buttons, and ESPs running the same firmware) measure their distances to
 each other with Wi-Fi FTM; the page lays them out from those distances, lets them be locked to real places, and
 draws the devices they hear (`design/trackers.md`) among them. Not yet: game rules that use positions (a chest along
-a line, points by how close it is to each end, the gate blown when the bomb reaches it), the flash log.
+a line, points by how close it is to each end, the gate blown when the bomb reaches it). (The scan log, built since,
+records every session: `design/logging.md`.)
 
 ## What it's for
 

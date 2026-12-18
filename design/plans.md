@@ -6,15 +6,20 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Done
 
-- **The map, first stage** (`design/map.md`): nodes range each other with Wi-Fi FTM in rounds on network time
-  (every pair every 3 min or on request; mobile nodes every 15 s), each AP up only for its own slot; a place event
-  per node (free, locked at a lat/lon, mobile); the page lays them out from the ranges, with locks, turn and flip,
-  GPS and satellite view, and draws the devices heard among them. Not tested on hardware yet.
-- **Devices heard, first stage** (`design/trackers.md`): every button scans 1M continuously (on and auto-off) for
-  BLE devices (iTags, phones, other buttons), reports what changed each second as slot and RSSI (the address once,
-  in a name record), and the reports reach every button over one link each (copies muted, unmuted when the way
-  changes); a live "Devices heard" table in the page. Settings per button: scan, send, how often. Not yet: the map,
-  the flash log, FTM, firmware use.
+- **The map, first stage** (`design/map.md`): nodes range each other with Wi-Fi FTM in slots on network time (a
+  window of lockstep round-robin rounds on channels 1/6/11, every pair both ways, then 8 s of BLE device scan: 9 s
+  slots with 4 nodes); a place event per node (free, locked or mobile, x/y in cm from an origin only phones hold);
+  a per-board FTM offset and Calibrate; a Wi-Fi power setting. The page lays the nodes out from the ranges, with
+  locks, turn and flip, GPS and satellite view, and draws the devices heard among them. Tested on the four bench
+  buttons, 2026-12-08 to 12-18 (bench, about 20 m, overnight crash tests).
+- **Devices heard, first stage** (`design/trackers.md`, `design/locating.md`): every button scans 1M continuously
+  (on and auto-off) for BLE devices (iTags, phones, other buttons) and reports each period every device's hits and
+  misses (slot, loudest RSSI, adverts missed while listening; the address once, in a name record); the reports
+  reach every button over one link each (copies muted, unmuted when the way changes); a live "Devices heard" table
+  and device locating on the page; the scan log in flash (`design/logging.md`). Settings per button: scan, send,
+  how often. **Pending (this stage's, postponed until after the merge): tracker enrolment**, the Trackers section
+  of `design/trackers.md` ("Next": enrolled and seen lists, Link, Beep, Break, Beep all). Not yet: firmware use of
+  the reports.
 - **Lines (tug-of-war, forge-a-path):** a team can take a button only next to one it owns or at its end, with
   retake and advance times on the network clock; formed from the page or by holding several buttons to the reset.
   See `design/lines-timeline.md`.
@@ -51,6 +56,8 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Next stages
 
+0. **Tracker enrolment** (pending from the devices-heard stage, postponed until after the map merges): the Trackers
+   section of `design/trackers.md`, "Next".
 1. **Timeline / audit log** (stage 3 of `design/lines-timeline.md`, which replaces the first plan here):
    - every button logs every button's events in a flash ring (6-byte records, with base records carrying the
      full network time), so any one button can give the whole night;

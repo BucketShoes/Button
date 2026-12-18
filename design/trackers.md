@@ -1,8 +1,9 @@
 # Devices heard: scanning, reports and how they spread
 
 Design and first build, 2026-12-08. This stage is scanning, the reports, spreading them to every button, and a live
-table on the page. Not yet: the map, logging to flash, FTM, and anything in the firmware that uses what the others
-hear.
+table on the page; the map (`design/map.md`), locating (`design/locating.md`) and the scan log (`design/logging.md`)
+were built on it. Pending: tracker enrolment (the Trackers section, "Next" below), postponed until after the map
+merges. Not yet: anything in the firmware that uses what the others hear.
 
 ## What it's for
 
@@ -110,7 +111,7 @@ Reports sent a device's value only when it moved 3 dB or more, or every 10 s, so
 told from a missed one for up to 10 s. Rebuilt 2026-12-09: every heard device every period, with the listening time
 and advert intervals, and the placement that uses them (`design/locating.md`).
 
-## Next: the Trackers section (as specified 2026-12-09; not built)
+## Next: the Trackers section (as specified 2026-12-09; not built: pending, after the map merges)
 
 "Devices heard" becomes "Trackers".
 
