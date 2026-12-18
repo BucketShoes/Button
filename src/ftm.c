@@ -61,10 +61,12 @@ static const uint8_t HOME_CH[3] = {1, 6, 11};
 // c + 1 by place parity, so a round's two sessions are on one channel or on adjacent ones as the places fall (about a
 // third and two thirds). In all, about 33 % alone, 44 % sharing a channel, 22 % adjacent. An initiator whose target
 // shares its AP's channel moves its AP 5-6 channels off.
-// The window is long enough for one at a time (4 nodes: 2 s, slots of 10 s) either way. The scan log's record has
+// The window is long enough for one at a time (4 nodes: 2 s) either way, and only 1 s between windows
+// (SLOT_LISTEN_TEST_MS: slots of 3 s; the BLE device scan was off for this test). The scan log's record has
 // the kind (test bits 0-4: 0x10 alone, 0x11 with another session on the same channel, 0x12 on the adjacent one),
 // the channel and the slot.
 #define FTM_CSMA_TEST 1
+#define SLOT_LISTEN_TEST_MS 1000
 #define START_LATE_MS 100     // a window this node comes to later than this after zero is sat out (woke late, the
                               // clock jumped, or it just started)
 #define BEACON_TU 100         // the AP's beacon interval: IDF's least and default
@@ -93,7 +95,7 @@ static void *s_notify;  // the game loop's task: woken when a result comes in or
 // The window this node is in (s_win 0: none). Times after zero are on this node's clock (esp_timer).
 enum { SESS_NONE, SESS_WAIT, SESS_RUNNING };
 static int64_t s_win, s_win_end, s_last_win;  // its zero and end (network ms); the last one started or sat out
-static int64_t s_period;  // a slot (SLOT_LISTEN_MS + the window), with the node list as it last was
+static int64_t s_period;  // a slot (SLOT_LISTEN_MS, or SLOT_LISTEN_TEST_MS, + the window), with the node list as it last was
 static uint64_t s_slot;   // the window's slot number (zero / s_period)
 static uint32_t s_w0;     // local ms at zero
 static uint16_t s_list_sum;  // the node list's sum, to log it when it changes
@@ -745,7 +747,7 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
     int n = node_list(ids);
     uint16_t sum = (uint16_t)n;
     for (int k = 0; k < n; k++) sum = (uint16_t)(sum * 31 + ids[k]);
-    s_period = SLOT_LISTEN_MS + window_ms(n);
+    s_period = (FTM_CSMA_TEST ? SLOT_LISTEN_TEST_MS : SLOT_LISTEN_MS) + window_ms(n);
     if (sum != s_list_sum) {
         s_list_sum = sum;
         char who[MAX_NODES * 5 + 1] = "";
