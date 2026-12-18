@@ -26,7 +26,7 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 |---|---|---|
 | 1 | service | |
 | 2 | state (36 bytes) | read, notify (5 Hz on, 1 Hz off) |
-| 3 | config (48 bytes) | read, write, notify (on change) |
+| 3 | config (51 bytes) | read, write, notify (on change) |
 | 4 | command | write |
 | 5 | link (9 bytes) | read |
 | 6 | network frames | write, write without response, notify |
@@ -312,7 +312,7 @@ it's a whole place to start reading from.
 | 13 | settings | `config_t` (51 bytes, as characteristic 3; 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
 | 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most) |
-| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 48 bytes), then the data |
+| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 51 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
 | 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 a position given, bit1 can range with FTM, bit2 the position is x, y; before 2026-12-09 it was a latitude and longitude in 1e-7 degrees, now ignored), i32 x, i32 y (cm east and north of the map's origin), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
