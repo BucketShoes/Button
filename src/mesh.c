@@ -296,7 +296,10 @@ static void send_hello(link_t *l)
     wr16(f.b + HDR, s_me);
     f.b[HDR + 2] = K_BUTTON;
     f.b[HDR + 3] = 2;  // (bit1: serves a page's backfill; from 2026-12-17)
-    f.n = HDR + 4;
+    // The network time's high 32 bits, of the same reading as the header's low 32 (fb_start: s_now, not esp_timer,
+    // so a rollover between two readings can't put it 2^32 out). From 2026-12-19: buttons agree on all 64 bits.
+    wr32(f.b + HDR + 4, (uint32_t)(((int64_t)s_now + s_net_off) >> 32));
+    f.n = HDR + 8;
     if (fb_send_ctl(l, &f)) l->hello_sent = true;  // (else the tick sends it again: a page needs it to know us)
 }
 
@@ -1115,7 +1118,7 @@ static void on_items(link_t *l, const uint8_t *p, size_t n)
     }
 }
 
-static void on_hello(link_t *l, const uint8_t *p, size_t n)
+static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  // (net_lo: the frame header's time)
 {
     if (n < 4) return;
     uint16_t id = rd16(p);
@@ -1137,6 +1140,20 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
         if (fresh_l) {
             ESP_LOGI(TAG, "conn %d: button %04X (%s)", l->conn, id, l->central ? "we connected" : "it connected");
             l->want_sum = true;
+        }
+        // Its whole network time (a hello from 2026-12-19 on: the high 32 bits after the flags; older ones have only
+        // the header's low 32, which on_frame compares): forward to it if it's ahead, as on_frame does with the low
+        // bits, which alone can't tell clocks 2^32 ms apart.
+        if (n >= 8) {
+            int64_t their = (int64_t)((uint64_t)rd32(p + 4) << 32 | net_lo);
+            int64_t mine = (int64_t)s_now + s_net_off;
+            if (their > mine) {
+                int64_t d = their - mine;
+                s_net_off += d;
+                s_jump_ms = d >= (int64_t)(UINT32_MAX - s_jump_ms) ? UINT32_MAX : s_jump_ms + (uint32_t)d;
+                nt_save();
+                ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)d, id);
+            }
         }
     } else if (kind == K_ADMIN) {
         bool was = l->ready && l->active;
@@ -1174,7 +1191,7 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
     }
     switch (p[1]) {
     case F_HELLO:
-        on_hello(l, p + HDR, n - HDR);
+        on_hello(l, p + HDR, n - HDR, their_net);
         break;
     case F_ITEMS:
         if (l->ready) on_items(l, p + HDR, n - HDR);
