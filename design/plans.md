@@ -267,6 +267,18 @@ networking scan/forming urgency should be based on how well connected it is - a 
 manage total connections vs max count. reduce duplication to highly connected nodes. 
 allow double-connection to the same node, e.g. a passive s=8 link, plus an active 2M link - so you never fall off the network entirely (adverts might be enough as-is to just re-establish, but an unused s8 with long interval costs little, except max connections, and works instantly to reactivate at next interval; although a long coded scan might work just as well at advert interval rather than connection inteval, but costs establishment time).
 use 2M link on top of normal link to catchup spread - likely when first turned on, they are all nearby, AND also they are most out of date. the rest can just stay coded and just a temporary 7.5ms interval 2M phy for catchup.
+### network formats review (after the map merges)
+a general review of the network frame formats, with an audit of typical airtime: what uses the bytes in practice
+(heartbeats were about 40% of an idle button's sent bytes on 2026-12-18). Ideas so far: the frame version implied
+by the type; some times as u24; the items' stream byte (always 4, events).
+in the same rework, the event-list check sees holes, not just each origin's newest
+(`design/event-gap-2026-12-14.md`): a running CRC per origin over its events since its latest snapshot (full
+64-bit times, so a high-bits mismatch shows too); the heartbeat digest 8 bits of a hash over those, salted by
+the frame's own network time (seconds), so a chance agreement doesn't last; the event summary carries 8 bits per
+origin, so it shows whose events differ, and a summary that agrees by chance is followed 30 s later by another.
+a hole found asks that origin for an early snapshot: one request taken at a time (many buttons will see the
+same hole), let it spread, then another only if still needed.
+
 ### drop network
 admin button for quiet network. spread the intent, then drop all mesh (non browser) connections. keep advertising occasionally but dont make outgoing (stop scans for network, but keep scanning for trackers, if enabled). one button can then connect in and wake, then that spreads a connecting and waking to advert-only buttons
 
