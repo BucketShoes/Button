@@ -311,6 +311,10 @@ int ftm_ranges(int *pos, uint8_t *out, int max)
 
 // Every node whose place event says it can range, not known to be off, and that another node lists among its links
 // (and this node, if ranging is on here), in id order.
+// Known limit: every node must work this out alike, but it comes from each node's own copy of the events. A node
+// missing a PLACE, POWER or STATUS event (an event-list hole: design/notes/event-gap-2026-12-14.md) can count a
+// different n, so a different slot length, and its windows don't line up with the others' until a snapshot puts
+// it right (up to 30 min). To fix with the hole check (design/plans.md, "network formats review").
 static int node_list(uint16_t *ids)
 {
     int n = 0;
