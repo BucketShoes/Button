@@ -2787,6 +2787,8 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
             p->owned_t = st ? t + (int32_t)(st - (uint32_t)t) : 0;
         }
         if (!(pl[1] & 32)) p->line_id = 0;
+        // (and its power, as a POWER event would: a missed one is put right at the next snapshot)
+        ftm_peer_power(origin, pl[13] == PWR_ON || pl[13] == PWR_AUTO);
         break;
     case EV_CAPTURE:
         if (n < 1) break;
