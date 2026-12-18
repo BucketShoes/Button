@@ -4374,6 +4374,10 @@ void app_main(void)
             int32_t until = (int32_t)((s_flash_until ? s_flash_until : s_next_flash) - t);
             int32_t most = s_flash_until && s_winner >= 0 ? 20 : 1000;  // a won game's flash blinks
             period = busy ? LOOP_MS : until < 1 ? 1 : until > most ? (uint32_t)most : (uint32_t)until;
+            // While a link has events or a page's history to send: about once a connection interval, so its
+            // frames keep going (a pass sends at most one per link; waiting out the second, one a second).
+            int32_t send = mesh_send_in(t);
+            if (send >= 0 && (uint32_t)send < period) period = send < 1 ? 1 : (uint32_t)send;
         } else if (s_pwr != PWR_OFF) period = busy ? LOOP_MS : 20;
         else if (ble_connections() || s_factory_off_at) period = 1000;
         else {

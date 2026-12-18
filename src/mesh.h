@@ -21,6 +21,10 @@ void mesh_init(mesh_ev_fn on_ev);
 void mesh_tick(uint32_t now);
 // Sends what's waiting on every link now (before something that stops the radio).
 void mesh_flush(void);
+// While a link has events (live or a page's history) still to send: ms until a pass would next send one (its
+// connection interval after the last, or a whole interval if that's gone: it's waiting for room in flight).
+// -1: none waiting. For the game loop's wait when it would otherwise sleep long (auto-off).
+int32_t mesh_send_in(uint32_t now);
 // Powered off: after a moment (so the others hear it's off) drop links to other buttons and
 // refuse new ones; phones stay connected.
 void mesh_set_off(bool off);

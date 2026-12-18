@@ -1284,6 +1284,21 @@ void mesh_flush(void)
         if (s_l[k].used && s_l[k].ready && link_has_data(&s_l[k])) send_data(&s_l[k]);
 }
 
+int32_t mesh_send_in(uint32_t now)
+{
+    int32_t best = -1;
+    for (int k = 0; k < MAX_LINKS; k++) {
+        const link_t *l = &s_l[k];
+        if (!l->used || !l->ready || !link_has_data(l)) continue;
+        int32_t gap = (int32_t)ble_conn_itvl_ms(l->conn);
+        if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;
+        int32_t in = gap - (int32_t)(now - l->last_data);
+        if (in <= 0) in = gap;
+        if (best < 0 || in < best) best = in;
+    }
+    return best;
+}
+
 void mesh_tick(uint32_t now)
 {
     s_now = now;
