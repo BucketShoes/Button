@@ -3,7 +3,7 @@
     python tools/flash_logged.py <how> <build dir> -- <the esptool command ...>
 
 tools/upload_all.py puts this in front of the upload command, so the normal Upload and Upload All both go through
-it. Every attempt, written or not, adds a line to %USERPROFILE%\\button-flash-log.csv (on this PC only, never in
+it. Every attempt, written or not, adds a line to %USERPROFILE%\\button\\flash-log.csv (on this PC only, never in
 the repo):
 
     time      local date and time of the attempt
@@ -17,7 +17,7 @@ the repo):
     result    ok, or FAILED (exit code)
     detail    what was written: each image and whether it completed, where a write stopped (its last progress),
               whether the data was verified, and esptool's error
-    output    for a failed attempt, the file holding esptool's whole output (%USERPROFILE%\\button-flash-failures)
+    output    for a failed attempt, the file holding esptool's whole output (%USERPROFILE%\\button\\flash-failures)
 
 The exit code is esptool's, so a failure still fails the upload.
 """
@@ -30,8 +30,8 @@ import subprocess
 import sys
 import time
 
-LOG = os.path.join(os.path.expanduser("~"), "button-flash-log.csv")
-FAIL_DIR = os.path.join(os.path.expanduser("~"), "button-flash-failures")
+LOG = os.path.join(os.path.expanduser("~"), "button", "flash-log.csv")
+FAIL_DIR = os.path.join(os.path.expanduser("~"), "button", "flash-failures")
 FIELDS = ["time", "node", "mac", "port", "firmware", "elf", "how", "result", "detail", "output"]
 
 

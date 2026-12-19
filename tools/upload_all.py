@@ -19,7 +19,7 @@
 #
 # The flash log: the upload command (the normal Upload's and each of Upload All's) runs through
 # tools/flash_logged.py, which logs every attempt, written or failed, with what was written, to
-# %USERPROFILE%\button-flash-log.csv (see there).
+# %USERPROFILE%\button\flash-log.csv (see there).
 Import("env")  # noqa: F821  (provided by PlatformIO)
 
 import os
