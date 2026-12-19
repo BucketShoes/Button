@@ -2486,7 +2486,9 @@ enum {
     EV_RESULT = 8,    // u16 ms held, u8 stage reached (0 build, 1 capture point, 2 pause, 3 reset, 4 off), u8 RES_*
     EV_POWER = 9,     // u8 power (0 on, 1 peek, 2 off, 3 auto-off)
     EV_BOOT = 10,     // u8 reset reason, u32 boots since power-on
-    EV_JUMP = 11,     // u64 ms (u32 until 2026-12-20): network time jumped forward this much (out of any running clock's time)
+    EV_JUMP = 11,     // ms network time jumped forward (out of any running clock's time): u32, or u64 when it
+                      // doesn't fit (anything added later goes after a full 8 bytes). Logged at the time before
+                      // the jump, so it applies to every event before it in the log
     EV_STAGE = 12,    // u8 stage reached while still held (as EV_RESULT), u16 ms held: not final until the result
     EV_SETTINGS = 13, // config_t
     EV_LINE = 14,     // u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 start (its team
@@ -2532,10 +2534,33 @@ static uint16_t rd_u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); 
 static uint16_t tl_admin(void) { return s_cmd_admin; }
 static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n);
 
+static void take_jumps(void);
+static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n);
+// A network time jump is logged before anything else is, at the time it was before the jump (the clock as it would
+// read without it), so in the log it comes after every event from before the jump and before every one from after
+// it: it applies to everything logged before it. (A snapshot it needs first, after a long quiet, is at that time
+// too; the first event after a jump of over TL_SNAP_EVERY_MS brings a snapshot at the new time.) 4 bytes when the
+// jump fits in 32 bits, else 8.
+static int64_t s_tl_at;  // a stamp to log at instead of now (0: now): the jump's old time, while it's logged
+static void tl_jump_first(void)
+{
+    take_jumps();
+    if (s_tl_jump < TL_JUMP_MIN_MS) return;
+    int64_t j = s_tl_jump;
+    s_tl_jump = 0;
+    uint8_t b[8];
+    wr32le(b, (uint32_t)j);
+    wr32le(b + 4, (uint32_t)((uint64_t)j >> 32));
+    s_tl_at = mesh_net_ms64() - j;
+    tl_put(EV_JUMP, b, j > (int64_t)UINT32_MAX ? 8 : 4);
+    s_tl_at = 0;
+}
+
 static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
 {
     if (!s_tl_on) return;
-    int64_t t = mesh_net_ms64();
+    if (!s_tl_at) tl_jump_first();
+    int64_t t = s_tl_at ? s_tl_at : mesh_net_ms64();
     if (t <= s_tl_last) t = s_tl_last + 1;
     if (type != TLOG_SNAP && (!s_tl_snap || t - s_tl_snap > TL_SNAP_EVERY_MS)) {
         tl_snapshot(SNAP_PERIODIC);
@@ -2722,14 +2747,7 @@ static void tl_watch(uint16_t admin)
 {
     if (!s_tl_on || s_tl_hold) return;
     uint8_t b[4];
-    // (s_tl_jump: added to in the main loop)
-    if (s_tl_jump >= TL_JUMP_MIN_MS) {
-        uint8_t j[8];
-        wr32le(j, (uint32_t)s_tl_jump);
-        wr32le(j + 4, (uint32_t)((uint64_t)s_tl_jump >> 32));
-        tl_put(EV_JUMP, j, 8);
-        s_tl_jump = 0;
-    }
+    tl_jump_first();  // (a jump with nothing else to log: logged now, so the others hear it soon)
     if (s_owner != s_tl.owner) {
         b[0] = (uint8_t)(int8_t)s_owner;
         if (admin) {

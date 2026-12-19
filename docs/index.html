@@ -878,7 +878,7 @@ const ADMIN_RESEND_MS = 2000;  // this page's events not back from the network y
 const RECENT_MS = 2 * 3600e3;  // a button not reachable now is shown only if it logged something this recently
 const FRAME_MAX = 180;
 const newer32 = (a, b) => ((a - b) | 0) > 0;
-// A JUMP event's size, ms: u64 from 2026-12-20, u32 before. (A Number: exact to 2^53 ms, about 285,000 years.)
+// A JUMP event's size, ms: u32, or u64 when it doesn't fit (from 2026-12-20). (A Number: exact to 2^53 ms, about 285,000 years.)
 const jumpMs = d => { const w = k => (d[k] | d[k + 1] << 8 | d[k + 2] << 16) + d[k + 3] * 2 ** 24; return d.length >= 8 ? w(0) + w(4) * 2 ** 32 : w(0); };
 const hex4 = n => n.toString(16).toUpperCase().padStart(4, "0");
 
