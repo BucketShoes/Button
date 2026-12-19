@@ -135,7 +135,7 @@ typedef struct {
 } so_t;
 static so_t s_so[SO_N];
 
-static uint32_t s_jump_ms;  // network time jumps not yet taken by mesh_take_jump
+static int64_t s_jump_ms;  // network time jumps not yet taken by mesh_take_jump (64-bit: a fresh button joining jumps far)
 static mesh_ev_fn s_on_ev;
 static uint16_t s_me;
 // Network time: 64-bit ms, forward-only (everyone moves to the furthest-ahead clock it hears). Local ms
@@ -195,9 +195,9 @@ void mesh_time_floor(int64_t t)
     ESP_LOGI(TAG, "network time moved on %lld ms, to after the newest logged event", (long long)(t - now));
 }
 
-uint32_t mesh_take_jump(void)
+int64_t mesh_take_jump(void)
 {
-    uint32_t j = s_jump_ms;
+    int64_t j = s_jump_ms;
     s_jump_ms = 0;
     return j;
 }
@@ -1150,7 +1150,7 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  //
             if (their > mine) {
                 int64_t d = their - mine;
                 s_net_off += d;
-                s_jump_ms = d >= (int64_t)(UINT32_MAX - s_jump_ms) ? UINT32_MAX : s_jump_ms + (uint32_t)d;
+                s_jump_ms += d;
                 nt_save();
                 ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)d, id);
             }
@@ -1184,7 +1184,7 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         int32_t d = (int32_t)(their_net - mesh_net_ms());
         if (d > 0) {
             s_net_off += d;  // network time only moves forward: everyone ends up on the furthest-ahead clock
-            s_jump_ms += (uint32_t)d;
+            s_jump_ms += d;
             nt_save();
             if (d > 1000) ESP_LOGI(TAG, "network clock +%ld ms (from %04X)", (long)d, l->peer);
         }

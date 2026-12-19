@@ -37,7 +37,7 @@ void mesh_time_init(bool keep);
 // button further ahead).
 void mesh_time_floor(int64_t t);
 // How far network time has jumped forward (syncing to other buttons) since the last call, in ms.
-uint32_t mesh_take_jump(void);
+int64_t mesh_take_jump(void);
 int mesh_button_links(void);
 // The working links to other buttons, sorted by node id: each one's id, RSSI (127 unknown) and PHY.
 #define MESH_MAX_NEIGHBOURS 10

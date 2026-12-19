@@ -2486,7 +2486,7 @@ enum {
     EV_RESULT = 8,    // u16 ms held, u8 stage reached (0 build, 1 capture point, 2 pause, 3 reset, 4 off), u8 RES_*
     EV_POWER = 9,     // u8 power (0 on, 1 peek, 2 off, 3 auto-off)
     EV_BOOT = 10,     // u8 reset reason, u32 boots since power-on
-    EV_JUMP = 11,     // u32 ms: network time jumped forward this much (out of any running clock's time)
+    EV_JUMP = 11,     // u64 ms (u32 until 2026-12-20): network time jumped forward this much (out of any running clock's time)
     EV_STAGE = 12,    // u8 stage reached while still held (as EV_RESULT), u16 ms held: not final until the result
     EV_SETTINGS = 13, // config_t
     EV_LINE = 14,     // u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 start (its team
@@ -2510,7 +2510,7 @@ enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define IDENT_LATE_MS 3000       // identifying one button: not after this (a late flash can be taken for another)
 static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
 static int64_t s_tl_last, s_tl_snap;
-static uint32_t s_tl_jump;
+static int64_t s_tl_jump;
 static int s_tl_pend = -1;     // a snapshot waiting for a hold's result (its cause), or -1
 static int64_t s_act_from;     // actions (admin events) from before this aren't for this button: history
 static uint16_t s_cmd_admin;   // the admin whose action is being carried out (0: none)
@@ -2724,8 +2724,10 @@ static void tl_watch(uint16_t admin)
     uint8_t b[4];
     // (s_tl_jump: added to in the main loop)
     if (s_tl_jump >= TL_JUMP_MIN_MS) {
-        wr32le(b, s_tl_jump);
-        tl_put(EV_JUMP, b, 4);
+        uint8_t j[8];
+        wr32le(j, (uint32_t)s_tl_jump);
+        wr32le(j + 4, (uint32_t)((uint64_t)s_tl_jump >> 32));
+        tl_put(EV_JUMP, j, 8);
         s_tl_jump = 0;
     }
     if (s_owner != s_tl.owner) {
@@ -2815,7 +2817,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         break;
     case EV_JUMP:
         if (n >= 4) {  // its earlier stamps, as the later ones are (as the page places them)
-            uint32_t j = rd_u32(pl);
+            int64_t j = n >= 8 ? (int64_t)((uint64_t)rd_u32(pl + 4) << 32 | rd_u32(pl)) : rd_u32(pl);
             if (p->owned_t) p->owned_t += j;
             if (p->stopped_t) p->stopped_t += j;
             if (p->press_t) p->press_t += j;
@@ -2898,7 +2900,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
 // start as the network places it now.
 static void take_jumps(void)
 {
-    uint32_t j = mesh_take_jump();
+    int64_t j = mesh_take_jump();
     s_tl_jump += j;
     s_act_from += j;
 }

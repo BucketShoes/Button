@@ -307,7 +307,7 @@ it's a whole place to start reading from.
 | 8 | hold result (let go) | u16 ms held (the button's own clock), u8 stage reached (0 build-up, 1 capture point, 2 pause, 3 reset, 4 power off), u8 result: 0 nothing, 1 capture, 2 pause, 3 reset, 4 power off (older firmware: no result byte) |
 | 9 | power | u8 (0 on, 1 peek, 2 off, 3 auto-off) |
 | 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
-| 11 | network time jumped | u32 ms (to take out of a running clock's time) |
+| 11 | network time jumped | u64 ms (u32 until 2026-12-20: read 8 bytes as 64-bit, 4 as 32-bit), to take out of a running clock's time and to place this button's earlier events |
 | 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
 | 13 | settings | `config_t` (51 bytes, as characteristic 3; 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
