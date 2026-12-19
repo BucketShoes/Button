@@ -1472,7 +1472,7 @@ const TL = (() => {
           const stamp = u32(d, 14), age = ((e.t >>> 0) - stamp) | 0;
           s = { at: p, run: !!(d[1] & 1), gp: !!(d[1] & 2), was: !!(d[1] & 4), up: !!(d[1] & 16), line: !!(d[1] & 32),
                 owner: i8(d, 2), winner: i8(d, 3), clk: [i32(d, 4), i32(d, 8)], mode: d[12], power: d[13],
-                owned: stamp && age >= 0 ? age : null };
+                owned: stamp && age >= 0 ? age : null, set: s ? s.set : undefined };  // (set: the mode setting)
           const k = { 2: "reset", 3: "settings", 4: "line", 6: "rewind" }[d[0]];
           if (k) marks.push({ p, k });
           break;
@@ -1504,10 +1504,13 @@ const TL = (() => {
         case EV.SETTINGS:
           if (configOk(d)) {
             cfg = parseConfig(new DataView(d.buffer, d.byteOffset, d.byteLength));
-            if (s) { s.mode = cfg.mode; s.up = !!cfg.countUp; }
+            // The mode setting, and the mode the game ran in: teams-only in a line (from 2026-12-20 a line leaves the
+            // setting as it is; before, it set it to teams-only, so both read the same).
+            if (s) { s.set = cfg.mode; s.mode = s.line ? MODE_TEAMS : cfg.mode; s.up = !!cfg.countUp; }
           }
           break;
-        case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line }); if (s) s.line = !!line.id; break;
+        case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line });
+          if (s) { s.line = !!line.id; if (s.set !== undefined) s.mode = s.line ? MODE_TEAMS : s.set; } break;
         case EV.STATUS: status = { p, ...parseStatus(d) }; batt.push(status); break;
       }
       if (s) states.push({ p, s: { ...s, clk: s.clk.slice() } });
@@ -1938,6 +1941,8 @@ class Btn {
   }
   link() { return [...net.links].find(l => l.nodeId === this.id) || null; }
   label() { return (this.cfg && this.cfg.name) || `Button-${hex4(this.id)}`; }
+  // The mode its game runs in: its mode setting, except in a line, which is teams-only (the setting stays as it is).
+  gameMode() { return this.line && this.line.id ? MODE_TEAMS : this.cfg.mode; }
   // Reachable now (directly, or in a reachable button's links), and its state known.
   live() { return !!(this.state && net.up().length && reach.has(this.id)); }
   // How long ago it last logged anything (ms).
@@ -1972,7 +1977,7 @@ class Btn {
     const p = TL.nowPos(), g = { ...r.states[r.states.length - 1].s }, c = this.cfg;
     g.clk = g.clk.slice();
     TL.run(g, p);
-    if (c && g.up) for (const t of [0, 1]) { const dur = c.dur[c.mode === MODE_ONE ? 0 : t]; if (dur) g.clk[t] = Math.min(g.clk[t], dur); }
+    if (c && g.up) for (const t of [0, 1]) { const dur = c.dur[this.gameMode() === MODE_ONE ? 0 : t]; if (dur) g.clk[t] = Math.min(g.clk[t], dur); }
     const st = r.status || { usb: false, dimmed: false, sparse: false, battLow: false, batt: "?", battMv: 0, vsys: 0, vbus: 0,
                              awakePm: 0, conns: 0, neighbours: [] };
     const h = r.hold && r.hold.b === null ? r.hold : null;
@@ -2083,8 +2088,8 @@ class Btn {
   buildClocks() {
     const box = $(this.el, ".clocks"), c = this.cfg;
     // One timer: a single shared clock (the button keeps it in both slots; slot 0 is used here).
-    const teams = c.mode === MODE_TWO ? [0, 1] : c.mode === MODE_ONE ? [0] : [];
-    const key = c.mode + c.colour.join();
+    const m = this.gameMode(), teams = m === MODE_TWO ? [0, 1] : m === MODE_ONE ? [0] : [];
+    const key = m + c.colour.join();
     if (box.dataset.key === key) return;
     box.dataset.key = key;
     box.className = "clocks" + (teams.length === 1 ? " one" : "");
@@ -2195,14 +2200,14 @@ class Btn {
       // One timer, like the button's displays: the shared clock in the owner's box only (both while
       // uncaptured, the box it's going to during a hold); the other box empty.
       const own = live && s.owner === t, going = live && s.held && s.holdStage === 0 && !s.won && s.target === t;
-      const timed = c && (c.mode === MODE_TWO ||
-        (c.mode === MODE_ONE && (s && s.won ? s.winner === t : !s || s.owner < 0 || own || going)));
+      const timed = c && (this.gameMode() === MODE_TWO ||
+        (this.gameMode() === MODE_ONE && (s && s.won ? s.winner === t : !s || s.owner < 0 || own || going)));
       box.style.borderColor = col;
       box.style.background = own ? col : "";
       box.classList.toggle("own", own);
       box.classList.toggle("tick", live && s.running && s.owner === t && !s.won && s.power !== 2);
       box.classList.toggle("won", live && s.won && s.winner === t);
-      let tv = !live ? "--:--" : timed ? fmtMs(this.liveTime(t), !c.countUp) : c.mode === MODE_ONE ? " " : "–";  // (no-break space, keeps the box height)
+      let tv = !live ? "--:--" : timed ? fmtMs(this.liveTime(t), !c.countUp) : this.gameMode() === MODE_ONE ? " " : "–";  // (no-break space, keeps the box height)
       if (live && this.line && this.line.id && !s.won) {
         // A line, as the button's displays: nobody can take it: --:-- in both; a team's count to when it can,
         // in its box;
@@ -2270,8 +2275,8 @@ class Btn {
     e.querySelectorAll(".clock").forEach(el => {
       const t = +el.dataset.team;
       $(el, ".v").textContent = fmtMs(this.liveTime(t), !c.countUp);
-      el.classList.toggle("live", s.running && s.owner >= 0 && (c.mode === MODE_ONE || s.owner === t) && !s.won);
-      if (c.mode === MODE_ONE) el.style.borderColor = s.won ? c.colour[s.winner] : s.owner >= 0 ? c.colour[s.owner] : "";
+      el.classList.toggle("live", s.running && s.owner >= 0 && (this.gameMode() === MODE_ONE || s.owner === t) && !s.won);
+      if (this.gameMode() === MODE_ONE) el.style.borderColor = s.won ? c.colour[s.winner] : s.owner >= 0 ? c.colour[s.owner] : "";
     });
     e.querySelectorAll("[data-owner]").forEach(b => b.classList.toggle("on", +b.dataset.owner === s.owner));
     $(e, ".pw-on").disabled = live && s.power === 0;

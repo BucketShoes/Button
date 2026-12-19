@@ -369,17 +369,22 @@ static uint32_t hold_pause_ms(void) { return hold_count_ms() + PAUSE_EXTRA_MS; }
 static uint32_t hold_reset_ms(void) { return hold_count_ms() + RESET_EXTRA_MS; }
 static uint32_t hold_off_ms(void) { return hold_count_ms() + OFF_EXTRA_MS; }
 static uint32_t hold_off_warn_ms(void) { return hold_reset_ms() + OFF_WARN_DELAY; }
+// The mode the game runs in: the button's own setting (s_cfg.mode), except in a line, which is teams-only (a line
+// tracks position along it, not time). The setting itself stays as it is while in a line.
+static bool in_line(void);
+static void game_reset(uint32_t now);
+static uint8_t game_mode(void) { return in_line() ? MODE_TEAMS : s_cfg.mode; }
 static bool has_clock(int t)
 {
     (void)t;
-    return s_cfg.mode != MODE_TEAMS;
+    return game_mode() != MODE_TEAMS;
 }
 // One timer: a single shared clock, kept in both s_val slots (so the page, set time and
 // the pause undo need no special case) with duration_ms[0] as its length.
-static int32_t duration(int t) { return (int32_t)s_cfg.duration_ms[s_cfg.mode == MODE_ONE_TIMER ? 0 : t]; }
+static int32_t duration(int t) { return (int32_t)s_cfg.duration_ms[game_mode() == MODE_ONE_TIMER ? 0 : t]; }
 static void share_clock(int from)
 {
-    if (s_cfg.mode == MODE_ONE_TIMER) s_val[1 - from] = s_val[from];
+    if (game_mode() == MODE_ONE_TIMER) s_val[1 - from] = s_val[from];
 }
 // ms until team t wins on its clock, or -1 if it can't.
 static int32_t to_win_ms(int t)
@@ -415,7 +420,8 @@ typedef struct __attribute__((packed)) {
     uint8_t ends;        // low nibble: the team beyond index 1 (0 none, 1, 2); high nibble: beyond index n
     uint16_t retake_s;   // a node just captured can't be taken back for this long
     uint16_t advance_s;  // a node can't be taken for this long after the neighbour that opens it was captured
-    uint8_t prev_mode;   // this button's mode before it joined, to go back to
+    uint8_t prev_mode;   // this button's mode when it joined (until 2026-12-20 the line set the mode setting to teams-only
+                         // and this put it back; now the setting isn't changed: read only to undo that once, at the start)
     uint8_t start;       // its team after a reset while in the line (0 uncaptured, 1, 2); its own setting is kept
     uint16_t members[LINE_MEMBERS];  // node ids, in order
 } line_t;
@@ -644,9 +650,9 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
     if (was && line_same(&l, &s_line) && l.start == s_line.start && owner < 0) return true;  // nothing new
     s_line = l;
     config_blob_save("line2", &s_line, sizeof s_line);
-    config_t c = s_cfg;
-    c.mode = MODE_TEAMS;  // a line tracks position along it, not time
-    if (c.mode != s_cfg.mode) apply_config(&c, now);
+    // Teams-only from now (game_mode), the mode setting kept: a change of how the game runs resets it, as a mode
+    // change in the settings would.
+    if (!was && s_cfg.mode != MODE_TEAMS) game_reset(now);
     int was_owner = s_owner;
     if (owner == 2) {
         s_owner = -1;
@@ -671,12 +677,9 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
 static void line_leave(uint32_t now)
 {
     if (!in_line()) return;
-    uint8_t m = s_line.prev_mode <= MODE_TWO_TIMERS ? s_line.prev_mode : s_cfg.mode;
     memset(&s_line, 0, sizeof s_line);
     config_blob_save("line2", &s_line, sizeof s_line);
-    config_t c = s_cfg;
-    c.mode = m;
-    if (c.mode != s_cfg.mode) apply_config(&c, now);
+    if (s_cfg.mode != MODE_TEAMS) game_reset(now);  // (back to its own mode, which the line never changed)
     s_line_show_until = now + LINE_TAP_SHOW_MS;
     tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "left the line");
@@ -918,11 +921,11 @@ static void game_reset(uint32_t now)
     s_owner = in_line() ? (int)s_line.start - 1 : (int)s_cfg.initial_owner - 1;  // (a line keeps its own)
     // Teams only: an initial owner is simply live. With clocks, it waits
     // paused for a start (page or a hold).
-    s_running = s_owner >= 0 && s_cfg.mode == MODE_TEAMS;
+    s_running = s_owner >= 0 && game_mode() == MODE_TEAMS;
     s_fresh = true;
     for (int t = 0; t < 2; t++) s_blip_last_sec[t] = -2;
     tl_snapshot(SNAP_RESET);
-    ESP_LOGI(TAG, "RESET (mode %d, owner %d)", s_cfg.mode, s_owner + 1);
+    ESP_LOGI(TAG, "RESET (mode %d, owner %d)", game_mode(), s_owner + 1);
 }
 
 static void activity(uint32_t now);
@@ -1362,7 +1365,8 @@ static void apply_config(const config_t *in, uint32_t now)
     s_cfg = *in;
     config_sanitise(&s_cfg);
     config_save(&s_cfg);
-    bool structural = old.mode != s_cfg.mode || old.count_up != s_cfg.count_up;
+    // (In a line the game is teams-only whatever the mode setting: changing it there changes nothing yet.)
+    bool structural = (!in_line() && old.mode != s_cfg.mode) || old.count_up != s_cfg.count_up;
     // Before anything has happened, new durations / initial owner apply at
     // once; mid-game they wait for the next reset (or use set time).
     if (structural || s_fresh) game_reset(now);
@@ -2186,7 +2190,7 @@ static void power_set(pwr_t to, uint32_t now)
     if (to == PWR_OFF) {
         // Saved as off before the off sound: a reset during it (a brown-out on a loud sound) must come
         // back off, not as the last loop pass left it (on).
-        if (s_cfg.mode != MODE_TEAMS) s_running = false;  // clocks pause while off
+        if (game_mode() != MODE_TEAMS) s_running = false;  // clocks pause while off
         game_save_as(PWR_OFF);
     }
     if (to == PWR_OFF || to == PWR_AUTO) {
@@ -2684,7 +2688,7 @@ static void tl_snapshot(uint8_t cause)
     b[3] = (uint8_t)(int8_t)s_winner;
     wr32le(b + 4, (uint32_t)s_val[0]);
     wr32le(b + 8, (uint32_t)s_val[1]);
-    b[12] = s_cfg.mode;
+    b[12] = game_mode();
     b[13] = (uint8_t)s_pwr;
     wr32le(b + 14, s_owned_since ? net_of_local(s_owned_since) | 1 : 0);
     wr16le(b + 18, tl_admin());
@@ -3192,7 +3196,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             }
             s_owner = o;
             s_fresh = false;
-            if (o >= 0 && s_cfg.mode == MODE_TEAMS && s_winner < 0) {
+            if (o >= 0 && game_mode() == MODE_TEAMS && s_winner < 0) {
                 if (s_game_paused) s_game_was_running = true;  // goes live at the game resume
                 else s_running = true;
             }
@@ -3573,7 +3577,7 @@ static void render_displays(uint32_t now)
                    line_display(t, seg, &bright)) {
             // (a line: "--:--" on both while nobody can take it; the time until a team can, on its display,
             // while that counts down; otherwise it's a teams-only button, below)
-        } else if (s_cfg.mode == MODE_TEAMS || s_cfg.show_numbers) {
+        } else if (game_mode() == MODE_TEAMS || s_cfg.show_numbers) {
             // Two timers: both clocks, always. One timer (the shared clock) and teams only
             // (dashes, as a place for the colon and highlight): only on the owner's display,
             // the other stays blank, so it reads as one thing that belongs to the owner.
@@ -3583,12 +3587,12 @@ static void render_displays(uint32_t now)
             // Held towards a capture: the old state is gone at once. The new team is
             // lit; the old owner's clock keeps ticking (dim) until the capture.
             bool holding = s_face.state && s_hold_stage == HS_BUILD && s_winner < 0 && !s_hold_gp && !s_denied;
-            bool shown = s_cfg.mode == MODE_TWO_TIMERS ||
+            bool shown = game_mode() == MODE_TWO_TIMERS ||
                          (s_winner >= 0 ? src == s_winner
-                                        : (s_owner < 0 && (s_cfg.mode != MODE_ONE_TIMER || src == one_timer_side())) ||
+                                        : (s_owner < 0 && (game_mode() != MODE_ONE_TIMER || src == one_timer_side())) ||
                                               src == s_owner || (holding && src == s_hold_target));
             if (shown) {
-                if (s_cfg.mode == MODE_TEAMS) {
+                if (game_mode() == MODE_TEAMS) {
                     for (int i = 0; i < 4; i++) seg[i] = display_char('-');
                 } else {
                     render_clock(seg, s_val[src], !s_cfg.count_up);
@@ -3944,7 +3948,7 @@ static uint32_t game_crc(const saved_game_t *g) { return esp_rom_crc32_le(0, (co
 static void game_save_as(pwr_t pwr)
 {
     s_saved = (saved_game_t){
-        .magic = SAVED_MAGIC, .mode = s_cfg.mode, .count_up = s_cfg.count_up, .pwr = (uint8_t)pwr,
+        .magic = SAVED_MAGIC, .mode = game_mode(), .count_up = s_cfg.count_up, .pwr = (uint8_t)pwr,
         .running = s_running, .fresh = s_fresh, .game_paused = s_game_paused, .game_was_running = s_game_was_running,
         .owner = (int8_t)s_owner, .winner = (int8_t)s_winner, .next_pick = (int8_t)s_next_pick,
         .val = {s_val[0], s_val[1]}, .owned_since = s_owned_since ? net_of_local(s_owned_since) | 1 : 0, .rtc_us = esp_rtc_get_time_us(),
@@ -3964,7 +3968,7 @@ static void game_flash_clear(void) { config_blob_erase("game"); }
 
 static bool game_fits(const saved_game_t *g)
 {
-    return g->magic == SAVED_MAGIC && g->crc == game_crc(g) && g->mode == s_cfg.mode && g->count_up == s_cfg.count_up &&
+    return g->magic == SAVED_MAGIC && g->crc == game_crc(g) && g->mode == game_mode() && g->count_up == s_cfg.count_up &&
            g->owner >= -1 && g->owner <= 1 && g->winner >= -1 && g->winner <= 1 && g->pwr <= PWR_AUTO;
 }
 static void game_apply(const saved_game_t *g)
@@ -4018,7 +4022,7 @@ static int game_restore(uint32_t now, bool from_deep, bool new_firmware)
     saved_game_t g;
     if (config_blob_load("game", &g, sizeof g) && game_fits(&g)) {
         game_apply(&g);
-        if (s_cfg.mode != MODE_TEAMS) s_running = false;  // how long it was away is unknown
+        if (game_mode() != MODE_TEAMS) s_running = false;  // how long it was away is unknown
         s_owned_since = 0;  // after a power-on network time started again: unknown
         ESP_LOGI(TAG, "game state restored from flash (%s, owner %d, %ld/%ld ms), clocks paused", state_name(),
                  s_owner + 1, (long)s_val[0], (long)s_val[1]);
@@ -4224,6 +4228,13 @@ void app_main(void)
         esp_deep_sleep_start();
     }
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
+    // A line joined before 2026-12-20 set the mode setting to teams-only (prev_mode kept the button's own): put it
+    // back, once; a line no longer changes the setting.
+    if (in_line() && s_cfg.mode == MODE_TEAMS && s_line.prev_mode != MODE_TEAMS && s_line.prev_mode <= MODE_TWO_TIMERS) {
+        s_cfg.mode = s_line.prev_mode;
+        config_save(&s_cfg);
+        ESP_LOGI(TAG, "line: the mode setting back to %u (a line no longer sets it to teams-only)", s_cfg.mode);
+    }
     if (!config_blob_load("place", &s_place, sizeof s_place) || s_place.mode > PLACE_MOBILE) memset(&s_place, 0, sizeof s_place);
     if ((s_place.flags & PLACE_HAS_POS) && !(s_place.flags & PLACE_XY)) {
         // A latitude and longitude kept by a build before 2026-12-09: wiped (the mode stays).

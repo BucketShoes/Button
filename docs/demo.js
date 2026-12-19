@@ -53,8 +53,9 @@
     const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, x: 0, y: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
     const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
-    const timed = () => cfg.mode !== MODE_TEAMS;
-    const share = t => { if (cfg.mode === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
+    const gm = () => line.id ? MODE_TEAMS : cfg.mode;  // the mode the game runs in (a line: teams-only; the setting stays)
+    const timed = () => gm() !== MODE_TEAMS;
+    const share = t => { if (gm() === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
     log.set(d.id, []);
     const ev = log.get(d.id);
 
@@ -84,7 +85,7 @@
     function snapshot(cause, admin = 0) {
       lg = { owner: s.owner, winner: s.winner, gp: s.gamePaused, running: s.running, power: s.power };
       putEv(EV.SNAP, [cause, s.running | s.gamePaused << 1 | s.wasRunning << 2 | cfg.countUp << 4 | (line.id ? 32 : 0), s.owner & 255,
-        s.winner & 255, ...i32(Math.round(s.time[0])), ...i32(Math.round(s.time[1])), cfg.mode, s.power, 0, 0, 0, 0, ...u16(admin)]);
+        s.winner & 255, ...i32(Math.round(s.time[0])), ...i32(Math.round(s.time[1])), gm(), s.power, 0, 0, 0, 0, ...u16(admin)]);
       putEv(EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
       lineEv();
       status();
@@ -113,7 +114,7 @@
 
     function reset() {
       Object.assign(s, { running: false, held: false, heldMs: 0, owner: line.id ? line.start - 1 : cfg.initial - 1, winner: -1 });
-      s.time = cfg.mode === MODE_ONE ? [cfg.dur[0], cfg.dur[0]] : cfg.dur.slice();
+      s.time = gm() === MODE_ONE ? [cfg.dur[0], cfg.dur[0]] : cfg.dur.slice();
       s.target = s.owner >= 0 ? 1 - s.owner : Math.round(Math.random());
     }
     function setMode(m) {
@@ -125,7 +126,7 @@
     // An admin action for this button (or every button), as the firmware's on_mesh_ev and handle_op.
     sim.act = (kind, v, admin) => {
       if (sim.asleep) return;
-      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (cfg.mode !== was) reset(); snapshot(3, admin); return; }
+      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (cfg.mode !== was && !line.id) reset(); snapshot(3, admin); return; }
       const op = v.getUint8(0);
       switch (op) {
         case OP.START: s.running = s.winner < 0; s.gamePaused = false; break;
@@ -156,15 +157,16 @@
             if (members[k] === d.id) owner = v.getInt8(12 + 3 * k);
           }
           if (members.includes(d.id) && id) {
+            const was = !!line.id;
             if (!line.id) line.prevMode = cfg.mode;
             Object.assign(line, { id, type: v.getUint8(3), ends: v.getUint8(4), retake: v.getUint16(5, true),
               advance: v.getUint16(7, true), members, start: owner === 2 ? 0 : owner >= 0 ? owner + 1 : line.start });
-            setMode(MODE_TEAMS);
+            if (!was && cfg.mode !== MODE_TEAMS) reset();  // (teams-only from now: the game resets, the setting stays)
             if (owner === 2) { s.owner = -1; s.running = false; }
             else if (owner >= 0) { s.owner = owner; s.running = true; }
           } else if (line.id && (!id || line.id === id)) {
             line.id = 0; line.members = [];
-            setMode(line.prevMode);
+            if (cfg.mode !== MODE_TEAMS) reset();  // (back to its own mode, which the line never changed)
           } else break;
           snapshot(4, admin);
           break;
@@ -240,7 +242,7 @@
         const pw = x.level === 4 ? 2 : x.level === 3 ? 3 : 0;  // off, auto-off, on
         const f = (x.usb ? 1 : 0) | (x.level === 2 ? 6 : x.level === 1 ? 4 : 0);
         if (i === 0) {  // its start: a snapshot (and the settings after it)
-          put(x.t, EV.SNAP, [0, 0, s.owner & 255, 0xff, ...i32(s.time[0]), ...i32(s.time[1]), cfg.mode, pw, 0, 0, 0, 0, 0, 0]);
+          put(x.t, EV.SNAP, [0, 0, s.owner & 255, 0xff, ...i32(s.time[0]), ...i32(s.time[1]), gm(), pw, 0, 0, 0, 0, 0, 0]);
           evSnap = evLast;
           put(x.t, EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
         }

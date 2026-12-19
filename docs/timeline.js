@@ -360,17 +360,18 @@
       const c = r.b && r.b.cfg;
       if (!c) { blocked.push(`${r.name}: this page hasn't got its settings yet`); continue; }
       const then = TL.lineAt(r.r, p), lineChange = lkey(then) !== lkey(r.r.line);
-      const modeChange = c.mode !== s.mode || !!c.countUp !== s.up;
-      plan.push({ r, s, c, then, lineChange, modeChange });
+      const setMode = s.set !== undefined ? s.set : s.mode;  // (the mode setting then, not the line's teams-only)
+      const modeChange = c.mode !== setMode || !!c.countUp !== s.up;
+      plan.push({ r, s, c, then, lineChange, modeChange, setMode });
     }
     if (blocked.length) return alert("Can't rewind to then:\n\n" + blocked.join("\n"));
     if (!plan.length) return alert("No button's state is known at that moment.");
     const MODES = ["teams only", "one timer", "two timers"];
-    const text = plan.map(({ r, s, then, lineChange, modeChange }) => {
+    const text = plan.map(({ r, s, then, lineChange, modeChange, setMode }) => {
       const st = s.winner >= 0 ? `${teamName(s.winner)} won` : s.owner < 0 ? "uncaptured" : `${teamName(s.owner)}${s.run ? "" : ", stopped"}`;
       const clk = s.mode === MODE_TEAMS ? "" : s.mode === MODE_ONE ? " " + fmtMs(s.clk[0], true) : ` ${fmtMs(s.clk[0], true)} / ${fmtMs(s.clk[1], true)}`;
       return `${r.name}: ${st}${clk}${lineChange ? (then ? ` (back into line ${lineNo(then.id)}, #${then.index})` : " (out of its line)") : ""}` +
-        `${modeChange ? ` (back to ${MODES[s.mode] || s.mode}, counting ${s.up ? "up" : "down"})` : ""}`;
+        `${modeChange ? ` (back to ${MODES[setMode] || setMode}, counting ${s.up ? "up" : "down"})` : ""}`;
     });
     if (!confirm(`Rewind every button to ${when(wall(p, B.nowPos))}?\n\n${text.join("\n")}` +
       (unknown.length ? `\n\nNot known then, left as they are: ${unknown.join(", ")}` : "") +
@@ -387,8 +388,8 @@
       for (const l of thenLines.values()) lines.send(l, l.members.map(id => ({ id, owner: -1 })));
       for (const id of nowIds) if (!thenLines.has(id)) lines.send({ id }, []);  // (everyone in it leaves)
     }
-    for (const { r, s, c, lineChange, modeChange } of plan) {
-      if (modeChange || lineChange) net.command(r.o, CMD_KIND_CONFIG, new Uint8Array(encodeConfig({ ...c, mode: s.mode, countUp: s.up ? 1 : 0 })));
+    for (const { r, s, c, lineChange, modeChange, setMode } of plan) {
+      if (modeChange || lineChange) net.command(r.o, CMD_KIND_CONFIG, new Uint8Array(encodeConfig({ ...c, mode: setMode, countUp: s.up ? 1 : 0 })));
       const owned = s.owned !== null && s.owned !== undefined ? Math.min(Math.round(s.owned), 0xfffffffe) : 0xffffffff;
       net.command(r.o, CMD_KIND_OP, cmd(OP.RESTORE, ["i8", s.owner], ["i8", s.winner], ["u8", s.run || (s.gp && s.was) ? 1 : 0],
         ["i32", Math.round(s.clk[0])], ["i32", Math.round(s.clk[1])], ["u32", owned]));
