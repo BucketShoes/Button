@@ -1684,6 +1684,7 @@ static uint32_t s_last_sound;  // while on: the last loop pass with a sound play
 static bool s_dim, s_sparse;
 static esp_pm_lock_handle_t s_usb_lock;
 static bool s_usb_lock_held;
+static bool s_usb_pll_held;  // the BBPLL kept on for the USB block (a host, or USB_FORCE): not for stay-awake alone
 static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
 // What USB does to light sleep (until a restart): USB_KEEP awake for a host (usb_lock_update; the usual), USB_IGNORE (serial "u0", op 26
 // sub 1 mode 2: light sleep as on a battery, the port stops), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
@@ -1874,7 +1875,7 @@ static bool countdown_running(void)
 // consumer without the option, so ours is still needed. The BBPLL count is IDF's (esp_private/rtc_clk.h);
 // its tick hook changes it from an interrupt, so ours is changed with interrupts off.
 // "Stay awake while on" (the setting: CONFIG_SLEEP_ON clear; the default until 2026-12-18): the same lock on a battery too (on,
-// peeking, auto-off), so no light sleep and no CPU clock changes with the radio running. A workaround, not a fix:
+// peeking, auto-off), so no light sleep with the radio running (the CPU clock as power management sets it). A workaround, not a fix:
 // 2026-12-10 light sleep with BLE running hung a button for good twice on this branch (12 min in on ESP-IDF 5.5.1,
 // about 7 s in on 5.5.6, caught by the LP watchdog); main never needed it, and what in this branch makes it needed
 // isn't known yet. Once it is, it belongs to that condition only. The cost is battery current while on (not
@@ -1898,25 +1899,34 @@ static void usb_lock_update(uint32_t now)
     }
     s_usb_seen = usb;
     s_usb_was_off = s_pwr == PWR_OFF;
-    if (usb && s_usb_lock_held) {  // (the frame number only moves with the USB clock running)
+    if (usb && s_usb_pll_held) {  // (the frame number only moves with the USB clock running)
         uint16_t f = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
         if (f != s_usb_sof && (int32_t)(s_usb_until - (now + USB_FRAMES_MS)) < 0) s_usb_until = now + USB_FRAMES_MS;
         s_usb_sof = f;
     }
     bool host = usb && (int32_t)(s_usb_until - now) > 0;
     bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
-    bool want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE || stay) && s_pwr != PWR_OFF;
+    // USB keeps the chip awake and the BBPLL on (the USB block's 48 MHz comes from it, and the CPU's drop to the
+    // 40 MHz crystal would otherwise turn it off); stay-awake only keeps it out of light sleep, the CPU clock left to
+    // power management as usual (from 2026-12-20; it held the BBPLL too).
+    bool usb_want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE) && s_pwr != PWR_OFF;
+    bool want = (usb_want || stay) && s_pwr != PWR_OFF;
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
-    if (want == s_usb_lock_held) return;
+    if (want == s_usb_lock_held && usb_want == s_usb_pll_held) return;
+    if (want != s_usb_lock_held) {
+        diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
+        ESP_LOGI(TAG, "USB: %s", want ? (usb_want ? "staying awake (a USB host)" : "staying awake (on)") : "light sleep allowed again");
+    }
+    if (want && !s_usb_lock_held) esp_pm_lock_acquire(s_usb_lock);
+    if (usb_want != s_usb_pll_held) {
+        portDISABLE_INTERRUPTS();
+        if (usb_want) rtc_clk_bbpll_add_consumer();
+        else rtc_clk_bbpll_remove_consumer();
+        portENABLE_INTERRUPTS();
+    }
+    if (!want && s_usb_lock_held) esp_pm_lock_release(s_usb_lock);
     s_usb_lock_held = want;
-    diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
-    ESP_LOGI(TAG, "USB: %s", want ? (host ? "staying awake (a USB host)" : "staying awake (on)") : "light sleep allowed again");
-    if (want) esp_pm_lock_acquire(s_usb_lock);
-    portDISABLE_INTERRUPTS();
-    if (want) rtc_clk_bbpll_add_consumer();
-    else rtc_clk_bbpll_remove_consumer();
-    portENABLE_INTERRUPTS();
-    if (!want) esp_pm_lock_release(s_usb_lock);
+    s_usb_pll_held = usb_want;
 }
 
 // PWR_EN also closes QBAT1, the charger's (TP4057 on VSYS) only full path into the cell: with it open the
