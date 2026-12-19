@@ -228,7 +228,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 
 - **Hello:** u16 node or origin id, u8 kind (1 button, 2 admin), u8 flags (bit0: this admin link is *active*; bit1, a button's: it serves a page's backfill, from 2026-12-17). A button's hello (from 2026-12-19) then has u32 the high 32 bits of its network ms, the same reading as the header's low 32, so a button joining moves forward to the whole 64-bit time (older hellos end at the flags, and only the low 32 bits are compared).
   A phone sends one after subscribing, and again to switch between active and passive. The button answers with
-  its own hello, which tells the phone its node id. Button links exchange hellos too.
+  its own hello, which tells the phone its node id. Button links exchange hellos too. A button sends nothing else on a link until its hello has gone (from 2026-12-20): the other end takes no items or time from a link before its hello, so anything sent first would be dropped there.
 - **Items:** any number of `u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len,
   payload`. Events only (below).
 - **Heartbeat:** u32 a hash of the sender's event summary (to phones: 0). Sent once a second on every link, active

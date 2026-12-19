@@ -277,6 +277,10 @@ static bool fb_item(fb_t *f, uint16_t origin, uint8_t stream, uint32_t ver, cons
 // (ble_send_frame). Everything sent is resent from what's held here if refused, never queued as bytes.
 static bool fb_send_as(link_t *l, const fb_t *f, bool control)
 {
+    // Nothing goes on a link before our hello: the peer takes no items (and no time) from a link until it has had
+    // it, so anything sent first would be dropped there, and an event counted as sent here would be lost. Refused
+    // like a busy link: the callers send it again later.
+    if (!l->hello_sent && f->b[1] != F_HELLO) return false;
     int rc = ble_send_frame(l->conn, f->b, f->n, control);
     if (rc == 0) {
         stats_frame(l->kind == K_BUTTON ? STATS_KIND_BUTTON : STATS_KIND_PHONE, f->b[1], false, f->n);
