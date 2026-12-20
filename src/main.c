@@ -71,6 +71,7 @@
 #include "display.h"
 #include "leds.h"
 #include "sense.h"
+#include "esp_private/panic_internal.h"
 
 static const char *TAG = "button";
 
@@ -1544,7 +1545,7 @@ static void wake_record(bool restart, int cause)
 // Every start (a reset of any kind, or a deep-sleep wake), in RTC RAM, for the page (the wake log
 // characteristic): what started it, what it found, what it did. The last WAKE_LOG_N; only a power-on
 // clears it, so a run of wakes or brown-outs that nobody could watch is still there once it's back on.
-#define WAKE_LOG_N 20
+#define WAKE_LOG_N 15  // (20 until 2026-12-20, with 12-byte entries: 8 + 15 x 16 still fits the 256-byte value)
 typedef struct {
     uint32_t ms;        // LP timer at the start (ms)
     uint8_t reset;      // esp_reset_reason()
@@ -1554,7 +1555,38 @@ typedef struct {
     uint8_t went;       // WENT_*, | 0x80 once the radio started
     uint8_t mv10;       // the last rest reading: (mV - 2500) / 10, 0 = none
     uint16_t awake_ms;  // since the start (after the boot loader), at the last update
+    uint32_t pc;        // after a panic or a watchdog: where it was (see s_panic_pc); 0 otherwise (from 2026-12-20)
 } wake_log_t;
+_Static_assert(sizeof(wake_log_t) == 16, "wake_log_t: the page and diag_read read 16-byte entries");
+// The last panic's PC, kept in RTC RAM for the start after it: IDF's panic handler is wrapped (-Wl,--wrap in
+// src/CMakeLists.txt). abort() and a failed assert both go through panic_abort: for abort() the PC it reports (its
+// caller's, in the details text), else the exception's own address. A watchdog's panic goes through it too.
+#define PANIC_MARK 0x50634d6bu
+static RTC_NOINIT_ATTR uint32_t s_panic_pc, s_panic_mark;
+extern bool g_panic_abort;
+extern char *g_panic_abort_details;
+void __real_esp_panic_handler(panic_info_t *info);
+void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
+{
+    uint32_t pc = (uint32_t)info->addr;
+    const char *d = g_panic_abort ? g_panic_abort_details : NULL;
+    for (; d && *d; d++)  // "abort() was called at PC 0x4201756f on core 0"
+        if (d[0] == 'P' && d[1] == 'C' && d[2] == ' ' && d[3] == '0' && d[4] == 'x') {
+            uint32_t v = 0;
+            int k = 5;
+            for (;; k++) {
+                char c = d[k];
+                int h = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                if (h < 0) break;
+                v = v << 4 | (uint32_t)h;
+            }
+            if (k > 5) pc = v;
+            break;
+        }
+    s_panic_pc = pc;
+    s_panic_mark = PANIC_MARK;
+    __real_esp_panic_handler(info);
+}
 enum { WENT_RUNNING = 0, WENT_DEEP = 1, WENT_BACK = 5, WENT_PEEK = 9, WENT_ON, WENT_OFF, WENT_AUTO };  // DEEP, BACK: + deep_t
 static RTC_NOINIT_ATTR wake_log_t s_wlog[WAKE_LOG_N];
 static RTC_NOINIT_ATTR uint32_t s_wlog_head, s_wlog_count, s_wlog_check;
@@ -1566,7 +1598,11 @@ static void wake_log_start(uint8_t reset, uint8_t cause, uint8_t pins, uint8_t f
         s_wlog_head >= WAKE_LOG_N || s_wlog_count > WAKE_LOG_N)
         s_wlog_head = s_wlog_count = 0;
     s_wlog_cur = &s_wlog[s_wlog_head];
-    *s_wlog_cur = (wake_log_t){.ms = (uint32_t)(esp_rtc_get_time_us() / 1000), .reset = reset, .cause = cause, .pins = pins, .from = from};
+    bool crash = reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT || reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT ||
+                 reset == ESP_RST_CPU_LOCKUP;
+    uint32_t pc = crash && s_panic_mark == PANIC_MARK ? s_panic_pc : 0;
+    s_panic_mark = 0;
+    *s_wlog_cur = (wake_log_t){.ms = (uint32_t)(esp_rtc_get_time_us() / 1000), .reset = reset, .cause = cause, .pins = pins, .from = from, .pc = pc};
     s_wlog_head = (s_wlog_head + 1) % WAKE_LOG_N;
     if (s_wlog_count < WAKE_LOG_N) s_wlog_count++;
     s_wlog_check = s_wlog_head ^ s_wlog_count ^ WLOG_CHECK;
