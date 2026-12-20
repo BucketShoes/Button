@@ -31,7 +31,7 @@ are gone. "As built" at the end has the values and the choices made while buildi
   jump (an off button joins with a later time, or the slow crystals catch up), so nothing a button times uses it.
   A hold that started 3 s ago by its own clock is 3 s old whatever the network time did. (Line lockouts already
   work this way.)
-- **No hot items.** Owner, running, the clocks and how long the owner has held it (line lockouts) are all in the
+- **No hot items.** Owner, running, the clocks and how long it has been owned by its owner (line lockouts) are all in the
   snapshots and events already; the timeline page draws them from there.
 - **No 10 s resend.** A neighbour is known alive from its link heartbeat; a button further away from being in a
   neighbour's neighbour list.

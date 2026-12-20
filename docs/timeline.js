@@ -1,6 +1,6 @@
 // The timeline drawn: a row per button with time across, bars in the owner's colour (hatched while stopped,
 // cross-hatched while game-paused, faint while off), marks for captures, admin changes, wins and starts, and
-// the lid holds under each row; a strip on top for how many buttons each team holds. Tap to see every
+// the lid presses under each row; a strip on top for how many buttons each team owns. Tap to see every
 // button's state and clocks at that moment; mark a start and an end for a round's summary.
 // The events come from index.html's `timeline`; this replays them (see design/lines-timeline.md, "Timeline").
 "use strict";
@@ -69,8 +69,8 @@
       [sw(`<rect y="4" width="22" height="6" fill="${NEUTRAL}" opacity=".6"/>`), "uncaptured"],
       [sw(`<rect y="6" width="22" height="2" fill="${NEUTRAL}"/>`), "off"],
       [sw(`<rect y="1" width="22" height="12" fill="${c1}" opacity=".65"/><text x="6" y="11" class="tl-mk">★</text>`), "won"],
-      [sw(`<rect y="5" width="16" height="3" fill="${c0}"/><rect x="17" y="5" width="5" height="3" fill="${c0}" opacity=".5"/>`), "lid held (faint: let go early)"],
-      [sw(`<rect x="1" y="5" width="20" height="3" fill="none" stroke="${c0}" stroke-dasharray="3 2"/>`), "still held (not final)"],
+      [sw(`<rect y="5" width="16" height="3" fill="${c0}"/><rect x="17" y="5" width="5" height="3" fill="${c0}" opacity=".5"/>`), "lid pressed (faint: let go early)"],
+      [sw(`<rect x="1" y="5" width="20" height="3" fill="none" stroke="${c0}" stroke-dasharray="3 2"/>`), "still pressed (not final)"],
       [sw(`<path d="M7 2h8l-4 5z" fill="${c1}" stroke="var(--text)" stroke-width=".6"/>`), "captured"],
       [sw(`<path d="M11 1l3 3-3 3-3-3z" fill="var(--text)"/>`), "admin change"],
       [sw(`<text x="6" y="11" class="tl-mk">✕</text>`), "win undone"],
@@ -82,7 +82,7 @@
       [sw(`<rect y="1" width="22" height="12" class="tl-range"/>`), "round"],
     ];
     const html = items.map(([icon, text]) => `<span class="tl-li">${icon} ${text}</span>`).join("") +
-      `<span class="tl-li">"held": buttons each team holds (team 1 from the top)</span>`;
+      `<span class="tl-li">"owned": buttons each team owns (team 1 from the top)</span>`;
     const el = root.querySelector(".tl-legend");
     if (el.dataset.key !== c0 + c1) { el.innerHTML = html; el.dataset.key = c0 + c1; }
   }
@@ -163,7 +163,7 @@
       out.push(`<line x1="${px}" y1="${AXIS - 4}" x2="${px}" y2="${H}" class="tl-grid-l${day ? " tl-day" : ""}"/><text x="${px + 2}" y="${AXIS - 7}" class="tl-ax${day ? " tl-day" : ""}">${lab}</text>`);
     }
 
-    // Who's winning: buttons held per team, stacked (team 1 from the top, team 2 from the bottom).
+    // Who's winning: buttons owned per team, stacked (team 1 from the top, team 2 from the bottom).
     const edges = [...new Set(B.rows.flatMap(r => r.r.segs.flatMap(s => [s.a, s.b])))].filter(p => p <= view.t1).sort((a, b) => a - b);
     const n = B.rows.length, y0 = AXIS;
     for (let k = 0; k + 1 < edges.length; k++) {
@@ -200,7 +200,7 @@
         else out.push(`<rect x="${xa}" y="${yb}" width="${w}" height="${BAR}" fill="${hatch(col, s.gp)}"/>`);
       }
       for (const h of row.r.holds) {
-        // Full: it captured (or paused or reset); faint: let go early, or nothing; dashed: still held (not final).
+        // Full: it captured (or paused or reset); faint: let go early, or nothing; dashed: still pressed (not final).
         const hb = h.b === null ? row.r.end : h.b;
         if (hb < view.t0 || h.a > view.t1) continue;
         const xa = x(Math.max(h.a, view.t0)), w = Math.max(1, x(hb) - xa), col = colour(row, h.team);
@@ -227,7 +227,7 @@
     svg.setAttribute("width", W);
     svg.setAttribute("height", H);
     svg.innerHTML = `<defs>${[...defs.values()].join("")}</defs>${out.join("")}`;
-    names.innerHTML = `<div style="height:${AXIS}px"></div><div class="tl-nm note" style="height:${STRIP}px">held</div>` +
+    names.innerHTML = `<div style="height:${AXIS}px"></div><div class="tl-nm note" style="height:${STRIP}px">owned</div>` +
       B.rows.map(r => `<div class="tl-nm" style="height:${ROW}px" title="${escHtml(r.name)}">${escHtml(r.name)}</div>`).join("");
     scroll.scrollLeft = anchor !== null && anchor !== undefined ? x(anchor) - scroll.clientWidth / 2 : view.follow ? W : keep;
     view.centre = null;
@@ -280,20 +280,20 @@
     if (html !== view.infoHtml) info.innerHTML = view.infoHtml = html;  // (unchanged: its buttons stay put for a tap)
   }
 
-  // Per button and per team between a and b: time held (owned while running), captures, owner changes, the
-  // longest it was held by one team without a change of owner.
+  // Per button and per team between a and b: time owned (while running), captures, owner changes, the
+  // longest it was owned by one team without a change of owner. (Owned, not the lid pressed: see r.holds for that.)
   function summary(B, a, b) {
-    const tot = [{ held: 0, caps: 0, long: 0 }, { held: 0, caps: 0, long: 0 }];
+    const tot = [{ owned: 0, caps: 0, long: 0 }, { owned: 0, caps: 0, long: 0 }];
     const fmt = ms => ms ? fmtMs(ms) : "–";
     const rows = B.rows.map(r => {
-      const held = [0, 0], long = [0, 0];
+      const owned = [0, 0], long = [0, 0];
       let caps = 0, swaps = 0, runOwner = -2, runLen = 0;
       for (const s of r.r.segs) {
         const sa = Math.max(s.a, a), sb = Math.min(s.b, b);
         if (sb <= sa) continue;
         if (s.owner !== runOwner) { runOwner = s.owner; runLen = 0; }
         if (s.owner >= 0 && s.run && !s.off) {
-          held[s.owner] += sb - sa;
+          owned[s.owner] += sb - sa;
           runLen += sb - sa;
           long[s.owner] = Math.max(long[s.owner], runLen);
         }
@@ -306,13 +306,13 @@
         last = st.s.owner;
       }
       for (const m of r.r.marks) if (m.k === "cap" && m.p >= a && m.p <= b) { caps++; if (m.team >= 0) tot[m.team].caps++; }
-      for (const t of [0, 1]) { tot[t].held += held[t]; tot[t].long = Math.max(tot[t].long, long[t]); }
-      return `<tr><td>${escHtml(r.name)}</td><td>${fmt(held[0])}</td><td>${fmt(held[1])}</td><td>${caps}</td><td>${swaps}</td>
+      for (const t of [0, 1]) { tot[t].owned += owned[t]; tot[t].long = Math.max(tot[t].long, long[t]); }
+      return `<tr><td>${escHtml(r.name)}</td><td>${fmt(owned[0])}</td><td>${fmt(owned[1])}</td><td>${caps}</td><td>${swaps}</td>
         <td>${fmt(long[0])}</td><td>${fmt(long[1])}</td></tr>`;
     });
-    return `<div class="tl-sum"><table><tr><th></th><th>Held T1</th><th>Held T2</th><th>Captures</th><th>Owner changes</th>
+    return `<div class="tl-sum"><table><tr><th></th><th>Owned T1</th><th>Owned T2</th><th>Captures</th><th>Owner changes</th>
       <th>Longest T1</th><th>Longest T2</th></tr>${rows.join("")}
-      <tr class="tl-tot"><td>Teams</td><td>${fmt(tot[0].held)}</td><td>${fmt(tot[1].held)}</td><td>${tot[0].caps + tot[1].caps}</td><td></td>
+      <tr class="tl-tot"><td>Teams</td><td>${fmt(tot[0].owned)}</td><td>${fmt(tot[1].owned)}</td><td>${tot[0].caps + tot[1].caps}</td><td></td>
       <td>${fmt(tot[0].long)}</td><td>${fmt(tot[1].long)}</td></tr></table></div>`;
   }
 

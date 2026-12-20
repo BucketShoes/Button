@@ -217,7 +217,7 @@
       while you're near them, so the page can switch when you move out of range of one.
       <span id="demo-link">No buttons? <a href="?demo">Try the demo</a> (simulated buttons).</span></span>
   </div>
-  <div id="demo-note" class="note" hidden>Demo: these buttons are simulated in this page. Holds and captures happen by themselves;
+  <div id="demo-note" class="note" hidden>Demo: these buttons are simulated in this page. Lid presses and captures happen by themselves;
     the controls work too. <a href="./">Leave the demo</a></div>
   <section id="game" class="card" hidden>
     <div id="links" class="note linkbar"></div>
@@ -567,7 +567,7 @@ function parseLine(d, me) {  // d: the event's bytes; me: the button that logged
 }
 // As the firmware's line_rule: can team take button b now, or after wait ms (enabled), or not at all.
 // A neighbour never heard from doesn't block. (A press for its own owner is a resume, never refused.)
-// The lockouts count the time a button's owner has held it while running (b.state.owned, ms; null unknown).
+// The lockouts count the time a button has been owned by its owner while running (b.state.owned, ms; null unknown).
 function lineRule(b, team) {
   const L = b.line, s = b.state, own = s ? s.owner : -1;
   if (own === team || (L.type === LINE_FORGE && own >= 0)) return { enabled: false, wait: 0 };
@@ -1361,7 +1361,7 @@ const timeline = {
       case EV.GPAUSE: return `${u8(0) ? "game paused" : "game resumed"} ${this.who(u16(2))}`;
       case EV.WIN: return i8(0) >= 0 ? `${teamName(i8(0))} won` : "win undone";
       case EV.PRESS: return `lid pressed (for ${teamName(i8(0))})${u8(1) & 1 ? ", line says no" : ""}${u8(1) & 2 ? ", game paused" : ""}`;
-      case EV.STAGE: return `still held at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
+      case EV.STAGE: return `lid still pressed at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
       case EV.RESULT: return `let go after ${(u16(0) / 1000).toFixed(1)} s: ` +
         (n >= 4 ? RESULT_NAME[u8(3)] || u8(3) : ["nothing", "captured", "paused", "reset", "power off"][u8(2)] || "");
       case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
@@ -1442,7 +1442,7 @@ const TL = (() => {
   }
 
   // Game time passing for one button's state, up to position `to`: while it runs, the owner's clock and how long
-  // the owner has held it (the line lockouts) move on.
+  // it has been owned by that owner (the line lockouts) move on.
   function run(s, to) {
     const dt = to - s.at;
     if (s.run && dt > 0) {
@@ -1468,7 +1468,7 @@ const TL = (() => {
       switch (e.type) {
         case EV.SNAP: {
           if (d[0] === SNAP_ADMIN) break;
-          // How long its owner has held it, running (a line's lockouts count it, like a clock): sent as the
+          // How long it has been owned by its owner, running (a line's lockouts count it, like a clock): sent as the
           // network time the owner changed, moved on by the time it wasn't running, so as long before the snapshot.
           const stamp = u32(d, 14), age = ((e.t >>> 0) - stamp) | 0;
           s = { at: p, run: !!(d[1] & 1), gp: !!(d[1] & 2), was: !!(d[1] & 4), up: !!(d[1] & 16), line: !!(d[1] & 32),
@@ -2269,7 +2269,7 @@ class Btn {
     else if (s.sparse) text += ` · idle ${c.idle[0]} min+ (half the LEDs)`;
     if (s.gamePaused) text += " · game paused";
     // A hold under way: how far it's got (shown as it goes; only final when it's let go).
-    if (s.held) text += ` · being held ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : ` for ${teamName(s.target)}`);
+    if (s.held) text += ` · lid pressed ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : ` for ${teamName(s.target)}`);
     o.textContent = text;
     o.style.background = col && (s.running || s.won) ? col : "";
     o.style.color = col && (s.running || s.won) ? "#111" : "";

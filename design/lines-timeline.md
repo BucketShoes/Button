@@ -106,10 +106,11 @@ items replaced.
   The setting shows in the timeline as admin changes: owners, clocks, line lockouts and running. Settings like
   colours and idle times are left alone. Everything is still logged.
 - **Display:** a row per button, time across, bars in the owner's colour, hatched while paused, grey while
-  unknown; marks for the other events; a strip above for who's winning (buttons held per team, or a line's
+  unknown; marks for the other events; a strip above for who's winning (buttons owned per team, or a line's
   frontier); zoom and scroll. Tonight by default: everything since the last long gap; older nights hidden.
-- **Rounds** aren't configured: pick a range (e.g. where the round started and ended) and the page gives time held
-  per team, captures, swaps and the longest hold, per button and per team.
+- **Rounds** aren't configured: pick a range (e.g. where the round started and ended) and the page gives time owned
+  per team (while running), captures, swaps and the longest time owned by one team without a change, per button and
+  per team. (Owned: the team's colour on it; not the lid being pressed, which is a hold.)
 
 ### As built
 
@@ -147,12 +148,12 @@ items replaced.
   the network time since, less that button's jumps since.
 - **Rewind** (`docs/timeline.js`, and command 21 in the firmware): pick a moment (tap, then by steps that follow
   the zoom, or to the event before or after), and the page sends a game pause to all, then each button its own
-  state then: owner, winner (so a win is undone), clocks, whether it runs at the resume, and how long its owner had
-  held it running (its line lockouts carry on from there). The game stays paused until Resume game. Each button
+  state then: owner, winner (so a win is undone), clocks, whether it runs at the resume, and how long it had been
+  owned by its owner, running (its line lockouts carry on from there). The game stays paused until Resume game. Each button
   logs it as a snapshot with the cause "rewind", so the timeline shows what really happened and then the rewind.
   It goes anywhere in the log: across a reset it just sets the state back; across a settings change it also puts
   back the mode and the count direction (in the snapshots), keeping the button's other settings as they are now
   (the log has no settings detail). Refused across a line change (line membership isn't in the log). A button
   whose state isn't known at that moment is left as it is.
-- **Line lockouts are game time:** they count the time the owner has held the button while running, like a
+- **Line lockouts are game time:** they count the time the button has been owned by its owner while running, like a
   clock, so they hold while it's stopped or game-paused, and a rewind sets them as it sets the clocks.

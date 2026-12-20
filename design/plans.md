@@ -107,7 +107,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
      sometimes it's a consistent timing, and then the buttons can just run the whistles (the page could also
      play sounds on a timer for it);
    - **button logic tied to the whistles,** either from that consistent timing or from an admin's press at each
-     whistle: for example in a line, whoever holds a button at the whistle advances, instead of "30 s since it
+     whistle: for example in a line, whoever owns a button at the whistle advances, instead of "30 s since it
      became vulnerable". Running the whistles also answers how advancing would know when the whistle is.
 5. **The map** (out of scope for now; button GPS stamped from the phone is the likely start).
 6. **A quieter network:** a "quiet once settled" setting, and "known buttons" that stop scanning once every known

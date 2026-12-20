@@ -1164,7 +1164,7 @@ static void hold_progress(uint32_t now, uint32_t held)
 
 static void game_tick(uint32_t now, uint32_t dt)
 {
-    // A line's lockouts count the time the owner has held it while running, like a clock: stopped or
+    // A line's lockouts count the time it has been owned by its owner while running, like a clock: stopped or
     // game-paused, "owner changed at" moves on with the time, so the count holds. (A rewind sets it as it sets
     // the clocks.)
     if (s_owned_since && !s_running) s_owned_since = (s_owned_since + dt) | 1;
