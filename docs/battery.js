@@ -98,7 +98,7 @@
       ${LEVELS.map(l => `<span class="tl-li"><span class="bt-key" style="background:${l.col};color:${l.ink}">${l.short}</span> ${l.name}</span>`).join("")}
       <span class="tl-li"><span class="bt-key bt-usb"></span> USB in</span>
       <span class="tl-li"><svg width="22" height="10" class="tl-lg"><line x1="1" y1="5" x2="21" y2="5" stroke="var(--warn)" stroke-dasharray="3 2"/></svg> low (3.5 V)</span>
-      <span class="tl-li bt-usbl"><svg width="22" height="10" class="tl-lg"><line x1="1" y1="5" x2="21" y2="5" stroke="#ccc" stroke-width="1.5"/></svg> light shade: USB voltage</span>
+      <span class="tl-li bt-usbl"><svg width="22" height="10" class="tl-lg"><line x1="1" y1="5" x2="21" y2="5" stroke="#ccc" stroke-width="0.75"/></svg> light shade: USB voltage</span>
     </div>
     <p class="note">The lines are each button's cell voltage, estimated with no load, from its status events: one when its
       battery moves 2 %, at most once a minute, and when it dims, goes off and so on. Straight between them. Off and
@@ -237,7 +237,7 @@
       }
       if (run) run.push([x(row.end), run[run.length - 1][1]]);
       for (const xy of runs) out.push(`<polyline points="${xy.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(" ")}" ` +
-        `fill="none" stroke="${row.colUsb}" stroke-width="1.5" stroke-linejoin="round"${da(row.dash)}/>`);
+        `fill="none" stroke="${row.colUsb}" stroke-width="0.75" stroke-linejoin="round"${da(row.dash)}/>`);
     }
 
     // A lane per button: its idle states (labelled where there's room), and USB as a strip under it.
