@@ -3,14 +3,20 @@
 // and with every snapshot). The lines are the cell voltage each button estimates with no load; under the chart,
 // a lane per button for how idle it was (half the LEDs, dimmed, auto-off, off: from the status flags and the power
 // events) and whether USB was in. The % is worked out from the voltage (src/main.c, batt_percent): on hover.
+// With "USB V" on, each button's USB voltage too (the vbus in the same reports), in a light shade of its colour.
 "use strict";
 (() => {
   const box = document.getElementById("tl-batt"), det = document.getElementById("tl-batt-d");
   const PLOT_H = 240, TOP = 6, LEFT = 78, RIGHT = 34, AXIS = 18, LANE = 14, USB_H = 4, ROW_GAP = 5;
   const LOW_MV = 3500;  // the firmware's battery-low threshold (BATT_LOW_MV)
-  // A colour per button, in a fixed order (by name, among every button with reports, so hiding one doesn't
-  // repaint the rest); from the 9th, the same colours dashed.
-  const SERIES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9", "#e66767"];
+  // A colour per button from a hash of its address, so it's the same every time (whatever it's named, whichever others
+  // there are): the battery in a full shade of it, USB in a light one. Two buttons can land on near hues.
+  const hue = o => {  // murmur3's finaliser: neighbouring addresses land far apart
+    let h = o >>> 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+    return (h >>> 0) % 360;
+  };
+  const colBatt = o => `hsl(${hue(o)} 70% 55%)`, colUsb = o => `hsl(${hue(o)} 100% 80%)`;
   // Idle states, awake included (so it isn't taken for "no reports yet"): each its own colour and a label in the lane.
   const LEVELS = [{ name: "awake", short: "on", col: "#e4dfcf", ink: "#0b0b0b" },
     { name: "half the LEDs", short: "½", col: "#3fc1c9", ink: "#0b0b0b" },
@@ -18,9 +24,10 @@
     { name: "auto-off", short: "auto-off", col: "#f0b44c", ink: "#0b0b0b" },
     { name: "off", short: "off", col: "#5d566b", ink: "#ffffff" }];
   const SPANS = [["6 h", 6 * 3600e3], ["1 day", 864e5], ["3 days", 3 * 864e5], ["1 week", 7 * 864e5], ["All", 0]];
-  const HIDE_KEY = "battery-hidden";
-  const view = { span: 0, hidden: new Set() };
+  const HIDE_KEY = "battery-hidden", USB_KEY = "battery-usb";
+  const view = { span: 0, hidden: new Set(), usb: false };
   try { for (const o of JSON.parse(localStorage.getItem(HIDE_KEY) || "[]")) view.hidden.add(o); } catch {}
+  try { view.usb = localStorage.getItem(USB_KEY) === "1"; } catch {}
   // The firmware's batt_percent, worked out from the voltage (not the % in the report: it's this, truncated). Straight
   // between the table's points, and on past both ends along the end segments (below 0 %, above 100 %). pctf is
   // unrounded, for placing things on the scale; pct is what the firmware shows.
@@ -33,10 +40,15 @@
   };
   const pct = mv => Math.trunc(pctf(mv));
   const SCALE_MV = [2700, 4400];  // the most the scale stretches to (-24 % .. 120 %)
-  const sw = (col, dash) => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"${dash ? ' stroke-dasharray="4 2"' : ""}/></svg>`;
+  const USB_TOP_MV = 5600;        // with USB shown, the most it stretches up to (on past 4.2 V the scale is linear in volts)
+  const sw = col => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"/></svg>`;
+  // Both shades, battery under USB (USB only while it's shown).
+  const sw2 = o => !view.usb ? sw(colBatt(o)) : `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="2.5" x2="17" y2="2.5" ` +
+    `stroke="${colUsb(o)}" stroke-width="2.5"/><line x1="1" y1="7.5" x2="17" y2="7.5" stroke="${colBatt(o)}" stroke-width="2.5"/></svg>`;
 
   box.innerHTML = `
     <div class="row bt-ctl">${SPANS.map(([l, ms]) => `<button data-span="${ms}">${l}</button>`).join("")}
+      <button class="bt-usbv" title="Each button's USB voltage too, in a light shade of its colour">USB V</button>
       <span class="note grow bt-span"></span></div>
     <div class="bt-chips"></div>
     <div class="bt-wrap"><svg class="bt-svg"></svg><div class="bt-tip" hidden></div></div>
@@ -44,10 +56,12 @@
       ${LEVELS.map(l => `<span class="tl-li"><span class="bt-key" style="background:${l.col};color:${l.ink}">${l.short}</span> ${l.name}</span>`).join("")}
       <span class="tl-li"><span class="bt-key bt-usb"></span> USB in</span>
       <span class="tl-li"><svg width="22" height="10" class="tl-lg"><line x1="1" y1="5" x2="21" y2="5" stroke="var(--warn)" stroke-dasharray="3 2"/></svg> low (3.5 V)</span>
+      <span class="tl-li bt-usbl"><svg width="22" height="10" class="tl-lg"><line x1="1" y1="5" x2="21" y2="5" stroke="#ccc" stroke-width="1.5"/></svg> light shade: USB voltage</span>
     </div>
     <p class="note">The lines are each button's cell voltage, estimated with no load, from its status events: one when its
       battery moves 2 %, at most once a minute, and when it dims, goes off and so on. Straight between them. Off and
-      auto-off come from its power events. Tap a button above to hide or show it.</p>`;
+      auto-off come from its power events. Tap a button above to hide or show it. USB V adds each button's USB
+      voltage while it's plugged in (on the same volts; above 4.2 V the scale is even in volts).</p>`;
   const chips = box.querySelector(".bt-chips"), svg = box.querySelector(".bt-svg"), tip = box.querySelector(".bt-tip");
   const wrap = box.querySelector(".bt-wrap");
 
@@ -82,16 +96,16 @@
       all.push({ o, r, name: b ? b.label() : `Button-${hex4(o)}`, end, lanes: lanes(r, end) });
     }
     all.sort((x, y) => x.name.localeCompare(y.name) || x.o - y.o);
-    all.forEach((x, i) => { x.col = SERIES[i % SERIES.length]; x.dash = i >= SERIES.length; });
+    for (const x of all) { x.col = colBatt(x.o); x.colUsb = colUsb(x.o); }
     const rows = all.filter(x => !view.hidden.has(x.o));
     const W = Math.max(240, wrap.clientWidth || 600), pw = W - LEFT - RIGHT;
     // Unchanged (no new report or power change, the same minute): left as it is, so a hover stays put.
-    const key = [view.span, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
+    const key = [view.span, view.usb, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
                  ...all.map(x => `${x.o}:${x.r.batt.length}:${x.lanes.length}:${x.name}`)].join();
     if (key === view.key) return;
     view.key = key;
     chips.innerHTML = all.length ? all.map(x => `<button class="bt-chip${view.hidden.has(x.o) ? " off" : ""}" data-o="${x.o}">` +
-      `${sw(x.col, x.dash)} ${escHtml(x.name)}</button>`).join("") +
+      `${sw2(x.o)} ${escHtml(x.name)}</button>`).join("") +
       `<button data-all="1">All</button><button data-all="0">None</button>` : "";
     if (!all.length) {
       svg.innerHTML = "";
@@ -107,9 +121,19 @@
     let lo = 0, hi = 100;
     for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.battMv > 0) { lo = Math.min(lo, pctf(b.battMv)); hi = Math.max(hi, pctf(b.battMv)); }
     lo = Math.max(pctf(SCALE_MV[0]), Math.floor(lo / 10) * 10); hi = Math.min(pctf(SCALE_MV[1]), Math.ceil(hi / 10) * 10);
+    // USB: up over its readings while it was in. The battery's % labels stop where the battery's scale does,
+    // and the plot grows taller with it so the battery keeps its room.
+    const pctHi = hi;
+    if (view.usb) {
+      let uh = 0;
+      for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.usb && b.vbus > 0) uh = Math.max(uh, Math.min(b.vbus, USB_TOP_MV));
+      if (uh) hi = Math.max(hi, Math.ceil(pctf(uh) / 10) * 10);
+    }
+    const plotH = Math.round(PLOT_H * Math.max(1, (hi - lo) / 120));
+    const topMv = Math.max(SCALE_MV[1], view.usb ? USB_TOP_MV : 0);
     const x = p => LEFT + (p - t0) / span * pw;
-    const y = mv => TOP + (hi - Math.min(hi, Math.max(lo, pctf(mv)))) / (hi - lo) * PLOT_H;
-    const lanesTop = TOP + PLOT_H + AXIS + 6, rowH = LANE + USB_H + 1 + ROW_GAP;
+    const y = mv => TOP + (hi - Math.min(hi, Math.max(lo, pctf(mv)))) / (hi - lo) * plotH;
+    const lanesTop = TOP + plotH + AXIS + 6, rowH = LANE + USB_H + 1 + ROW_GAP;
     const H = lanesTop + rows.length * rowH;
     const out = [];
 
@@ -121,21 +145,26 @@
       const d = new Date(w), time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const day = d.toLocaleDateString([], { weekday: "short" }) + " " + d.getDate();
       const lab = span > 864e5 ? (step >= 864e5 ? day : `${day} ${time}`) : time, px = x(w + off);
-      out.push(`<line x1="${px}" y1="${TOP}" x2="${px}" y2="${H}" class="tl-grid-l"/><text x="${px + 2}" y="${TOP + PLOT_H + 13}" class="tl-ax">${lab}</text>`);
+      out.push(`<line x1="${px}" y1="${TOP}" x2="${px}" y2="${H}" class="tl-grid-l"/><text x="${px + 2}" y="${TOP + plotH + 13}" class="tl-ax">${lab}</text>`);
     }
     // Gridlines and labels on the right every 10 % (20 % when it's stretched past 0..100).
-    const yp = q => TOP + (hi - q) / (hi - lo) * PLOT_H, pstep = hi - lo > 110 ? 20 : 10;
-    for (let q = Math.ceil(lo / pstep) * pstep; q <= hi; q += pstep)
+    const yp = q => TOP + (hi - q) / (hi - lo) * plotH, pstep = pctHi - lo > 110 ? 20 : 10;
+    for (let q = Math.ceil(lo / pstep) * pstep; q <= pctHi; q += pstep)
       out.push(`<line x1="${LEFT}" y1="${yp(q)}" x2="${W - RIGHT}" y2="${yp(q)}" class="tl-grid-l"/>` +
         `<text x="${W - RIGHT + 4}" y="${yp(q) + 3}" class="tl-ax">${q} %</text>`);
     // Volts on the left at every 0.1 V, where each falls (unevenly); a label only where there's room for it.
     let lastY = -1e9;
-    for (let mv = Math.ceil(SCALE_MV[1] / 100) * 100; mv >= SCALE_MV[0]; mv -= 100) {
+    // Above the % labels (USB's part), a gridline at each labelled volt instead.
+    for (let mv = Math.ceil(topMv / 100) * 100; mv >= SCALE_MV[0]; mv -= 100) {
       const q = pctf(mv);
       if (q < lo - 1e-9 || q > hi + 1e-9) continue;
       const yy = yp(q);
       out.push(`<line x1="${LEFT - 3}" y1="${yy}" x2="${LEFT}" y2="${yy}" stroke="var(--muted)"/>`);
-      if (yy - lastY >= 11) { out.push(`<text x="${LEFT - 5}" y="${yy + 3}" class="tl-ax" text-anchor="end">${(mv / 1000).toFixed(1)} V</text>`); lastY = yy; }
+      if (yy - lastY >= 11) {
+        out.push(`<text x="${LEFT - 5}" y="${yy + 3}" class="tl-ax" text-anchor="end">${(mv / 1000).toFixed(1)} V</text>`);
+        if (q > pctHi + 1e-9) out.push(`<line x1="${LEFT}" y1="${yy}" x2="${W - RIGHT}" y2="${yy}" class="tl-grid-l"/>`);
+        lastY = yy;
+      }
     }
     if (pctf(LOW_MV) > lo && pctf(LOW_MV) < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
 
@@ -149,7 +178,22 @@
       const xy = shown.map(b => [x(Math.max(b.p, t0)), y(b.battMv)]);
       xy.push([x(row.end), xy[xy.length - 1][1]]);
       out.push(`<polyline points="${xy.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(" ")}" fill="none" stroke="${row.col}" ` +
-        `stroke-width="2" stroke-linejoin="round"${row.dash ? ' stroke-dasharray="6 3"' : ""}/>`);
+        `stroke-width="2" stroke-linejoin="round"/>`);
+    }
+    // USB: a run of lines while it was in (the USB flag, with a reading), each on to the report that ended it (flat: nothing reported between).
+    if (view.usb) for (const row of rows) {
+      const pts = row.r.batt;
+      let k = pts.findIndex(b => b.p >= t0);
+      if (k < 0) k = pts.length;
+      const shown = pts.slice(Math.max(0, k - 1)), runs = [];
+      let run = null;
+      for (const b of shown) {
+        if (b.usb && b.vbus > 0) { if (!run) runs.push(run = []); run.push([x(Math.max(b.p, t0)), y(b.vbus)]); }
+        else if (run) { run.push([x(Math.max(b.p, t0)), run[run.length - 1][1]]); run = null; }
+      }
+      if (run) run.push([x(row.end), run[run.length - 1][1]]);
+      for (const xy of runs) out.push(`<polyline points="${xy.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(" ")}" ` +
+        `fill="none" stroke="${row.colUsb}" stroke-width="1.5" stroke-linejoin="round"/>`);
     }
 
     // A lane per button: its idle states (labelled where there's room), and USB as a strip under it.
@@ -157,7 +201,7 @@
       const ly = lanesTop + i * rowH;
       const nm = row.name.length > 11 ? row.name.slice(0, 10) + "…" : row.name;
       out.push(`<text x="${LEFT - 10}" y="${ly + LANE - 3}" class="bt-ln" text-anchor="end">${escHtml(nm)}</text>` +
-        `<line x1="${LEFT - 6}" y1="${ly + 1}" x2="${LEFT - 6}" y2="${ly + LANE + USB_H}" stroke="${row.col}" stroke-width="3"${row.dash ? ' stroke-dasharray="3 2"' : ""}/>`);
+        `<line x1="${LEFT - 6}" y1="${ly + 1}" x2="${LEFT - 6}" y2="${ly + LANE + USB_H}" stroke="${row.col}" stroke-width="3"/>`);
       out.push(`<rect x="${LEFT}" y="${ly}" width="${pw}" height="${LANE}" fill="var(--bg)"/>`);
       for (const l of row.lanes) {
         if (l.b < t0) continue;
@@ -190,8 +234,8 @@
       let b = null;
       for (const q of row.r.batt) { if (q.p > p) break; b = q; }
       const l = row.lanes.filter(z => z.a <= p).pop(), lv = l ? LEVELS[l.level] : LEVELS[0];
-      return `<div class="bt-tr">${sw(row.col, row.dash)}<span>${escHtml(row.name)}</span>` + (b
-        ? `<span>${(b.battMv / 1000).toFixed(2)} V · ${pct(b.battMv)} %${b.battLow ? " · low" : ""} · ${lv.name}${b.usb ? " · USB" : ""}</span>`
+      return `<div class="bt-tr">${sw2(row.o)}<span>${escHtml(row.name)}</span>` + (b
+        ? `<span>${(b.battMv / 1000).toFixed(2)} V · ${pct(b.battMv)} %${b.battLow ? " · low" : ""} · ${lv.name}${b.usb ? " · USB" + (b.vbus > 0 ? ` ${(b.vbus / 1000).toFixed(2)} V` : "") : ""}</span>`
         : `<span class="note">no report yet</span>`) + `</div>`;
     });
     tip.innerHTML = `<b>${view.wall(p).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</b>${lines.join("")}`;
@@ -222,11 +266,20 @@
     try { localStorage.setItem(HIDE_KEY, JSON.stringify([...view.hidden])); } catch {}
     render();
   });
+  const usbBtn = box.querySelector(".bt-usbv"), usbLegend = box.querySelector(".bt-usbl");
+  const showUsb = () => { usbBtn.classList.toggle("on", view.usb); usbLegend.style.display = view.usb ? "" : "none"; };
+  showUsb();
   box.querySelector(".bt-ctl").addEventListener("click", e => {
     const b = e.target.closest("button");
     if (!b) return;
+    if (b === usbBtn) {
+      view.usb = !view.usb;
+      try { localStorage.setItem(USB_KEY, view.usb ? "1" : "0"); } catch {}
+      showUsb();
+      return render();
+    }
     view.span = +b.dataset.span;
-    box.querySelectorAll(".bt-ctl button").forEach(x => x.classList.toggle("on", x === b));
+    box.querySelectorAll(".bt-ctl button[data-span]").forEach(x => x.classList.toggle("on", x === b));
     render();
   });
   box.querySelector(`.bt-ctl button[data-span="0"]`).classList.add("on");
