@@ -8,12 +8,11 @@ things are as they are: read the doc and the comment block above the code before
 
 ## Mistakes to avoid
 
-- **Status statements in docs are often old** ("not tested yet", "not built", status sections dated November 2026,
-  when most of it was still being built). They are not evidence. Check the code, logs and dumps, then say what they show, or that you don't
-  know. Don't write new "not tested yet" notes.
-- **Some things are workarounds, not features.** "Power rails held on" (PWR_EN) is a temporary workaround for an
-  intermittent inrush glitch, worse when the radio draws more at once (`design/plans.md`, "Power: still open").
-  "Stay awake while on" is a workaround for a light-sleep hang. Say so when touching or describing them.
+- **Docs and comments are sometimes out of date, and status lines often are** ("not tested yet", "not built",
+  November 2026 status sections). The code wins: check it, the logs and dumps, and say what they show or that you
+  don't know. Fix an out-of-date doc when you find one; don't write new "not tested yet" notes.
+- **Some settings and code are workarounds** for hardware or IDF problems, not features; the comment or doc next to
+  them says so. Don't build on them, and say so when describing them.
 - **Don't assume why a button reset; check its logs.** The 2026-12-01 start-up fault notes describe hardware states
   that no longer apply (a unit with no cell, or an extra capacitor on 3V3_SW), so they don't explain resets now.
 - **Power behaviour:** say which choice (on, off, shipping), which battery level, and "in the current code"; the design
@@ -23,8 +22,6 @@ things are as they are: read the doc and the comment block above the code before
 - **A saved or logged field never changes meaning.** "Change the default" means `config_defaults()` only: saved
   settings, timeline SETTINGS events and page copies record what a button had.
 - **Dump before flashing or pressing Defaults:** both clear the diagnostics (`tools/bench/dumpall.py`).
-- **ESP-IDF 5.5.1 is deliberate:** 5.5.6 was tried and had problems (`design/notes/stability-2026-12-10.md`).
-
 ## The control page
 
 The user sees the system through the page and thinks of features by where they sit on it, so use its names for
