@@ -55,17 +55,13 @@ There is no test suite: changes are checked on buttons, in the demo, or with the
   built from readings (`design/power-lifecycle.md`).
 - The displays and LED chain lose their state when their rails drop.
 
-## Architecture
+## Where to look
 
-`main.c` is the game, the power states and the game loop in `app_main`; nearly everything runs on that loop,
-including `mesh_tick`, `ftm_tick` and the flash logs. The other tasks are the NimBLE host (`ble.c` queues writes
-and frames for the loop to take) and the audio task. Power has two axes: the saved choice (`intent_t`: on, off,
-shipping) and what it is doing (`pwr_t` plus the deep sleeps); any reset returns to the choice.
-
-All state moves between buttons as events (`design/event-sync.md`): each button logs its own in the timeline ring
-(`tlog.c`), every event crosses every link once in order per origin, and page actions are events too. Durations are
-timed on the button's own clock; network time only places events. Open: event lists can have holes after a
-catch-up burst (`design/notes/event-gap-2026-12-14.md`).
+How the game, power states and network work is in `design/event-sync.md` (all state moves as events through the
+timeline ring), `design/power-lifecycle.md` (the power states and battery levels) and the comment blocks in
+`main.c`. `main.c` runs nearly everything on one game loop in `app_main`; the NimBLE host and audio are the only
+other tasks. Open problem: event lists can have holes after a catch-up burst
+(`design/notes/event-gap-2026-12-14.md`).
 
 ## Things that must change together
 
