@@ -178,3 +178,37 @@ USB-C VBUS ── TP4057 (CHRG1) BAT pin = CHG_OUT ── net tie (REF**) ──
 - Audio level and intelligibility from the FS-1540.
 - WS2812 behaviour as VSYS sags.
 - VBAT_SENSE scaling and offset.
+
+## Other boards
+
+The firmware also builds for boards other than b43, to run as nodes on the network (BLE network and FTM
+ranging). Each is a PlatformIO env, which picks the board through `boards/<env's board>.defaults` (the Kconfig
+choice "Board"). `src/board.h` has each board's pins, and a `BOARD_HAS_` flag per part, so code that drives a part is
+compiled only where the board has it. The game LED frame is b43's on every board; a board drives the first
+`LED_COUNT_PHYS` of it.
+
+| Env | Board | Flash | Feedback | What it doesn't have (of b43's) |
+|---|---|---|---|---|
+| `button` | b43 | 8 MB | displays, 8 WS2812 + strip, speaker, red status LED (IO23) | |
+| `xiao_c6` | Seeed XIAO ESP32C6 | 4 MB | user LED, IO15, active low, as the status LED | lid, pedals, PWR_EN, VSYS and VBUS sensing, displays, WS2812s, speaker |
+| `devkitc_c6` | ESP32-C6-DevKitC-1 (WROOM-1) | 8 MB | one WS2812 on IO8, as LED1 (team 1's centre) | lid, pedals, PWR_EN, sensing, displays, speaker, status LED |
+| `devkitm_c6` | ESP32-C6-DevKitM-1 (MINI-1) | 4 MB | as DevKitC-1 | as DevKitC-1 |
+
+- **BOOT:** GPIO9 on all of them (Kconfig `BOARD_BOOT_GPIO`): a tact switch to GND, with the same holds as b43's.
+- **XIAO RF switch:** IO3 driven low powers it, IO14 picks the antenna (low: the ceramic one; Kconfig
+  `BOARD_XIAO_EXT_ANTENNA` for the U.FL), set first thing at every start (`board_init`) and kept driven through
+  light sleep. Nothing else on the XIAO drives those pins (on b43, IO3 is the VSYS sense).
+- **No sensing** (every board but b43): no battery reading ever (the level stays normal, so no low, dead or
+  overdischarge behaviour), and USB power is taken as always there. The XIAO's charger and buck give the chip no
+  signal, and its battery divider (2 x 200k to A0, IO0, Seeed's suggestion) isn't on the board. A XIAO on a cell has
+  no cut-off from the firmware until a divider and its reading are added.
+- **Deep sleep:** b43 wakes on a lid press or USB appearing. These boards have neither (BOOT, IO9, isn't an LP pad,
+  so it can't wake deep sleep), so factory off (shipping) is ignored on them; every other deep sleep has a timer.
+- **4 MB flash** (`partitions_4mb.csv`): no audio partition, a 1 MB scan log, 640 KB kept free for a BLE update loader
+  (the factory app to come), then one 1.75 MB app slot (`ota_0`). The timeline is last, with room to grow to 256 KB
+  where it is.
+- **DevKitC-1 vs DevKitM-1** (Espressif's user guides): the module and the flash size differ, and the M-1 breaks out
+  IO14 but not IO10 and IO11. Both have the native USB port and a UART bridge port; the console is on the native one.
+- **Bench tools** (`tools/bench/dumpall.py`, `tools/read_buttons.py`) read b43's 8 MB offsets, so they don't fit the 4 MB
+  layout.
+

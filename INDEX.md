@@ -14,7 +14,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Licence terms | [LICENSE-hardware.md](LICENSE-hardware.md) |
 | Using the button and the control page | [design/user-guide.md](design/user-guide.md) |
 | Bluetooth protocol, for writing a controller | [design/ble-protocol.md](design/ble-protocol.md) |
-| Board pins, power, displays, LEDs, audio | [design/hardware.md](design/hardware.md) |
+| Board pins, power, displays, LEDs, audio; other boards | [design/hardware.md](design/hardware.md) |
 | Build feedback and next-revision items | [design/next-revision.md](design/next-revision.md) |
 | Plans, decisions, ideas, known fixes | [design/plans.md](design/plans.md) |
 | Early concept notes | [design/design-notes.md](design/design-notes.md) |
@@ -56,8 +56,8 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 
 ### design/hardware.md
 - **Kind:** hardware reference for board b43.
-- **Holds:** pin map; power; displays; LEDs; audio; connectors; differences from the concept design; items not yet measured.
-- **New notes:** a pin or net in the pin map; a power detail in *Power*; a part in its subsystem section; a change from the concept in *Differences*.
+- **Holds:** pin map; power; displays; LEDs; audio; connectors; differences from the concept design; items not yet measured; the other boards the firmware builds for.
+- **New notes:** a pin or net in the pin map; a power detail in *Power*; a part in its subsystem section; a change from the concept in *Differences*; another board in *Other boards*.
 
 ### design/next-revision.md
 - **Kind:** build feedback and a list for the next revision.

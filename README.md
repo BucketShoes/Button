@@ -141,8 +141,14 @@ From a terminal: `pio run -t upload --upload-port <port>`, then `pio device moni
 (a status line every second and an event log). On Windows `pio` usually isn't on PATH; it's
 `~\.platformio\penv\Scripts\pio.exe`.
 
-Chip options are in `sdkconfig.defaults`; delete the generated `sdkconfig.button` after editing it.
-The flash layout is in `partitions.csv`: a 3 MB app, a 1 MB `audio` partition, the 2 MB scan log, the timeline ring and the core dumps.
+Each board has its own PlatformIO env: `button` (this board), `xiao_c6`, `devkitc_c6` and `devkitm_c6`
+(`pio run -e xiao_c6 -t upload ...`). The other boards run as network nodes, with what they have of the button's
+parts; see `design/hardware.md`, "Other boards".
+
+Chip options are in `sdkconfig.defaults`, then the env's `boards/<board>.defaults`; delete the generated
+`sdkconfig.<env>` after editing either.
+The flash layout is in `partitions.csv` (8 MB): a 3 MB app, a 1 MB `audio` partition, the 2 MB scan log, the timeline
+ring and the core dumps. 4 MB boards use `partitions_4mb.csv`.
 
 <details>
 <summary>Optional: a music clip</summary>
