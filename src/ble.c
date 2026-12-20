@@ -1348,6 +1348,7 @@ static void publish(uint8_t *dst, size_t *dst_len, uint16_t handle, const void *
 void ble_publish_state(const void *p, size_t n) { publish(s_state, &s_state_len, s_state_h, p, n); }
 void ble_publish_config(const void *p, size_t n) { publish(s_config, &s_config_len, s_config_h, p, n); }
 int ble_connections(void) { return s_conns; }
+int ble_phone_links(void) { return phone_links(); }
 
 // NimBLE's shared buffer pool (msys: the ACL packets and HCI events the host takes in), for the status line:
 // the fewest free since the last call (sampled at each advert report), and the advert reports in that time.

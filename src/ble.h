@@ -49,6 +49,7 @@ bool ble_poll(ble_msg_t *m);                       // non-blocking
 void ble_publish_state(const void *p, size_t n);   // read value + notify subscribers
 void ble_publish_config(const void *p, size_t n);  // read value + notify subscribers
 int ble_connections(void);
+int ble_phone_links(void);  // links whose hello said they're a page (a link not yet introduced counts as neither)
 // NimBLE buffers (msys) free now, the fewest free and the advert reports since the last call, and the pool size.
 int ble_acl_credits(void);
 int ble_tx_inflight(void);

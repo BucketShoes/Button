@@ -2407,11 +2407,9 @@ static uint8_t state_flags2(void)
                      (batt_level() >= BATT_LOW ? 2 : 0));
 }
 // Phones (and anything else not a button) connected to this button.
-static int phone_links(void)
-{
-    int n = ble_connections() - mesh_button_links();
-    return n < 0 ? 0 : n;
-}
+// Pages linked to this button: links whose hello said so (ble.c's link kind). Until 2026-12-20 it was every
+// connection less the button links heard from lately, so a button link still forming or quiet counted as a phone.
+static int phone_links(void) { return ble_phone_links(); }
 
 static void publish_state(uint32_t now)
 {
