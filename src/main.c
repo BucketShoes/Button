@@ -32,6 +32,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -61,6 +62,7 @@
 #include "audio.h"
 #include "ble.h"
 #include "board.h"
+#include "driver/temperature_sensor.h"
 #include "mesh.h"
 #include "ftm.h"
 #include "slog.h"
@@ -1302,6 +1304,7 @@ static void usb_replug(uint32_t now)
 }
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
 static volatile bool s_awake_led;     // debug: red LED lit while out of light sleep (see pm_init)
+static volatile bool s_stat_ident;    // the status LED is showing identify (BOARD_IDENT_ON_STAT_LED): the awake LED keeps off it
 static uint8_t s_reset_reason;
 
 typedef struct __attribute__((packed)) {
@@ -1735,6 +1738,34 @@ static void game_save_as(pwr_t pwr);
 static void game_save_flash(void);
 static void game_flash_clear(void);
 static uint8_t s_last_frame_valid;
+
+// The chip's own temperature sensor (the die, not the air: it runs warmer than the board around it), read every
+// TEMP_EVERY_MS. TEMP_NONE: no reading.
+#define TEMP_EVERY_MS 10000
+#define TEMP_NONE INT8_MIN
+static int8_t s_temp_c = TEMP_NONE;
+static void temp_tick(uint32_t now)
+{
+    static temperature_sensor_handle_t h;
+    static bool failed;
+    static uint32_t next;
+    if (failed || (int32_t)(now - next) < 0) return;
+    next = now + TEMP_EVERY_MS;
+    if (!h) {
+        temperature_sensor_config_t c = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+        if (temperature_sensor_install(&c, &h) != ESP_OK) {
+            failed = true;
+            ESP_LOGW(TAG, "temperature sensor: install failed");
+            return;
+        }
+    }
+    float t;
+    // Enabled only for the reading (it holds a clock while enabled).
+    if (temperature_sensor_enable(h) == ESP_OK) {
+        s_temp_c = temperature_sensor_get_celsius(h, &t) == ESP_OK ? (int8_t)(t < -127 ? -127 : t > 127 ? 127 : t + (t < 0 ? -0.5f : 0.5f)) : TEMP_NONE;
+        temperature_sensor_disable(h);
+    }
+}
 
 static bool s_usb;  // USB power, from the VBUS pin's digital level (updated every loop pass)
 static bool on_usb(void) { return s_usb; }
@@ -2577,7 +2608,8 @@ enum {
     EV_LINE = 14,     // u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 start (its team
                       // after a reset: 0 uncaptured, 1, 2), u8 n, n x u16 members
     EV_STATUS = 15,   // u8 flags (bit0 USB, 1 dimmed, 2 sparse, 3 battery low), i8 battery %, u16 battery mV,
-                      // u16 VSYS mV, u16 VBUS mV, u16 awake per mille, u8 phones, u8 n, n x (u16 node, i8 RSSI, u8 PHY)
+                      // u16 VSYS mV, u16 VBUS mV, u16 awake per mille, u8 phones, u8 n, n x (u16 node, i8 RSSI, u8 PHY),
+                      // then (from 2026-12-21) i8 chip temperature in deg C (-128: no reading)
     EV_ACTION = 16,   // (a page's) u16 target (MESH_ALL: every button), u8 ACT_*, then the command or the settings
     EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
     EV_CONFIRM = 18,  // u16 id, u8 n, n x u16: its proposal won, and this is the line, final (latecomers included)
@@ -2591,6 +2623,7 @@ enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define TL_JUMP_MIN_MS 1000      // jumps are added up until they come to this
 #define TL_BATT_EVERY_MS 60000   // the battery is logged at most this often (unless something else changed)
 #define TL_BATT_STEP 2           // ... when the percent has moved this far, or the low warning came or went
+#define TL_TEMP_STEP 3           // the temperature too (deg C), on the same limit
 #define ACT_HISTORY_MS 60000     // actions from before this button's start (less this) were before it was here
 #define IDENT_LATE_MS 3000       // identifying one button: not after this (a late flash can be taken for another)
 static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
@@ -2605,7 +2638,7 @@ static struct {
 } s_tl;  // the state as logged
 static struct {
     uint8_t flags, phones, n;
-    int pct;
+    int pct, temp;
     uint16_t nb[MESH_MAX_NEIGHBOURS];
     uint32_t batt_at;
     bool done;
@@ -2716,7 +2749,7 @@ static int phone_links(void);
 static void tl_status(bool force)
 {
     if (!s_tl_on) return;
-    uint8_t b[12 + 4 * MESH_MAX_NEIGHBOURS];
+    uint8_t b[12 + 4 * MESH_MAX_NEIGHBOURS + 1];
     uint16_t ids[MESH_MAX_NEIGHBOURS];
     int8_t rssi[MESH_MAX_NEIGHBOURS];
     uint8_t phy[MESH_MAX_NEIGHBOURS];
@@ -2726,10 +2759,13 @@ static void tl_status(bool force)
     uint32_t now = now_ms();
     bool change = !s_tl_st.done || flags != s_tl_st.flags || phones != s_tl_st.phones || n != s_tl_st.n ||
                   memcmp(ids, s_tl_st.nb, n * sizeof ids[0]) != 0;
-    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP) && now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
+    int temp = s_temp_c;
+    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP ||
+                 (temp != TEMP_NONE && (s_tl_st.temp == TEMP_NONE || abs(temp - s_tl_st.temp) >= TL_TEMP_STEP))) &&
+                now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
     if (!force && !change && !batt) return;
     s_tl_st.done = true;
-    s_tl_st.flags = flags, s_tl_st.phones = (uint8_t)phones, s_tl_st.n = (uint8_t)n, s_tl_st.pct = pct;
+    s_tl_st.flags = flags, s_tl_st.phones = (uint8_t)phones, s_tl_st.n = (uint8_t)n, s_tl_st.pct = pct, s_tl_st.temp = temp;
     memcpy(s_tl_st.nb, ids, n * sizeof ids[0]);
     s_tl_st.batt_at = now;
     b[0] = flags;
@@ -2745,7 +2781,8 @@ static void tl_status(bool force)
         b[14 + 4 * k] = (uint8_t)rssi[k];
         b[15 + 4 * k] = phy[k];
     }
-    tl_put(EV_STATUS, b, (uint8_t)(12 + 4 * n));
+    b[12 + 4 * n] = (uint8_t)(int8_t)temp;
+    tl_put(EV_STATUS, b, (uint8_t)(12 + 4 * n + 1));
 }
 
 // cause SNAP_*, flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up,
@@ -3895,12 +3932,12 @@ static void status_line(uint32_t now)
     uint32_t adv;
     ble_buf_stats(&mf, &mmin, &mt, &adv);
     printf("[%7.1fs] %-4s %-7s mode=%d owner=%d T1=%s T2=%s hold=%4lums sw=%d%d%d boot=%d ped=%d%d "
-           "vsys=%dmV (adc %d, pin %dmV) vbus=%dmV adc_rebuilds=%d ble=%d%s msys=%d/%d(min %d) acl=%d tx=%d adv=%lu disp_nak=%lu/%lu heap=%u stack_free=%u net_off=%lldms\n",
+           "vsys=%dmV (adc %d, pin %dmV) vbus=%dmV adc_rebuilds=%d ble=%d%s msys=%d/%d(min %d) acl=%d tx=%d adv=%lu disp_nak=%lu/%lu temp=%dC heap=%u stack_free=%u net_off=%lldms\n",
            now / 1000.0, PWR_NAME[s_pwr], state_name(), s_cfg.mode, s_owner + 1, t1, t2, (unsigned long)input_held_ms(&s_face),
            s_in[IN_FACE1].state, s_in[IN_FACE2].state, s_in[IN_FACE3].state, s_in[IN_BOOT].state,
            s_in[IN_PEDAL1].state, s_in[IN_PEDAL2].state, s_vsys_mv, vraw, vpin, s_vbus_mv, sense_adc_rebuilds(), ble_connections(),
            "", mf, mt, mmin, ble_acl_credits(), ble_tx_inflight(), (unsigned long)adv, (unsigned long)display_nak_count(0), (unsigned long)display_nak_count(1),
-           (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
+           s_temp_c, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
            (unsigned)uxTaskGetStackHighWaterMark(NULL),  // the game loop's: the least it has had spare (bytes)
            // network ms minus local ms: steps up whenever another button's clock is heard ahead (it only moves forward)
            (long long)(mesh_net_ms64() - esp_timer_get_time() / 1000));
@@ -3966,7 +4003,7 @@ static void startup_lights(void)
 static esp_err_t IRAM_ATTR sleep_enter_cb(int64_t expect_us, void *arg)
 {
 #if BOARD_HAS_STAT_LED
-    if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, STAT_LED_LEVEL(0));
+    if (s_awake_led && !s_stat_ident) gpio_ll_set_level(&GPIO, PIN_STAT_LED, STAT_LED_LEVEL(0));
 #endif
     stats_wake_enter();
     return ESP_OK;
@@ -3977,7 +4014,7 @@ static esp_err_t IRAM_ATTR sleep_exit_cb(int64_t slept_us, void *arg)
     s_slept_us += (uint32_t)slept_us;
     stats_wake_exit((uint32_t)slept_us);
 #if BOARD_HAS_STAT_LED
-    if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, STAT_LED_LEVEL(1));
+    if (s_awake_led && !s_stat_ident) gpio_ll_set_level(&GPIO, PIN_STAT_LED, STAT_LED_LEVEL(1));
 #endif
     return ESP_OK;
 }
@@ -4677,6 +4714,7 @@ void app_main(void)
             if (muted) audio_set_allowed(false);
         }
         if (!s_usb) s_vbus_mv = 0;
+        temp_tick(now);
         if ((int32_t)(now - next_adc) >= 0) {
             next_adc = now + 250;
             if (s_periph_on && BOARD_HAS_VSYS_SENSE) s_vsys_mv = sense_vsys_mv();
@@ -4719,6 +4757,19 @@ void app_main(void)
                 render_displays(now);
             }
         }
+#if BOARD_IDENT_ON_STAT_LED
+        {
+            // Identify's flashes on the status LED, the board's only light (whatever the power state); after it,
+            // the LED back to the awake LED's level (lit: awake now) or off.
+            static int was = -1;
+            int want = identifying(now) ? ident_lit(now) : -1;
+            if (want != was) {
+                was = want;
+                s_stat_ident = want >= 0;
+                gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(want >= 0 ? want : s_awake_led));
+            }
+        }
+#endif
         if ((int32_t)(now - next_status) >= 0) {
             next_status = now + (s_pwr == PWR_OFF || s_pwr == PWR_AUTO ? 10000 : 1000);
             status_line(now);

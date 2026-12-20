@@ -1379,7 +1379,8 @@ const timeline = {
       case EV.STATUS: {
         const s = TL.parseStatus(e.d);
         return `status: battery ${s.batt}%${s.usb ? ", USB" : ""}${s.battLow ? ", low" : ""}${s.dimmed ? ", dimmed" : ""}, ` +
-          `${s.neighbours.length} link${s.neighbours.length === 1 ? "" : "s"}${s.conns ? `, ${s.conns} phone${s.conns > 1 ? "s" : ""}` : ""}`;
+          `${s.neighbours.length} link${s.neighbours.length === 1 ? "" : "s"}${s.conns ? `, ${s.conns} phone${s.conns > 1 ? "s" : ""}` : ""}` +
+          (s.temp !== null ? `, ${s.temp} °C` : "");
       }
       case EV.ACTION: {
         const tg = u16(0), kind = u8(2), op = u8(3);
@@ -1437,8 +1438,10 @@ const TL = (() => {
   function parseStatus(d) {
     const f = d[0] || 0, n = Math.min(d[11] || 0, (d.length - 12) >> 2), nb = [];
     for (let k = 0; k < n; k++) nb.push({ id: u16(d, 12 + 4 * k), rssi: i8(d, 14 + 4 * k), phy: d[15 + 4 * k] });
+    // The chip temperature (from 2026-12-21: a byte after the links; -128 or missing: no reading).
+    const tb = 12 + 4 * n, temp = d.length > tb && i8(d, tb) !== -128 ? i8(d, tb) : null;
     return { usb: !!(f & 1), dimmed: !!(f & 2), sparse: !!(f & 4), battLow: !!(f & 8), batt: i8(d, 1), battMv: u16(d, 2),
-             vsys: u16(d, 4), vbus: u16(d, 6), awakePm: u16(d, 8), conns: d[10] || 0, neighbours: nb };
+             vsys: u16(d, 4), vbus: u16(d, 6), awakePm: u16(d, 8), conns: d[10] || 0, neighbours: nb, temp };
   }
 
   // Game time passing for one button's state, up to position `to`: while it runs, the owner's clock and how long
@@ -1980,7 +1983,7 @@ class Btn {
     TL.run(g, p);
     if (c && g.up) for (const t of [0, 1]) { const dur = c.dur[this.gameMode() === MODE_ONE ? 0 : t]; if (dur) g.clk[t] = Math.min(g.clk[t], dur); }
     const st = r.status || { usb: false, dimmed: false, sparse: false, battLow: false, batt: "?", battMv: 0, vsys: 0, vbus: 0,
-                             awakePm: 0, conns: 0, neighbours: [] };
+                             awakePm: 0, conns: 0, neighbours: [], temp: null };
     const h = r.hold && r.hold.b === null ? r.hold : null;
     this.state = {
       ...st, owner: g.owner, winner: g.winner, won: g.winner >= 0, running: g.run, gamePaused: g.gp, power: g.power,
@@ -2255,8 +2258,9 @@ class Btn {
     const fl = this.link(), fw = fl && fl.fw;
     $(e, ".fw").textContent = fw ? `Firmware ${fw[0]} · built ${fw[1]} ${fw[2]}` : fl && fl.up ? "Firmware: not read" : "Firmware: needs a direct link";
     const d = $(e, ".diag");
-    d.textContent = `Batt ${V(s.battMv)} ocv/${V(s.vsys)} read · USB ${V(s.vbus)} · awake ${(s.awakePm / 10).toFixed(1)}%`;
-    d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status.";
+    d.textContent = `Batt ${V(s.battMv)} ocv/${V(s.vsys)} read · USB ${V(s.vbus)} · awake ${(s.awakePm / 10).toFixed(1)}%` +
+      (s.temp !== null ? ` · chip ${s.temp} °C` : "");
+    d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status. Chip: the chip's own temperature sensor (the die runs warmer than the board), as last logged: it's logged when it moves 3 °C, at most once a minute.";
     const o = $(e, ".owner");
     let text, col = null;
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }

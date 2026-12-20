@@ -83,7 +83,7 @@
       const nb = LINKS[d.id], mv = mvOf(pct), usb = flags & 1;
       return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(vbusOf(pct, t, usb, railsOn)),
         ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, nb.length,
-        ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3])];
+        ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3]), 30 + d.id % 12];
     }
     function status() { putEv(EV.STATUS, statusBytes(s.batt, 0)); }
     function lineEv() {

@@ -126,6 +126,9 @@
 // Something that can wake the chip from deep sleep, other than a timer: a lid press or USB appearing.
 #define BOARD_CAN_WAKE_DEEP (BOARD_LID_WAKES_DEEP || BOARD_HAS_VBUS_SENSE)
 
+// Identify flashes the status LED where it's the board's only light (no displays, no WS2812s).
+#define BOARD_IDENT_ON_STAT_LED (BOARD_HAS_STAT_LED && !BOARD_HAS_DISPLAY && LED_COUNT_PHYS == 0)
+
 // The level that lights the status LED (on) or turns it off.
 #define STAT_LED_LEVEL(on) ((on) ? BOARD_STAT_LED_ON : !BOARD_STAT_LED_ON)
 
