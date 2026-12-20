@@ -80,7 +80,10 @@
     return BATT_T[i][1] + (mv - BATT_T[i][0]) * (BATT_T[i + 1][1] - BATT_T[i][1]) / (BATT_T[i + 1][0] - BATT_T[i][0]);
   };
   const pct = mv => Math.trunc(pctf(mv));
-  const SCALE_MV = [2700, 4400];  // the most the scale stretches to (-24 % .. 120 %)
+  // The scale: the % (so the flat middle of the cell's curve gets the room), but above 4.2 V (100 %) on in volts at
+  // TOP_SLOPE % a mV, tighter than the % would go (10 % per 0.1 V), so a charging cell and USB take less room.
+  const TOP_SLOPE = 0.035, sc = mv => mv <= 4200 ? pctf(mv) : 100 + (mv - 4200) * TOP_SLOPE;
+  const SCALE_MV = [2700, 4400];  // the most the scale stretches to (-24 % .. 4.4 V)
   const USB_TOP_MV = 5600;        // with USB shown, the most it stretches up to (on past 4.2 V the scale is linear in volts)
   const sw = (col, dash) => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"${da(dash)}/></svg>`;
   // Both shades, battery under USB (USB only while it's shown).
@@ -160,23 +163,23 @@
     }
     const first = Math.min(...all.map(x => x.r.batt[0].p));
     const t1 = nowPos, t0 = view.span ? Math.max(first, t1 - view.span) : first, span = Math.max(t1 - t0, 60e3);
-    // The scale is linear in % (so the flat middle of the cell's curve gets the room), volts on the left where they
+    // The scale (sc: the %, tighter in volts above 4.2 V), volts on the left where they
     // fall. 0..100 % at least, out to what's shown, 2.7..4.4 V at most (beyond that, drawn at the edge).
     let lo = 0, hi = 100;
-    for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.battMv > 0) { lo = Math.min(lo, pctf(b.battMv)); hi = Math.max(hi, pctf(b.battMv)); }
-    lo = Math.max(pctf(SCALE_MV[0]), Math.floor(lo / 10) * 10); hi = Math.min(pctf(SCALE_MV[1]), Math.ceil(hi / 10) * 10);
+    for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.battMv > 0) { lo = Math.min(lo, sc(b.battMv)); hi = Math.max(hi, sc(b.battMv)); }
+    lo = Math.max(sc(SCALE_MV[0]), Math.floor(lo / 10) * 10); hi = Math.min(sc(SCALE_MV[1]), Math.ceil(hi / 10) * 10);
     // USB: up over its readings while it was in. The battery's % labels stop where the battery's scale does,
     // and the plot grows taller with it so the battery keeps its room.
-    const pctHi = hi;
+    const pctHi = Math.min(hi, 100);  // (% labels only up to 100: above 4.2 V the scale isn't the % any more)
     if (view.usb) {
       let uh = 0;
       for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.usb && b.vbus > 0) uh = Math.max(uh, Math.min(b.vbus, USB_TOP_MV));
-      if (uh) hi = Math.max(hi, Math.ceil(pctf(uh) / 10) * 10);
+      if (uh) hi = Math.max(hi, Math.ceil(sc(uh) / 10) * 10);
     }
     const plotH = Math.round(PLOT_H * Math.max(1, (hi - lo) / 120));
     const topMv = Math.max(SCALE_MV[1], view.usb ? USB_TOP_MV : 0);
     const x = p => LEFT + (p - t0) / span * pw;
-    const y = mv => TOP + (hi - Math.min(hi, Math.max(lo, pctf(mv)))) / (hi - lo) * plotH;
+    const y = mv => TOP + (hi - Math.min(hi, Math.max(lo, sc(mv)))) / (hi - lo) * plotH;
     const lanesTop = TOP + plotH + AXIS + 6, rowH = LANE + USB_H + 1 + ROW_GAP;
     const H = lanesTop + rows.length * rowH;
     const out = [];
@@ -200,7 +203,7 @@
     let lastY = -1e9;
     // Above the % labels (USB's part), a gridline at each labelled volt instead.
     for (let mv = Math.ceil(topMv / 100) * 100; mv >= SCALE_MV[0]; mv -= 100) {
-      const q = pctf(mv);
+      const q = sc(mv);
       if (q < lo - 1e-9 || q > hi + 1e-9) continue;
       const yy = yp(q);
       out.push(`<line x1="${LEFT - 3}" y1="${yy}" x2="${LEFT}" y2="${yy}" stroke="var(--muted)"/>`);
@@ -210,7 +213,7 @@
         lastY = yy;
       }
     }
-    if (pctf(LOW_MV) > lo && pctf(LOW_MV) < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
+    if (sc(LOW_MV) > lo && sc(LOW_MV) < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
 
     // The lines: from the last report before the window, on to now while it's reachable (flat: nothing changed).
     for (const row of rows) {
