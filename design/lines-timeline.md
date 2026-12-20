@@ -109,7 +109,8 @@ items replaced.
   unknown; marks for the other events; a strip above for who's winning (buttons owned per team, or a line's
   frontier); zoom and scroll. Tonight by default: everything since the last long gap; older nights hidden.
 - **Rounds** aren't configured: pick a range (e.g. where the round started and ended) and the page gives time owned
-  per team (while running), captures, swaps and the longest owned, per button and per team. (Owned: the team's colour on it; not the lid being pressed, which is a hold.)
+  per team (while running), captures, swaps and the longest time owned by one team without a change, per button and
+  per team. (Owned: the team's colour on it; not the lid being pressed, which is a hold.)
 
 ### As built
 
