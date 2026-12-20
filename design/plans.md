@@ -296,3 +296,27 @@ tidy up text blocks/tips when needed, otherwise use less space
 reorganise page - tabs/panels? groups? fixed non scrollking block to find relevant block? goto top?
 fix get everything/ should get everything
 if auto off wont sleep with a timer running, what about infinite count up? "dont sleep with a finite timer running"?
+
+phone tracking by IRK (bluefy, chrome if android keeps advertising; or by being a ble hid if people want that)
+end-of-game tag collecting - connect to all, and they beep before taken away
+esp32 c6 suppoert 70 ble links. allow more. (trackers, but also allow slow passive coded, and fast active 2M, without worrying about full disconnection if the link drops)
+button split settings into settings/advanced
+for tracker enrollment - record if each device is expected to beep when disconnected. with link loss service, we can choose; but without it, i might destroy the buzzer on some, e.g. we give that one to the boss, and we regularly connect so we force it into fast advertising, but we need to know which ones are ok to do that.
+different set of sleep timeouts for low battery - e.g. in low, give a max time to half/dim/auto-off/full off; otherwise a button sitting on a shelf running with long timeouts ends up left at very low battery, rather than stopping at 30%. rephrase idle time configs in terms of duration at each stage (allow 0), so even a battery level shifting still gives min X minutes at each level, not just discovering its exceeded and instant off
+more persistent battery level behaviours - like a hysteresis, but use modes, more like a phone or a laptop?
+add usb voltage optional to battery graph (light/dark in each color; and also make colors more consistent/persistent)
+legacy connections for network - able to spread a connection and an awaken through each other, and establish through legacy (allowing much less frequent coded adverts, and rarely needing a scan. only lonely buttons coded scan often, everyone else very rare - on startup, and once a minute. but still advertise, other buttons can connect in)
+
+voices for more actions, not just music/sounds. clearer menu navigation (maybe 4 taps to menu, and everything else 4tap-and-hold. e.g. need a way for simultaneous hold at 2 buttons to avoid resetting the nodes)
+
+rssi and distances on the map
+an option to display distance to the nearest mobile node onscreen
+timings for scanning vs ftm as configs
+make ftm/advert scanning being disabled to be more noticable when looking at the map
+
+ble mesh rssi, ftm link distances, link connectivity/error, data rate, etc, other map display modes for between nodes
+
+clearer lines letters and hues -  A, b, c, d, E, F, G ,h , i, J, L, n, o, P, Q, r, t, U (im thinking small is v, but dont use both here), Y. maybe double stack with 2-color pairings, like red/blue (which is unique, no blue/red exists); possibly pastel vs vibrant; although dim vs bright means needs to always show line colors at fixed max bright regardless of setting
+
+if ble phone tracking doesnt work, theres much more efficient network/logging system for a pre-spread fixed enrollment. (logging swaps from aiming at 'whats available' and system design choices, to instead be more like replay of a game; so the logs need to match the map input to re-show it on the map)
+
