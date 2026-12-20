@@ -2007,9 +2007,17 @@ static void pwr_en_write(bool on)
     }
     s_pwr_en_out = on;
 }
+// The setting (CONFIG_PWR_HOLD): PWR_EN kept on while on or auto-off, as charge_hold does on USB, so the only
+// PWR_EN rises are at turning on and in the off modes, not at each auto-off display flash (2026-12-19/20: 059A's
+// brown-outs, nearly all within about 2 s of a flash, on battery only). Not with the radio off or a dead battery.
+// Costs whatever VSYS and 3V3_SW draw idle (the displays and LEDs dark).
+static bool pwr_hold(void)
+{
+    return (s_cfg.scan_flags & CONFIG_PWR_HOLD) && (s_pwr == PWR_ON || s_pwr == PWR_AUTO) && s_radio && batt_level() < BATT_DEAD;
+}
 static void pwr_en_apply(void)
 {
-    bool on = s_periph_on || charge_hold();
+    bool on = s_periph_on || charge_hold() || pwr_hold();
     pwr_en_write(on);
     if (on != s_pwr_en_level) diag_ev(DEV_PWREN, on, 0);
     s_pwr_en_level = on;
