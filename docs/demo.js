@@ -43,7 +43,7 @@
   function makeSim(d) {
     const cfg = {
       mode: d.mode ?? MODE_TWO, soundSet: 1, countUp: 0, show: 1, initial: 0, defCapture: 0,
-      volume: 80, ledLevel: 128, awake: false, idle: [11, 31, 61, 121], holdMs: 3000, dur: [600000, 600000], colour: ["#9600ff", "#ffaa00"], name: d.name,
+      volume: 100, ledLevel: 255, awake: false, idle: [11, 31, 61, 121], holdMs: 3000, dur: [600000, 600000], colour: ["#9600ff", "#ffaa00"], name: d.name,
     };
     const s = {
       running: d.running, gamePaused: false, wasRunning: false, held: false,

@@ -126,9 +126,9 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
-| 4 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 80, -8 dB; a brown-out reset caps it at 85 until changed). Version 3 was 0..255 for 0..100 % |
+| 4 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 100, 0 dB, from 2026-12-05; 80 before; a brown-out reset caps it at 85 until changed). Version 3 was 0..255 for 0..100 % |
 | 5 | u16 | hold ms (500..60000); after a capture, once its call has finished: pause at +4 s, reset at +9 s, power off at +14 s |
-| 7 | u8 | LED brightness 0..255 (default 128) |
+| 7 | u8 | LED brightness 0..255 (default 255, from 2026-12-05; 128 before; a brown-out reset caps it at 210, 50 % duty, until changed) |
 | 8 | u32 ×2 | durations in ms, per team (one timer uses the first) |
 | 16 | u8 ×6 | team 1 RGB, team 2 RGB, as screen colours: the button decodes them (gamma 2.2) for the LEDs, so the LED matches the colour picker. Version 2 colours, sent to the LEDs as they were, are converted when loaded so they look the same |
 | 22 | char ×16 | name, NUL-terminated (empty = default) |

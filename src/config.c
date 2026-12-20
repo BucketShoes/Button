@@ -54,8 +54,9 @@ void config_defaults(config_t *c)
     c->show_numbers = 1;
     c->initial_owner = 0;
     c->default_capture = 0;  // random
-    // 80 % volume (-8 dB) and half LED brightness. A brown-out reset caps both at 50 % until changed
-    // (see app_main): full volume can brown out on USB-only power (the 400 mA charger feeds VSYS).
+    // Full volume (100 %, 0 dB) and full LED brightness (from 2026-12-05). A brown-out reset starts both capped
+    // until changed (main.c, BROWNOUT_CAP_*: half amplitude, 50 % LED duty): on USB power with no cell, the 400 mA
+    // charger feeds VSYS and a loud sound can brown it out.
     c->volume = 100;
     c->led_level = 255;
     c->hold_ms = 3000;
