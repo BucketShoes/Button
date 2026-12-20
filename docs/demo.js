@@ -70,10 +70,15 @@
       if (type === EV.SNAP) evSnap = t;
       ev.push({ t, type, bytes: Uint8Array.from(bytes) });
     }
-    // flags: bit0 USB, 1 dimmed, 2 half the LEDs, 3 battery low (as the firmware's status).
-    function statusBytes(pct, flags) {
+    // flags: bit0 USB, 1 dimmed, 2 half the LEDs, 3 battery low (as the firmware's status). The USB voltage (0 while
+    // it's out, as the firmware reports it): a supply of its own per button, sagging while the cell charges hard, and
+    // wandering a little with the time t.
+    function vbusOf(pct, t) {
+      return 4960 + (d.id * 37) % 180 - (pct < 90 ? 110 : 30) + Math.round(10 * Math.sin(t / 7e5 + d.id));
+    }
+    function statusBytes(pct, flags, t = netMs()) {
       const nb = LINKS[d.id], mv = mvOf(pct), usb = flags & 1;
-      return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(usb ? 5050 : 20),
+      return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(usb ? vbusOf(pct, t) : 0),
         ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, nb.length,
         ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3])];
     }
@@ -210,18 +215,19 @@
       if (!s.held) watch(0);
     };
     // The days before the demo opened, for the battery graph: each day a game session (on and awake), then idle
-    // after it on this button's idle times (half the LEDs, dimmed, auto-off, off), off until the next one; Tower
-    // charged on USB for a while on the second day. Logged as the firmware would (a status when the % moves 2
+    // after it on this button's idle times (half the LEDs, dimmed, auto-off, off), off until the next one; some
+    // charged on USB for a while (USB_H: hours from the start of the history, Gate never). Logged as the firmware would (a status when the % moves 2
     // points or a flag changes, the power when it changes), ending at the battery it starts the demo with.
     function history() {
       const STEP = 5 * 60e3, t1 = netMs() - 10 * 60e3, t0 = t1 - HISTORY_DAYS * 864e5, k = sims.length;
+      const USB_H = { 0xB001: [20, 23], 0xB002: [57, 62], 0xB004: [34, 38], 0xB005: [66, 67.5] };
       const DRAIN = [4, 3, 2.5, 1, 0.15], CHARGE = 8;  // % an hour: awake, half the LEDs, dimmed, auto-off, off; on USB
       const [half, dim, auto, off] = cfg.idle, steps = [];
       for (let t = t0; t <= t1; t += STEP) {
         const h = (t - t0) % 864e5 / 36e5, start = 2 + k * 0.5, end = start + 4;  // the session, later on each button
         const idleMin = ((h - end + 24) % 24) * 60;
         const level = h >= start && h < end ? 0 : idleMin >= off ? 4 : idleMin >= auto ? 3 : idleMin >= dim ? 2 : idleMin >= half ? 1 : 0;
-        const usb = d.id === 0xB004 && t - t0 >= 34 * 36e5 && t - t0 < 38 * 36e5;
+        const w = USB_H[d.id], usb = !!w && t - t0 >= w[0] * 36e5 && t - t0 < w[1] * 36e5;
         steps.push({ t, level: usb && level === 4 ? 3 : level, usb });
       }
       // Worked back from the battery it has now; the draining scaled down if it would have started above 99 %.
@@ -247,7 +253,7 @@
           put(x.t, EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
         }
         if (pw !== power) { put(x.t, EV.POWER, [pw]); power = pw; }
-        if (f !== flags || Math.abs(pcts[i] - logged) >= 2) { put(x.t, EV.STATUS, statusBytes(pcts[i], f)); flags = f; logged = pcts[i]; }
+        if (f !== flags || Math.abs(pcts[i] - logged) >= 2) { put(x.t, EV.STATUS, statusBytes(pcts[i], f, x.t)); flags = f; logged = pcts[i]; }
       });
     }
     sim.newGame = () => {  // back to how the demo opened

@@ -851,6 +851,42 @@ function parseTime(str) {  // "m", "m:ss" or "h:mm:ss" -> ms (null if bad)
   else for (const x of p) s = s * 60 + x;
   return Math.round(s * 1000);
 }
+// Sixteen colours for things that need telling apart (buttons on the battery graph; maybe lines later), for the dark
+// page: in hue order round a ring, mostly full colours with a few muted ones and a grey between, so they differ in
+// hue and saturation more than in brightness. light: the same mixed half-way to white (a second series of the same thing).
+const COLOURS16 = ["#ef4444", "#f97316", "#b07a4a", "#facc15", "#a3a33a", "#a3e635", "#22c55e", "#bdbdbd",
+                   "#14b8a6", "#22d3ee", "#8296b4", "#3b82f6", "#8b5cf6", "#d946ef", "#f472b6", "#b9789a"];
+const lightOf = hex => "#" + [1, 3, 5].map(k => Math.round(parseInt(hex.slice(k, k + 2), 16) * .45 + 255 * .55)
+  .toString(16).padStart(2, "0")).join("");
+// A button's colour, kept for good on this phone (localStorage), so it's the same whatever's connected or shown. On
+// first sight it takes the colour picked by a hash of its address (murmur3's finaliser, as src/ftm.c's shuffle);
+// if another button has that one, the first free one stepping 7 round the ring from there (about opposite, then on).
+// Past 16 buttons the same colours again, dashed (slots 16-31); past 32 they're shared.
+const buttonColour = (() => {
+  const KEY = "button-colours";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch {}
+  const mix = o => {
+    let h = o >>> 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+    return h >>> 0;
+  };
+  return o => {
+    let slot = saved[o];
+    if (slot === undefined) {
+      const used = new Set(Object.values(saved)), pref = mix(o) % 16;
+      slot = pref;
+      search: for (const base of [0, 16]) for (let k = 0; k < 16; k++) {
+        const c = base + (pref + 7 * k) % 16;
+        if (!used.has(c)) { slot = c; break search; }
+      }
+      saved[o] = slot;
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {}
+    }
+    const col = COLOURS16[slot % 16];
+    return { slot, col, light: lightOf(col), dash: slot >= 16 };
+  };
+})();
 const battIcon = s => s.battLow ? "\u{1FAAB}" : "\u{1F50B}";  // low battery / battery emoji
 const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 

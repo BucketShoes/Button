@@ -9,14 +9,10 @@
   const box = document.getElementById("tl-batt"), det = document.getElementById("tl-batt-d");
   const PLOT_H = 240, TOP = 6, LEFT = 78, RIGHT = 34, AXIS = 18, LANE = 14, USB_H = 4, ROW_GAP = 5;
   const LOW_MV = 3500;  // the firmware's battery-low threshold (BATT_LOW_MV)
-  // A colour per button from a hash of its address, so it's the same every time (whatever it's named, whichever others
-  // there are): the battery in a full shade of it, USB in a light one. Two buttons can land on near hues.
-  const hue = o => {  // murmur3's finaliser: neighbouring addresses land far apart
-    let h = o >>> 0;
-    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
-    return (h >>> 0) % 360;
-  };
-  const colBatt = o => `hsl(${hue(o)} 70% 55%)`, colUsb = o => `hsl(${hue(o)} 100% 80%)`;
+  // A colour per button, kept for good (index.html, buttonColour: from a hash of its address, a free one if that's
+  // taken), so it's the same whatever's connected or shown: the battery in it, USB in its light shade. Past 16
+  // buttons, the same colours dashed.
+  const colBatt = o => buttonColour(o).col, colUsb = o => buttonColour(o).light, dashed = o => buttonColour(o).dash;
   // Idle states, awake included (so it isn't taken for "no reports yet"): each its own colour and a label in the lane.
   const LEVELS = [{ name: "awake", short: "on", col: "#e4dfcf", ink: "#0b0b0b" },
     { name: "half the LEDs", short: "½", col: "#3fc1c9", ink: "#0b0b0b" },
@@ -41,10 +37,12 @@
   const pct = mv => Math.trunc(pctf(mv));
   const SCALE_MV = [2700, 4400];  // the most the scale stretches to (-24 % .. 120 %)
   const USB_TOP_MV = 5600;        // with USB shown, the most it stretches up to (on past 4.2 V the scale is linear in volts)
-  const sw = col => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"/></svg>`;
+  const DASH = ' stroke-dasharray="4 2"';
+  const sw = (col, dash) => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"${dash ? DASH : ""}/></svg>`;
   // Both shades, battery under USB (USB only while it's shown).
-  const sw2 = o => !view.usb ? sw(colBatt(o)) : `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="2.5" x2="17" y2="2.5" ` +
-    `stroke="${colUsb(o)}" stroke-width="2.5"/><line x1="1" y1="7.5" x2="17" y2="7.5" stroke="${colBatt(o)}" stroke-width="2.5"/></svg>`;
+  const sw2 = o => !view.usb ? sw(colBatt(o), dashed(o)) : `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="2.5" x2="17" y2="2.5" ` +
+    `stroke="${colUsb(o)}" stroke-width="2.5"${dashed(o) ? DASH : ""}/><line x1="1" y1="7.5" x2="17" y2="7.5" stroke="${colBatt(o)}" ` +
+    `stroke-width="2.5"${dashed(o) ? DASH : ""}/></svg>`;
 
   box.innerHTML = `
     <div class="row bt-ctl">${SPANS.map(([l, ms]) => `<button data-span="${ms}">${l}</button>`).join("")}
@@ -96,7 +94,7 @@
       all.push({ o, r, name: b ? b.label() : `Button-${hex4(o)}`, end, lanes: lanes(r, end) });
     }
     all.sort((x, y) => x.name.localeCompare(y.name) || x.o - y.o);
-    for (const x of all) { x.col = colBatt(x.o); x.colUsb = colUsb(x.o); }
+    for (const x of all) { x.col = colBatt(x.o); x.colUsb = colUsb(x.o); x.dash = dashed(x.o); }
     const rows = all.filter(x => !view.hidden.has(x.o));
     const W = Math.max(240, wrap.clientWidth || 600), pw = W - LEFT - RIGHT;
     // Unchanged (no new report or power change, the same minute): left as it is, so a hover stays put.
@@ -178,7 +176,7 @@
       const xy = shown.map(b => [x(Math.max(b.p, t0)), y(b.battMv)]);
       xy.push([x(row.end), xy[xy.length - 1][1]]);
       out.push(`<polyline points="${xy.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(" ")}" fill="none" stroke="${row.col}" ` +
-        `stroke-width="2" stroke-linejoin="round"/>`);
+        `stroke-width="2" stroke-linejoin="round"${row.dash ? ' stroke-dasharray="6 3"' : ""}/>`);
     }
     // USB: a run of lines while it was in (the USB flag, with a reading), each on to the report that ended it (flat: nothing reported between).
     if (view.usb) for (const row of rows) {
@@ -193,7 +191,7 @@
       }
       if (run) run.push([x(row.end), run[run.length - 1][1]]);
       for (const xy of runs) out.push(`<polyline points="${xy.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join(" ")}" ` +
-        `fill="none" stroke="${row.colUsb}" stroke-width="1.5" stroke-linejoin="round"/>`);
+        `fill="none" stroke="${row.colUsb}" stroke-width="1.5" stroke-linejoin="round"${row.dash ? ' stroke-dasharray="5 3"' : ""}/>`);
     }
 
     // A lane per button: its idle states (labelled where there's room), and USB as a strip under it.
@@ -201,7 +199,7 @@
       const ly = lanesTop + i * rowH;
       const nm = row.name.length > 11 ? row.name.slice(0, 10) + "…" : row.name;
       out.push(`<text x="${LEFT - 10}" y="${ly + LANE - 3}" class="bt-ln" text-anchor="end">${escHtml(nm)}</text>` +
-        `<line x1="${LEFT - 6}" y1="${ly + 1}" x2="${LEFT - 6}" y2="${ly + LANE + USB_H}" stroke="${row.col}" stroke-width="3"/>`);
+        `<line x1="${LEFT - 6}" y1="${ly + 1}" x2="${LEFT - 6}" y2="${ly + LANE + USB_H}" stroke="${row.col}" stroke-width="3"${row.dash ? ' stroke-dasharray="3 2"' : ""}/>`);
       out.push(`<rect x="${LEFT}" y="${ly}" width="${pw}" height="${LANE}" fill="var(--bg)"/>`);
       for (const l of row.lanes) {
         if (l.b < t0) continue;
