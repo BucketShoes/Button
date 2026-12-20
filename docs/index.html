@@ -2260,7 +2260,7 @@ class Btn {
     const d = $(e, ".diag");
     d.textContent = `Batt ${V(s.battMv)} ocv/${V(s.vsys)} read · USB ${V(s.vbus)} · awake ${(s.awakePm / 10).toFixed(1)}%` +
       (s.temp !== null ? ` · chip ${s.temp} °C` : "");
-    d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status. Chip: the chip's own temperature sensor (the die runs warmer than the board), as last logged: it's logged when it moves 3 °C, at most once a minute.";
+    d.title = "ocv: the estimate the levels and % use (a rest reading as it is; a loaded reading above it raises it at once, below it lowers it 30 mV a minute at most (faster when the loaded average is far below it); charging counts as loaded). read: the latest VSYS reading. Awake: the share of the time out of light sleep since the last status. Chip: the chip's own temperature sensor (the die runs warmer than the board), as last logged: it's logged when it moves 5 °C (at most every 3 min), and in every status logged anyway.";
     const o = $(e, ".owner");
     let text, col = null;
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }

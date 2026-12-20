@@ -2623,7 +2623,8 @@ enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define TL_JUMP_MIN_MS 1000      // jumps are added up until they come to this
 #define TL_BATT_EVERY_MS 60000   // the battery is logged at most this often (unless something else changed)
 #define TL_BATT_STEP 2           // ... when the percent has moved this far, or the low warning came or went
-#define TL_TEMP_STEP 3           // the temperature too (deg C), on the same limit
+#define TL_TEMP_STEP 5           // the temperature (deg C) when it has moved this far, at most every TL_TEMP_EVERY_MS
+#define TL_TEMP_EVERY_MS 180000  // (and in every status logged anyway)
 #define ACT_HISTORY_MS 60000     // actions from before this button's start (less this) were before it was here
 #define IDENT_LATE_MS 3000       // identifying one button: not after this (a late flash can be taken for another)
 static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
@@ -2640,7 +2641,7 @@ static struct {
     uint8_t flags, phones, n;
     int pct, temp;
     uint16_t nb[MESH_MAX_NEIGHBOURS];
-    uint32_t batt_at;
+    uint32_t batt_at, temp_at;
     bool done;
 } s_tl_st;  // the status as logged
 
@@ -2760,14 +2761,14 @@ static void tl_status(bool force)
     bool change = !s_tl_st.done || flags != s_tl_st.flags || phones != s_tl_st.phones || n != s_tl_st.n ||
                   memcmp(ids, s_tl_st.nb, n * sizeof ids[0]) != 0;
     int temp = s_temp_c;
-    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP ||
-                 (temp != TEMP_NONE && (s_tl_st.temp == TEMP_NONE || abs(temp - s_tl_st.temp) >= TL_TEMP_STEP))) &&
-                now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
-    if (!force && !change && !batt) return;
+    bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP) && now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
+    bool hot = temp != TEMP_NONE && (s_tl_st.temp == TEMP_NONE || abs(temp - s_tl_st.temp) >= TL_TEMP_STEP) &&
+               now - s_tl_st.temp_at >= TL_TEMP_EVERY_MS;
+    if (!force && !change && !batt && !hot) return;
     s_tl_st.done = true;
     s_tl_st.flags = flags, s_tl_st.phones = (uint8_t)phones, s_tl_st.n = (uint8_t)n, s_tl_st.pct = pct, s_tl_st.temp = temp;
     memcpy(s_tl_st.nb, ids, n * sizeof ids[0]);
-    s_tl_st.batt_at = now;
+    s_tl_st.batt_at = s_tl_st.temp_at = now;
     b[0] = flags;
     b[1] = (uint8_t)(int8_t)(pct < -128 ? -128 : pct > 127 ? 127 : pct);
     wr16le(b + 2, (uint32_t)batt_now_mv());
