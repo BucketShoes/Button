@@ -230,6 +230,12 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   - turning off says goodbye to the network, so the others drop it;
   - for the first 10 s after forming, check for missing members: any button that doesn't report the formation
     complete (an acknowledgement, or the line's state version) is dropped.
+- **Power rules for boards that can't wake from deep sleep** (XIAO, DevKits: no lid on an LP pad, no USB sense, no
+  battery reading). For now factory off turns them off, still in the network, as a button with a good battery is;
+  the rest of the off, shipping, low and dead rules are still to be sorted out for them.
+- **Tools per board type:** Upload All and the watchers write one env's image to every Espressif port, and dumpall
+  reads b43's 8 MB offsets. They need to write the right image to each board type (builds of each env) and dump by
+  each board's layout; other tools probably too. For now other boards are flashed one at a time.
 
 ## Smaller ideas
 

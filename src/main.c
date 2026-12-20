@@ -2155,7 +2155,7 @@ static void sleep_now(deep_t kind, bool back)
 #endif
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
     uint64_t mask = 0;
-    for (int i = 0; i < 3 && BOARD_HAS_LID; i++) {
+    for (int i = 0; i < 3 && BOARD_LID_WAKES_DEEP; i++) {
         if (press_wake) {
             rtc_gpio_init(face[i]);
             rtc_gpio_set_direction(face[i], RTC_GPIO_MODE_INPUT_ONLY);
@@ -3419,8 +3419,11 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
     case OP_FACTORY_OFF:
         if (!BOARD_CAN_WAKE_DEEP) {
             // Shipping's deep sleep wakes on a lid press or USB appearing: this board has neither, and every
-            // start after it would go straight back (only a new firmware would bring it out).
-            ESP_LOGW(TAG, "factory off requested: ignored (this board has nothing that wakes it from deep sleep)");
+            // start after it would go straight back (only a new firmware would bring it out). So off instead,
+            // still in the network, as a button with a good battery is (a stopgap: design/plans.md).
+            ESP_LOGW(TAG, "factory off requested: off instead (this board has nothing that wakes it from deep sleep)");
+            power_set(PWR_OFF, now);
+            intent_set(INTENT_OFF);
             break;
         }
         // A moment first, so the network passes the command on (and hears this button's last state).

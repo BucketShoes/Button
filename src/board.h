@@ -7,12 +7,10 @@
 #include "driver/gpio.h"
 #include "sdkconfig.h"
 
-#define PIN_BOOT ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)  // tact switch to GND
-
 #if CONFIG_BOARD_B43
 // Board b43 (see design/hardware.md).
 #define BOARD_NAME          "b43"
-#define BOARD_HAS_LID       1  // the three face switches
+#define BOARD_LID_WAKES_DEEP 1 // the three face switches are LP pads: a press wakes deep sleep
 #define BOARD_HAS_PEDALS    1
 #define BOARD_HAS_PWR_EN    1  // switched VSYS + 3V3_SW
 #define BOARD_HAS_VSYS_SENSE 1 // battery (VSYS) on the ADC
@@ -22,6 +20,7 @@
 #define BOARD_HAS_STAT_LED  1
 #define BOARD_STAT_LED_ON   1  // the level that lights it
 
+#define PIN_BOOT        ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)  // BOOT1 (IO9), to GND
 #define PIN_PEDAL1      GPIO_NUM_0   // JPED1, contact to GND, no ext pull-up
 #define PIN_PEDAL2      GPIO_NUM_1   // JPED2, contact to GND, no ext pull-up
 #define PIN_FACE1       GPIO_NUM_2   // BTN1 west, to GND
@@ -46,6 +45,7 @@
 #define BOARD_NAME          "xiao_c6"
 #define BOARD_HAS_STAT_LED  1
 #define BOARD_STAT_LED_ON   0  // active low
+#define PIN_BOOT        ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)  // the BOOT button
 #define PIN_STAT_LED    GPIO_NUM_15  // the user LED
 #define PIN_RF_SW_PWR   GPIO_NUM_3   // low = RF switch powered (needed for any radio)
 #define PIN_RF_ANT_SEL  GPIO_NUM_14  // low = ceramic antenna, high = U.FL
@@ -54,16 +54,29 @@
 #elif CONFIG_BOARD_DEVKIT_C6
 // Espressif ESP32-C6-DevKitC-1 (WROOM-1, 8 MB) and DevKitM-1 (MINI-1, 4 MB): the same pins for what's used
 // here; the flash size is the env's (boards/). The RGB LED is a WS2812 on GPIO8 (a strapping pin: output only).
+// The BOOT button is the lid (b43's three face switches, which are one switch to the game), so a DevKit can be
+// captured and has the lid's holds; there's no BOOT input (so none of BOOT's holds: off at 3 s, Defaults at 8 s).
+// It can't wake deep sleep (IO9 isn't an LP pad).
 #define BOARD_NAME          "devkit_c6"
+#define PIN_FACE1       ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)
+#define PIN_FACE2       GPIO_NUM_NC
+#define PIN_FACE3       GPIO_NUM_NC
 #define PIN_LED_DIN     GPIO_NUM_8
 #define LED_COUNT_PHYS  1
+#define LED_PHYS_FIRST  3  // its one WS2812 shows frame LED 3, the top of b43's ring (north): the owner
 
 #else
 #error "No board chosen (menuconfig: Board)"
 #endif
 
-#ifndef BOARD_HAS_LID
-#define BOARD_HAS_LID 0
+#ifndef BOARD_LID_WAKES_DEEP
+#define BOARD_LID_WAKES_DEEP 0
+#endif
+#ifndef PIN_BOOT
+#define PIN_BOOT GPIO_NUM_NC
+#endif
+#ifndef LED_PHYS_FIRST
+#define LED_PHYS_FIRST 0
 #endif
 #ifndef BOARD_HAS_PEDALS
 #define BOARD_HAS_PEDALS 0
@@ -107,7 +120,7 @@
 #endif
 
 // Something that can wake the chip from deep sleep, other than a timer: a lid press or USB appearing.
-#define BOARD_CAN_WAKE_DEEP (BOARD_HAS_LID || BOARD_HAS_VBUS_SENSE)
+#define BOARD_CAN_WAKE_DEEP (BOARD_LID_WAKES_DEEP || BOARD_HAS_VBUS_SENSE)
 
 // The level that lights the status LED (on) or turns it off.
 #define STAT_LED_LEVEL(on) ((on) ? BOARD_STAT_LED_ON : !BOARD_STAT_LED_ON)
@@ -121,7 +134,7 @@ static inline bool pin_low(gpio_num_t p) { return p >= 0 && gpio_get_level(p) ==
 void board_init(void);
 
 // The game's LED frame is the same on every board: b43's layout, below. A board drives the first
-// LED_COUNT_PHYS of it (the DevKit's one WS2812 shows LED1, team 1's centre).
+// LED_COUNT_PHYS of it from LED_PHYS_FIRST (the DevKit's one WS2812: frame LED 3).
 // WS2812 chain: 0 = LED1 centre (team 1), 1 = LED2 centre (team 2),
 // 2..7 = ring LED3..LED8 (NE, N, NW, SW, S, SE: anticlockwise from above),
 // 8.. = external strip on JLEDX1.

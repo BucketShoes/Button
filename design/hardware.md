@@ -191,10 +191,12 @@ compiled only where the board has it. The game LED frame is b43's on every board
 |---|---|---|---|---|
 | `button` | b43 | 8 MB | displays, 8 WS2812 + strip, speaker, red status LED (IO23) | |
 | `xiao_c6` | Seeed XIAO ESP32C6 | 4 MB | user LED, IO15, active low, as the status LED | lid, pedals, PWR_EN, VSYS and VBUS sensing, displays, WS2812s, speaker |
-| `devkitc_c6` | ESP32-C6-DevKitC-1 (WROOM-1) | 8 MB | one WS2812 on IO8, as LED1 (team 1's centre) | lid, pedals, PWR_EN, sensing, displays, speaker, status LED |
+| `devkitc_c6` | ESP32-C6-DevKitC-1 (WROOM-1) | 8 MB | one WS2812 on IO8, showing frame LED 3 (the ring's top: the owner) | pedals, PWR_EN, sensing, displays, speaker, status LED, BOOT |
 | `devkitm_c6` | ESP32-C6-DevKitM-1 (MINI-1) | 4 MB | as DevKitC-1 | as DevKitC-1 |
 
-- **BOOT:** GPIO9 on all of them (Kconfig `BOARD_BOOT_GPIO`): a tact switch to GND, with the same holds as b43's.
+- **BOOT:** GPIO9 on all of them (Kconfig `BOARD_BOOT_GPIO`): a tact switch to GND. On the XIAO it's BOOT, with
+  b43's BOOT holds. On a DevKit it's the lid instead (b43's three face switches, one switch to the game), so a DevKit
+  can be captured and has the lid's holds; it has none of BOOT's (off at 3 s, Defaults at 8 s).
 - **XIAO RF switch:** IO3 driven low powers it, IO14 picks the antenna (low: the ceramic one; Kconfig
   `BOARD_XIAO_EXT_ANTENNA` for the U.FL), set first thing at every start (`board_init`) and kept driven through
   light sleep. Nothing else on the XIAO drives those pins (on b43, IO3 is the VSYS sense).
@@ -203,7 +205,8 @@ compiled only where the board has it. The game LED frame is b43's on every board
   signal, and its battery divider (2 x 200k to A0, IO0, Seeed's suggestion) isn't on the board. A XIAO on a cell has
   no cut-off from the firmware until a divider and its reading are added.
 - **Deep sleep:** b43 wakes on a lid press or USB appearing. These boards have neither (BOOT, IO9, isn't an LP pad,
-  so it can't wake deep sleep), so factory off (shipping) is ignored on them; every other deep sleep has a timer.
+  so it can't wake deep sleep), so factory off (shipping) turns them off instead, still in the network; every other
+  deep sleep has a timer.
 - **4 MB flash** (`partitions_4mb.csv`): no audio partition, a 1 MB scan log, 640 KB kept free for a BLE update loader
   (the factory app to come), then one 1.75 MB app slot (`ota_0`). The timeline is last, with room to grow to 256 KB
   where it is.

@@ -33,8 +33,10 @@ void leds_init(void)
 void leds_show(const rgb_t *frame, int count)
 {
 #if LED_COUNT_PHYS
-    for (int i = 0; i < count && i < LED_COUNT_PHYS; i++) {
-        led_strip_set_pixel(s_strip, i, frame[i].r, frame[i].g, frame[i].b);
+    for (int i = 0; i < LED_COUNT_PHYS; i++) {
+        if (LED_PHYS_FIRST + i >= count) break;
+        const rgb_t *c = &frame[LED_PHYS_FIRST + i];
+        led_strip_set_pixel(s_strip, i, c->r, c->g, c->b);
     }
     led_strip_refresh(s_strip);
 #endif
