@@ -127,7 +127,7 @@ items replaced.
 - **Events** (`src/main.c`, "timeline"): most come from comparing the game state with what was last logged, so
   every path that changes it is covered. A capture implies running and out of any game pause; a win stops it; a
   game resume runs it if it was running.
-- **The page's download** (2026-12-17): live events start at each origin's latest snapshot, so the current state
+- **The page's download** (2026-12-17): live events start at each origin's latest snapshot (or where the page's copy of it ends, if that's newer: from 2026-12-20, also for a page that has an older copy), so the current state
   shows at once. Older ones follow by themselves, newest first: whenever a link becomes the page's active one it
   asks that button for the last hour, then the 2 h before that, 4 h and so on, a window at a time, back to where its
   copy is already complete, or until the button says it holds nothing older (`design/ble-protocol.md`,

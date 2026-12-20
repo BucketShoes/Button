@@ -47,6 +47,8 @@ uint32_t tlog_oldest(void);  // the first record still in the ring
 // latest snapshot at or before it that's still in the ring, or failing that the oldest one. With
 // after 0 and `latest`, the latest snapshot. 0 if it has none.
 uint32_t tlog_start(int slot, int64_t after, bool latest);
+// Origin `slot`'s latest snapshot still in the ring: its address (0: none) and time (*t).
+uint32_t tlog_latest_snap(int slot, int64_t *t);
 // Where to read from to get every origin's records after time t (t <= 0: everything held), each from a snapshot
 // at or before t: the earliest such snapshot, or the oldest record held when one isn't among the last few
 // remembered (the reader skips an origin's records until its first snapshot). The tail if there's nothing after t.

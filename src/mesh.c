@@ -353,11 +353,24 @@ static void ev_plan(link_t *l, bool first, bool req, int64_t from)
         if (!tlog_origin(s, &id, &newest)) continue;
         int64_t pos = ev_pos(E, s, id);
         if (req) pos = E->pos[s] = E->passed[s] = 0;
+        // A page's new link: live from the newer of where its copy ends and the origin's latest snapshot, so the
+        // state now comes first; anything between its copy and that snapshot is the backfill's (from 2026-12-20:
+        // it went from where the copy ended, oldest first, so the page caught up through the hours missed).
+        uint32_t live_at = 0;
+        if (phone && first && !req) {
+            int64_t snap_t;
+            uint32_t a = tlog_latest_snap(s, &snap_t);
+            if (a && pos < snap_t) {
+                pos = E->pos[s] = snap_t - 1;
+                E->passed[s] = 0;
+                live_at = a;
+            }
+        }
         bool need = newest > pos && !(l->kind == K_BUTTON && id == l->peer);
         if (!need) E->contig |= 1ULL << s;  // up to date: whatever comes next is next for it
         if (need && !req && !first && pos < E->passed[s]) back = true;
         uint32_t a = req ? (from < 0 ? tlog_start(s, 0, false) : tlog_start(s, from, from == 0))
-                   : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
+                   : live_at ? live_at : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
         if (a && a < start) start = a;
     }
     if (!back) return;

@@ -121,6 +121,17 @@ static void note(int slot, int64_t t, bool snap, uint32_t addr)
     }
 }
 
+uint32_t tlog_latest_snap(int slot, int64_t *t)
+{
+    *t = 0;
+    if (slot < 0 || slot >= TLOG_ORIGINS || !s_o[slot].id) return 0;
+    const origin_t *o = &s_o[slot];
+    uint32_t oldest = tlog_oldest(), best = 0;
+    for (int k = 0; k < o->n_snap; k++)
+        if (o->snap[k].addr >= oldest && o->snap[k].t > *t) best = o->snap[k].addr, *t = o->snap[k].t;
+    return best;
+}
+
 uint32_t tlog_start(int slot, int64_t after, bool latest)
 {
     if (slot < 0 || slot >= TLOG_ORIGINS || !s_o[slot].id) return 0;
