@@ -851,13 +851,6 @@ function parseTime(str) {  // "m", "m:ss" or "h:mm:ss" -> ms (null if bad)
   else for (const x of p) s = s * 60 + x;
   return Math.round(s * 1000);
 }
-// Sixteen colours for things that need telling apart (meant for the lines; not used yet), for the dark
-// page: in hue order round a ring, mostly full colours with a few muted ones and a grey between, so they differ in
-// hue and saturation more than in brightness. light: the same mixed half-way to white (a second series of the same thing).
-const COLOURS16 = ["#ef4444", "#f97316", "#b07a4a", "#facc15", "#a3a33a", "#a3e635", "#22c55e", "#bdbdbd",
-                   "#14b8a6", "#22d3ee", "#8296b4", "#3b82f6", "#8b5cf6", "#d946ef", "#f472b6", "#b9789a"];
-const lightOf = hex => "#" + [1, 3, 5].map(k => Math.round(parseInt(hex.slice(k, k + 2), 16) * .45 + 255 * .55)
-  .toString(16).padStart(2, "0")).join("");
 const battIcon = s => s.battLow ? "\u{1FAAB}" : "\u{1F50B}";  // low battery / battery emoji
 const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 
