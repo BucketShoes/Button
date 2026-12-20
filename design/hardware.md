@@ -212,6 +212,5 @@ compiled only where the board has it. The game LED frame is b43's on every board
   where it is.
 - **DevKitC-1 vs DevKitM-1** (Espressif's user guides): the module and the flash size differ, and the M-1 breaks out
   IO14 but not IO10 and IO11. Both have the native USB port and a UART bridge port; the console is on the native one.
-- **Bench tools** (`tools/bench/dumpall.py`) reads b43's 8 MB offsets, so they don't fit the 4 MB
-  layout.
+- **Bench tools:** `tools/bench/dumpall.py` reads b43's 8 MB offsets, so it doesn't fit the 4 MB layout.
 
