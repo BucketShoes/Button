@@ -18,3 +18,16 @@ never by a guessed COM port.
 | `cfgread.py names...` / `cfgset.py <name> <scan flags> [wifi power]` | read the settings / change the scan flags (1 scan, 2 report, 4 FTM, 8 light sleep while on) and, given, the Wi-Fi power in 0.25 dBm (8 = 2 dBm, the lowest; config version 8 on). The read-back can come before the button has applied it; read again | switching modes for comparisons |
 | `cmd.py <name> <hex>` | writes any command (op byte first, `design/ble-protocol.md`) | general |
 | `usbdbg.py <name> [sub [args hex]]` | op 26 and characteristic 11: the USB block's state (pad, pulls, clock, whether the PC is sending frames) and setting its parts one by one | finding what brings back a port the PC marked as failed, without a replug |
+
+## Not in the repo
+
+`%USERPROFILE%\button\bench\` on the main bench PC holds one-off scripts, logs and dumps (its own README lists them)
+and the watchers: `sup.py <usb serial> <name> [--flash --init <cmd> --proj <worktree>]`, one per button. A watcher
+holds that button's USB port, logs the console to `logs\<name>.log` with host time, re-sends `--init` once a minute
+and after each restart, sends the text of a `cmd_<name>` file as a serial command, and with `--flash` writes the
+worktree's build once at its start. Watchers may already be running: check before opening a port or starting another.
+
+- A core dump needs the ELF of the firmware that wrote it, named by the start of its ELF hash (in the dump and in
+  the flash log). Copy `.pio/build/button/firmware.elf` aside before rebuilding when buttons run it.
+- `dumpall.py` cuts the flash by a hardcoded partition layout: update it when `partitions.csv` changes.
+- Flashing a new image, or Defaults, clears the diagnostics: dump first.

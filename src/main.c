@@ -1225,7 +1225,8 @@ static void countdown_blips(void)
 }
 
 // ---------------------------------------------------------------- BLE
-// Command opcodes (first byte of a write to the command characteristic).
+// Command opcodes (first byte of a write to the command characteristic). Mirrored in docs/index.html (OP) and
+// design/ble-protocol.md, "Commands".
 enum {
     OP_START = 1,
     OP_PAUSE = 2,
@@ -2530,7 +2531,8 @@ static int64_t net_start_us(uint32_t net, int32_t *wait_ms)
 // with what was last logged (tl_watch), so every path that changes it is covered; the page rebuilds the state
 // from them by the same rules as below. A snapshot (the whole game state, then the settings, the line and the
 // status, so a reader can start at one) is written at a start, a reset, a settings change, a line change, a
-// hold to pause, a rewind, and before an event when the last one is 30 min old.
+// hold to pause, a rewind, and before an event when the last one is 30 min old. The types are mirrored in
+// docs/index.html (EV) and design/ble-protocol.md, "Events"; docs/demo.js writes them too.
 enum {
     EV_CAPTURE = 1,   // i8 team, u16 ms since it was taken (a hold): owner, and running, out of any game pause
     EV_OWNER = 2,     // i8 owner, u16 admin: owner set by an admin
