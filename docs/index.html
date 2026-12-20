@@ -858,35 +858,17 @@ const COLOURS16 = ["#ef4444", "#f97316", "#b07a4a", "#facc15", "#a3a33a", "#a3e6
                    "#14b8a6", "#22d3ee", "#8296b4", "#3b82f6", "#8b5cf6", "#d946ef", "#f472b6", "#b9789a"];
 const lightOf = hex => "#" + [1, 3, 5].map(k => Math.round(parseInt(hex.slice(k, k + 2), 16) * .45 + 255 * .55)
   .toString(16).padStart(2, "0")).join("");
-// A button's colour, kept for good on this phone (localStorage), so it's the same whatever's connected or shown. On
-// first sight it takes the colour picked by a hash of its address (murmur3's finaliser, as src/ftm.c's shuffle);
-// if another button has that one, the first free one stepping 7 round the ring from there (about opposite, then on).
-// Past 16 buttons the same colours again, dashed (slots 16-31); past 32 they're shared.
-const buttonColour = (() => {
-  const KEY = "button-colours";
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch {}
-  const mix = o => {
-    let h = o >>> 0;
-    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
-    return h >>> 0;
-  };
-  return o => {
-    let slot = saved[o];
-    if (slot === undefined) {
-      const used = new Set(Object.values(saved)), pref = mix(o) % 16;
-      slot = pref;
-      search: for (const base of [0, 16]) for (let k = 0; k < 16; k++) {
-        const c = base + (pref + 7 * k) % 16;
-        if (!used.has(c)) { slot = c; break search; }
-      }
-      saved[o] = slot;
-      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {}
-    }
-    const col = COLOURS16[slot % 16];
-    return { slot, col, light: lightOf(col), dash: slot >= 16 };
-  };
-})();
+// A button's colour and line style, from its address alone (murmur3's finaliser, as src/ftm.c's shuffle): the same
+// on every phone, whatever's connected or shown, and it never changes. 48 looks (16 colours, each solid, dashed or
+// dotted), so two buttons can still look alike (about 1 in 5 with 5 buttons); nothing is stored. dash: an SVG
+// stroke-dasharray, "" for solid.
+const buttonColour = o => {
+  let h = o >>> 0;
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  const slot = (h >>> 0) % 48, col = COLOURS16[slot % 16];
+  return { slot, col, light: lightOf(col), dash: ["", "7 3", "2 3"][Math.floor(slot / 16)] };
+};
+try { localStorage.removeItem("button-colours"); } catch {}  // (the per-phone record this replaced, briefly)
 const battIcon = s => s.battLow ? "\u{1FAAB}" : "\u{1F50B}";  // low battery / battery emoji
 const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 
