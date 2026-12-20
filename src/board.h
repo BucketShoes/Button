@@ -48,7 +48,8 @@
 #define PIN_BOOT        ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)  // the BOOT button
 #define PIN_STAT_LED    GPIO_NUM_15  // the user LED
 #define PIN_RF_SW_PWR   GPIO_NUM_3   // low = RF switch powered (needed for any radio)
-#define PIN_RF_ANT_SEL  GPIO_NUM_14  // low = ceramic antenna, high = U.FL
+#define PIN_RF_ANT_SEL  GPIO_NUM_14  // low = ceramic antenna, high = U.FL (the unit's hardware record says which)
+#define BOARD_HAS_ANT_SWITCH 1
 #define LED_COUNT_PHYS  0
 
 #elif CONFIG_BOARD_DEVKIT_C6
@@ -69,6 +70,9 @@
 #error "No board chosen (menuconfig: Board)"
 #endif
 
+#ifndef BOARD_HAS_ANT_SWITCH
+#define BOARD_HAS_ANT_SWITCH 0
+#endif
 #ifndef BOARD_LID_WAKES_DEEP
 #define BOARD_LID_WAKES_DEEP 0
 #endif
@@ -132,6 +136,20 @@ static inline bool pin_low(gpio_num_t p) { return p >= 0 && gpio_get_level(p) ==
 
 // Board-only pins that must be set before anything else (the XIAO's RF switch), at every start.
 void board_init(void);
+
+// The unit's hardware record (board.c): what's fitted to this one board. Set only over its own USB serial.
+enum { HW_ANT_BOARD = 0, HW_ANT_EXT = 1 };
+#define HW_NONE 0xFF
+typedef struct {
+    uint8_t version;  // 1
+    uint8_t antenna;  // HW_ANT_*
+    uint8_t gps_rx;   // GPIO with a GPS's NMEA output on it, HW_NONE: no GPS
+    uint8_t reserved;
+} board_hw_t;
+void board_hw_load(void);  // after NVS is up, before the radio starts: applies the antenna
+const board_hw_t *board_hw(void);
+// A serial line starting "hw": show or set the record (saved at once). False: not an "hw" line.
+bool board_hw_cmd(const char *line);
 
 // The game's LED frame is the same on every board: b43's layout, below. A board drives the first
 // LED_COUNT_PHYS of it from LED_PHYS_FIRST (the DevKit's one WS2812: index 3, LED4).

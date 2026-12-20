@@ -2,13 +2,15 @@
 # Per button, dumps/<id>-<date>-<time>/ under the current folder:
 #   lp_ram.bin      LP RAM, 16 KB at 0x50000000: the diag record, wake log, RTC game copy (survives the reset
 #                   that esptool's connect does; read first, before the button runs again)
-#   flash_full.bin  the whole 8 MB flash
-#   and cut from it, by the tracker branch's partitions.csv: nvs.bin, scanlog.bin, wdtdump.bin, coredump.bin,
-#   timeline.bin; diag.txt (tools/diag_read.py on nvs.bin) and timeline.txt (tl.py).
+#   flash_full.bin  the whole flash (its size as the chip reports it: 8 MB on b43, 4 MB on a XIAO or DevKitM-1)
+#   and cut from it, by the partition table in that flash (so any board's layout): nvs.bin, scanlog.bin,
+#   wdtdump.bin, coredump.bin, timeline.bin (each one the board has); diag.txt (tools/diag_read.py on nvs.bin)
+#   and timeline.txt (tl.py --part on timeline.bin).
 # Each button is reset twice (into the ROM bootloader, then a hard reset): it restarts as after a USB reset.
 # Read-only: nothing is written to the buttons. Ports are found by USB serial number, never guessed.
-# No arguments: every Espressif USB port. Several buttons run in parallel (one process each).
-import os, subprocess, sys, time
+# No arguments: every Espressif USB port. Several buttons run in parallel (one process each). A board on a UART
+# bridge (a DevKit's CP210x port) isn't an Espressif port: give its USB serial number.
+import os, struct, subprocess, sys, time
 from serial.tools import list_ports
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,13 +25,25 @@ def name_of(serial_no):
         return '%04X' % ((int(serial_no.replace(':', ''), 16) + 2) & 0xFFFF)
     except ValueError:
         return serial_no[-4:]
-PARTS = [('nvs.bin', 0x9000, 0x6000), ('scanlog.bin', 0x410000, 0x200000), ('wdtdump.bin', 0x610000, 0x10000),
-         ('coredump.bin', 0x710000, 0x10000), ('timeline.bin', 0x720000, 0x20000)]
-FLASH = 8 * 1024 * 1024
+PARTS = ['nvs', 'scanlog', 'wdtdump', 'coredump', 'timeline']  # by name, cut into <name>.bin
+PT_OFFSET = 0x8000
+
+
+def partitions(full):
+    # The partition table: 32-byte entries (magic AA 50, type, subtype, offset, size, name), up to the MD5 entry
+    # (EB EB) or blank flash.
+    out = {}
+    for i in range(PT_OFFSET, PT_OFFSET + 0xC00, 32):
+        e = full[i:i + 32]
+        if e[:2] != b'\xaa\x50':
+            break
+        off, size = struct.unpack_from('<II', e, 4)
+        out[e[12:28].split(b'\0')[0].decode('ascii', 'replace')] = (off, size)
+    return out
 
 
 def one(serial_no):
-    from esptool.cmds import detect_chip, dump_mem, read_flash, reset_chip, run_stub
+    from esptool.cmds import detect_chip, detect_flash_size, dump_mem, read_flash, reset_chip, run_stub
     port = next((p.device for p in list_ports.comports() if p.serial_number == serial_no), None)
     if not port:
         print(serial_no, 'not connected'); return 1
@@ -41,19 +55,27 @@ def one(serial_no):
     try:
         dump_mem(esp, 0x50000000, 16384, os.path.join(out, 'lp_ram.bin'))
         esp = run_stub(esp)
-        read_flash(esp, 0, FLASH, os.path.join(out, 'flash_full.bin'), no_progress=True)
+        flash_size = detect_flash_size(esp)  # e.g. '4MB'
+        flash = int(flash_size[:-2]) * 1024 * 1024
+        read_flash(esp, 0, flash, os.path.join(out, 'flash_full.bin'), no_progress=True)
     finally:
         reset_chip(esp, 'hard-reset')
         esp._port.close()
     full = open(os.path.join(out, 'flash_full.bin'), 'rb').read()
-    for fn, a, n in PARTS:
-        open(os.path.join(out, fn), 'wb').write(full[a:a + n])
-    open(os.path.join(out, 'flash700.bin'), 'wb').write(full[0x700000:0x740000])  # (what tl.py reads)
-    for txt, cmd in [('diag.txt', [sys.executable, os.path.join(REPO, 'tools', 'diag_read.py'), os.path.join(out, 'nvs.bin')]),
-                     ('timeline.txt', [sys.executable, os.path.join(HERE, 'tl.py'), os.path.join(out, 'flash700.bin')])]:
+    table = partitions(full)
+    for n in PARTS:
+        if n in table:
+            a, size = table[n]
+            open(os.path.join(out, n + '.bin'), 'wb').write(full[a:a + size])
+    jobs = []
+    if 'nvs' in table:
+        jobs.append(('diag.txt', [sys.executable, os.path.join(REPO, 'tools', 'diag_read.py'), os.path.join(out, 'nvs.bin')]))
+    if 'timeline' in table:
+        jobs.append(('timeline.txt', [sys.executable, os.path.join(HERE, 'tl.py'), '--part', os.path.join(out, 'timeline.bin')]))
+    for txt, cmd in jobs:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=OUT)
         open(os.path.join(out, txt), 'w', encoding='utf-8').write(r.stdout + r.stderr)
-    print('%s (%s): %s in %.0f s' % (name, port, os.path.relpath(out, OUT), time.time() - t0), flush=True)
+    print('%s (%s, %s): %s in %.0f s' % (name, port, flash_size, os.path.relpath(out, OUT), time.time() - t0), flush=True)
     return 0
 
 

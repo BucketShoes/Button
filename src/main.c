@@ -4189,12 +4189,12 @@ static void over_wake(bool by_usb)
 // (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "u0" lets it light-sleep on USB
 // power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts;
 // "n" prints the network time; "j" moves the network time a random 0-30 s on, as a badly kept clock would (an RC
-// timer overnight): how fast does the network agree again?
+// timer overnight): how fast does the network agree again? "hw ..." shows or sets the unit's hardware record (board.c).
 // Polled from the game loop, straight from the USB block's receive FIFO (the console has no driver installed
 // to read it).
 static void serial_cmd_poll(uint32_t now)
 {
-    static char line[16];
+    static char line[24];
     static int n;
     uint8_t c;
     while (usb_serial_jtag_ll_rxfifo_data_available() && usb_serial_jtag_ll_read_rxfifo(&c, 1) == 1) {
@@ -4206,7 +4206,9 @@ static void serial_cmd_poll(uint32_t now)
         int len = n;
         n = 0;
         if (!len) continue;
-        if (line[0] == 'f' && line[1] >= '0' && line[1] <= '7' && !line[2]) {
+        if (board_hw_cmd(line)) {
+            // (the unit's hardware record: board.c)
+        } else if (line[0] == 'f' && line[1] >= '0' && line[1] <= '7' && !line[2]) {
             config_t cfg = s_cfg;
             cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~(CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM)) | (line[1] - '0'));  // (the rest kept)
             ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
@@ -4238,7 +4240,7 @@ static void serial_cmd_poll(uint32_t now)
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
         } else {
-            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), n network time, j network time jump, u0 light sleep on USB power, a1 advert/scan trace, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), n network time, j network time jump, u0 light sleep on USB power, a1 advert/scan trace, s1 BLE stress, c catch-up push, b catch-up pull, r restart, hw hardware record", line);
         }
     }
 }
@@ -4302,6 +4304,7 @@ void app_main(void)
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
+    board_hw_load();  // (NVS is up; the radio isn't yet)
     stay_awake_after_crash();
     // The timeline log (after the network time: a new sector is stamped with it). After a power-on network time
     // starts from 0: on from the newest logged event instead, so this button's events stay in order.

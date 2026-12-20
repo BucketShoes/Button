@@ -197,9 +197,17 @@ compiled only where the board has it. The game LED frame is b43's on every board
 - **BOOT:** GPIO9 on all of them (Kconfig `BOARD_BOOT_GPIO`): a tact switch to GND. On the XIAO it's BOOT, with
   b43's BOOT holds. On a DevKit it's the lid instead (b43's three face switches, one switch to the game), so a DevKit
   can be captured and has the lid's holds; it has none of BOOT's (off at 3 s, Defaults at 8 s).
-- **XIAO RF switch:** IO3 driven low powers it, IO14 picks the antenna (low: the ceramic one; Kconfig
-  `BOARD_XIAO_EXT_ANTENNA` for the U.FL), set first thing at every start (`board_init`) and kept driven through
-  light sleep. Nothing else on the XIAO drives those pins (on b43, IO3 is the VSYS sense).
+- **XIAO RF switch:** IO3 driven low powers it, IO14 picks the antenna (low: the ceramic one, high: the U.FL), set
+  first thing at every start (`board_init`, the ceramic one) and kept driven through light sleep. Nothing else on
+  the XIAO drives those pins (on b43, IO3 is the VSYS sense). The antenna is the unit's hardware record's.
+- **Hardware record** (`src/board.c`): what's fitted to one unit, which the build can't know: the antenna in use
+  (the U.FL only with an antenna on it: transmitting into an open U.FL can damage the transmitter) and a GPS's NMEA
+  input pin (recorded, not read yet). In NVS namespace `hw`, apart from the settings, and set only over that unit's
+  own USB serial: a line `hw` shows it, `hw ant=ext` / `hw ant=int`, `hw gps=<GPIO>` / `hw gps=none` set it (saved
+  at once). The page, a copy of settings, Defaults and a flash never touch it; without one (a new board, or NVS
+  erased) nothing is fitted, so a XIAO uses its ceramic antenna. The start-up log prints it.
+- **XIAO pins** (Seeed's pin map): D0-D2 = IO0-2, D3 = IO21, D4 = IO22 (SDA), D5 = IO23 (SCL), D6 = IO16 (TX),
+  D7 = IO17 (RX), D8 = IO19 (SCK), D9 = IO20 (MISO), D10 = IO18 (MOSI).
 - **No sensing** (every board but b43): no battery reading ever (the level stays normal, so no low, dead or
   overdischarge behaviour), and USB power is taken as always there. The XIAO's charger and buck give the chip no
   signal, and its battery divider (2 x 200k to A0, IO0, Seeed's suggestion) isn't on the board. A XIAO on a cell has

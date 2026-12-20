@@ -10,8 +10,8 @@ never by a guessed COM port.
 
 | script | what it does | built for |
 |---|---|---|
-| `dumpall.py [usb serials...]` | everything off each USB-connected button (no arguments: every Espressif port), in parallel, into `dumps/<id>-<date>-<time>/` in the current folder: LP RAM first (the diag record, survives esptool's reset), the whole flash, and cut from it nvs, scan log, watchdog dump, core dump, timeline, with `diag.txt` and `timeline.txt`. Read-only; resets each button twice | catching start-up and brown-out faults before the rings wrapped |
-| `tl.py <flash700.bin>` | the timeline partition as text (`dumpall.py` runs it) | the same |
+| `dumpall.py [usb serials...]` | everything off each USB-connected button (no arguments: every Espressif port), in parallel, into `dumps/<id>-<date>-<time>/` in the current folder: LP RAM first (the diag record, survives esptool's reset), the whole flash, and cut from it by its own partition table (any board) nvs, scan log, watchdog dump, core dump, timeline, with `diag.txt` and `timeline.txt`. Read-only; resets each button twice | catching start-up and brown-out faults before the rings wrapped |
+| `tl.py <flash700.bin>`, `tl.py --part <timeline.bin>` | the timeline partition as text (`dumpall.py` runs it on `timeline.bin`) | the same |
 | `bleslog.py <name> <out dir> [last N sectors]` | downloads the scan log over BLE, as the page's Download does, into `<out dir>/scanlog.bin` laid out like the flash partition | trackers on the map, without USB |
 | `state.py names...` | the state characteristic: uptime, restarts, reset reason, power, USB | checking for crash restarts |
 | `stats.py <name>` | characteristic 8: light-sleep and radio stats since start, per set (on, auto-off, off, phone/USB). A set's totals are added when the mode changes, so the current set's are as of its start | the sleep checks |
@@ -29,5 +29,4 @@ worktree's build once at its start. Watchers may already be running: check befor
 
 - A core dump needs the ELF of the firmware that wrote it, named by the start of its ELF hash (in the dump and in
   the flash log). Copy `.pio/build/button/firmware.elf` aside before rebuilding when buttons run it.
-- `dumpall.py` cuts the flash by a hardcoded partition layout: update it when `partitions.csv` changes.
 - Flashing a new image, or Defaults, clears the diagnostics: dump first.
