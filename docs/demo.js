@@ -70,15 +70,18 @@
       if (type === EV.SNAP) evSnap = t;
       ev.push({ t, type, bytes: Uint8Array.from(bytes) });
     }
-    // flags: bit0 USB, 1 dimmed, 2 half the LEDs, 3 battery low (as the firmware's status). The USB voltage (0 while
-    // it's out, as the firmware reports it): a supply of its own per button, sagging while the cell charges hard, and
-    // wandering a little with the time t.
-    function vbusOf(pct, t) {
+    // flags: bit0 USB, 1 dimmed, 2 half the LEDs, 3 battery low (as the firmware's status). The USB voltage: with USB,
+    // a supply of its own per button, sagging while the cell charges hard, and wandering a little with the time t.
+    // Without, as src/main.c's game loop leaves it: 0 each pass, but read again in a pass that's due an ADC read
+    // (every 250 ms) while the rails are on (on, or peeking), so then a status made in that pass has the unplugged
+    // divider's few tens of mV (about 1 in 4 here); off or auto-off, 0.
+    function vbusOf(pct, t, usb, railsOn) {
+      if (!usb) return railsOn && Math.floor(t / 997) % 4 === 0 ? 10 + (Math.floor(t / 61) + d.id) % 25 : 0;
       return 4960 + (d.id * 37) % 180 - (pct < 90 ? 110 : 30) + Math.round(10 * Math.sin(t / 7e5 + d.id));
     }
-    function statusBytes(pct, flags, t = netMs()) {
+    function statusBytes(pct, flags, t = netMs(), railsOn = s.power <= 1) {
       const nb = LINKS[d.id], mv = mvOf(pct), usb = flags & 1;
-      return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(usb ? vbusOf(pct, t) : 0),
+      return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(vbusOf(pct, t, usb, railsOn)),
         ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, nb.length,
         ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3])];
     }
@@ -253,7 +256,7 @@
           put(x.t, EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
         }
         if (pw !== power) { put(x.t, EV.POWER, [pw]); power = pw; }
-        if (f !== flags || Math.abs(pcts[i] - logged) >= 2) { put(x.t, EV.STATUS, statusBytes(pcts[i], f, x.t)); flags = f; logged = pcts[i]; }
+        if (f !== flags || Math.abs(pcts[i] - logged) >= 2) { put(x.t, EV.STATUS, statusBytes(pcts[i], f, x.t, pw === 0)); flags = f; logged = pcts[i]; }
       });
     }
     sim.newGame = () => {  // back to how the demo opened
