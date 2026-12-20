@@ -66,7 +66,7 @@
     { name: "off", short: "off", col: "#5d566b", ink: "#ffffff" }];
   const SPANS = [["6 h", 6 * 3600e3], ["1 day", 864e5], ["3 days", 3 * 864e5], ["1 week", 7 * 864e5], ["All", 0]];
   const HIDE_KEY = "battery-hidden", USB_KEY = "battery-usb";
-  const view = { span: 0, hidden: new Set(), usb: false };
+  const view = { span: SPANS[0][1], hidden: new Set(), usb: false };
   try { for (const o of JSON.parse(localStorage.getItem(HIDE_KEY) || "[]")) view.hidden.add(o); } catch {}
   try { view.usb = localStorage.getItem(USB_KEY) === "1"; } catch {}
   // The firmware's batt_percent, worked out from the voltage (not the % in the report: it's this, truncated). Straight
@@ -326,7 +326,7 @@
     box.querySelectorAll(".bt-ctl button[data-span]").forEach(x => x.classList.toggle("on", x === b));
     render();
   });
-  box.querySelector(`.bt-ctl button[data-span="0"]`).classList.add("on");
+  box.querySelector(`.bt-ctl button[data-span="${view.span}"]`).classList.add("on");
   det.addEventListener("toggle", render);
   document.getElementById("tl-d").addEventListener("toggle", render);
   window.addEventListener("resize", () => { if (det.open) render(); });
