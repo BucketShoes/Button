@@ -1,4 +1,7 @@
 #include "sense.h"
+#include "board.h"
+
+#if BOARD_HAS_VSYS_SENSE && BOARD_HAS_VBUS_SENSE  // (b43's: both dividers; the end of the file for none)
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -135,3 +138,18 @@ void sense_vsys_debug(int *raw, int *pin_mv)
 }
 int sense_vbus_mv(void) { return read_checked(CH_VBUS, s_cali[1], NULL, SAMPLES) * 10 / 6; }
 bool sense_vbus_present(void) { return gpio_get_level(PIN_VBUS_DIGITAL) != 0; }
+
+#elif !BOARD_HAS_VSYS_SENSE && !BOARD_HAS_VBUS_SENSE
+// No battery or USB sensing on this board: never a battery reading (SENSE_ERR, which main.c takes as none, so
+// the battery level stays normal), and USB power is taken as always there (powered from USB or a power bank).
+void sense_init(void) {}
+int sense_vsys_mv_n(int samples) { return SENSE_ERR; }
+int sense_vsys_mv(void) { return SENSE_ERR; }
+void sense_vsys_debug(int *raw, int *pin_mv) { *raw = *pin_mv = 0; }
+int sense_vbus_mv(void) { return 0; }
+bool sense_vbus_present(void) { return true; }
+int sense_adc_rebuilds(void) { return 0; }
+void sense_adc_reset(void) {}
+#else
+#error "sense.c: only both dividers (b43) or neither"
+#endif

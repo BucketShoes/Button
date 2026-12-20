@@ -114,10 +114,13 @@ env.Replace(  # noqa: F821
     + env.get("UPLOADCMD", ""),  # noqa: F821
 )
 
-env.AddCustomTarget(  # noqa: F821
-    name="upload_all",
-    dependencies=deps,
-    actions=upload_all,
-    title="Upload All",
-    description="Build once, then upload to every Espressif port above COM12, including ones plugged in as it goes",
-)
+# Upload All only in env:button: it writes to every Espressif port above COM12, and a XIAO or a DevKit's native
+# USB port is one too, so another board's env would write its image over the buttons.
+if env.subst("$PIOENV") == "button":  # noqa: F821
+    env.AddCustomTarget(  # noqa: F821
+        name="upload_all",
+        dependencies=deps,
+        actions=upload_all,
+        title="Upload All",
+        description="Build once, then upload to every Espressif port above COM12, including ones plugged in as it goes",
+    )

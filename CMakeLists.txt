@@ -12,5 +12,11 @@ if(GIT_RC EQUAL 0 AND GIT_VER)
 else()
     set(PROJECT_VER "nogit")
 endif()
+# The board (src/board.h): -DBOARD=<name> picks boards/<name>.defaults, read after sdkconfig.defaults when an
+# sdkconfig is first made (PlatformIO passes it per env in platformio.ini). Without it: b43.
+if(NOT DEFINED BOARD)
+    set(BOARD b43)
+endif()
+set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${CMAKE_CURRENT_LIST_DIR}/boards/${BOARD}.defaults")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(capture_button)

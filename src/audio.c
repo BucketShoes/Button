@@ -14,6 +14,8 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 
+#if BOARD_HAS_AUDIO
+
 static const char *TAG = "audio";
 
 #define MASTER_DEFAULT 65536 // Q16 master gain (65536 = full); set by audio_set_volume. Loud is the point (contact sport,
@@ -486,3 +488,19 @@ void audio_set_volume(int v)
     if (v > VOLUME_MAX) v = VOLUME_MAX;
     s_master = (int32_t)(65536.0f * powf(10.0f, (v / 100.0f - 1.0f) * 2.0f));
 }
+
+#else
+// No speaker on this board: sounds are dropped (the synth is still set up for whatever reads its tables).
+void audio_init(void) { synth_init(); }
+void audio_play(int slot, const note_t *notes, int n) {}
+void audio_stop(int slot) {}
+void audio_set_volume(int v) {}
+void audio_set_allowed(bool on) {}
+bool audio_busy(void) { return false; }
+void audio_keep_awake(bool on) {}
+void audio_start_at(int64_t at_us) {}
+bool audio_pcm_available(void) { return false; }
+void audio_pcm_start(void) {}
+void audio_pcm_stop(void) {}
+bool audio_pcm_playing(void) { return false; }
+#endif

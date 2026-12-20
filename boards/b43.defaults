@@ -1,0 +1,4 @@
+# Board b43 (the capture button): ESP32-C6-WROOM-1-N8. Read after sdkconfig.defaults (CMakeLists.txt).
+CONFIG_BOARD_B43=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

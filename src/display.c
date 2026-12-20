@@ -6,6 +6,8 @@
 // open-drain with 5.1k pull-ups to +3V3_SW, so "1" means release the line.
 #define HALF_US 5
 
+#if BOARD_HAS_DISPLAY
+
 typedef struct {
     gpio_num_t dio, clk;
     uint8_t segs[4];
@@ -121,6 +123,13 @@ void display_force_refresh(void)
 }
 
 uint32_t display_nak_count(int idx) { return s_disp[idx].naks; }
+#else
+// No displays on this board: nothing is driven (the segment helpers below still work).
+void display_init(void) {}
+void display_set(int idx, const uint8_t segs[4], int brightness) {}
+void display_force_refresh(void) {}
+uint32_t display_nak_count(int idx) { return 0; }
+#endif
 
 static const uint8_t k_digits[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
 

@@ -1,0 +1,14 @@
+# 4 MB flash (XIAO ESP32C6, ESP32-C6-DevKitM-1). The same data partitions as partitions.csv (8 MB), found by
+# name and subtype, so offsets differ: no audio (no speaker on these boards), a smaller scan log.
+# 0x20000-0xC0000 (640 KB) is kept for a BLE update loader: it will be the factory app, which writes "app" and
+# boots it. Until it exists there's no factory partition, so the bootloader and a USB upload use "app" (ota_0).
+# 0x3A0000-0x3C0000 and 0x3E0000-0x400000 are free: room for the timeline to grow to 256 KB where it is.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+otadata,  data, ota,     0x10000,  0x2000
+app,      app,  ota_0,   0xC0000,  0x1C0000
+wdtdump,  data, 0x43,    0x280000, 0x10000
+coredump, data, coredump, 0x290000, 0x10000
+scanlog,  data, 0x42,    0x2A0000, 0x100000
+timeline, data, 0x41,    0x3C0000, 0x20000

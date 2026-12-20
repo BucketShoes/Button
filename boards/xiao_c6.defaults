@@ -1,0 +1,4 @@
+# Seeed Studio XIAO ESP32C6: 4 MB flash in the chip. Read after sdkconfig.defaults (CMakeLists.txt).
+CONFIG_BOARD_XIAO_C6=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb.csv"

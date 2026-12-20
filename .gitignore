@@ -2,6 +2,9 @@
 .vscode/
 managed_components/
 sdkconfig.button
+sdkconfig.xiao_c6
+sdkconfig.devkitc_c6
+sdkconfig.devkitm_c6
 sdkconfig.old
 build/
 

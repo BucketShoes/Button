@@ -1,7 +1,6 @@
-# ESP-IDF config for the capture button. PlatformIO builds sdkconfig.button
-# from this file; delete sdkconfig.button after changing anything here.
-
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+# ESP-IDF config shared by every board. PlatformIO builds sdkconfig.<env> from this file and then the env's
+# boards/<board>.defaults (the board, flash size and partition table: see CMakeLists.txt); delete
+# sdkconfig.<env> after changing either.
 
 # Console on the native USB (USB Serial/JTAG on IO12/IO13).
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
@@ -30,7 +29,6 @@ CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # BLE (NimBLE host). Two advertising sets through the
 # extended advertising API: legacy 1M (Chrome can only connect through that) and

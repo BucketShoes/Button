@@ -1,0 +1,35 @@
+menu "Board"
+
+# Which PCB the chip is on: it sets the pin map and which parts exist (src/board.h). Each PlatformIO env
+# picks one through its sdkconfig fragment in boards/ (see CMakeLists.txt).
+choice BOARD
+    prompt "Board"
+    default BOARD_B43
+
+config BOARD_B43
+    bool "Capture button, board b43 (ESP32-C6-WROOM-1-N8)"
+
+config BOARD_XIAO_C6
+    bool "Seeed Studio XIAO ESP32C6"
+
+config BOARD_DEVKIT_C6
+    bool "Espressif ESP32-C6-DevKitC-1 or DevKitM-1"
+
+endchoice
+
+config BOARD_BOOT_GPIO
+    int "BOOT button GPIO"
+    range 0 30
+    default 9
+    help
+        The tact switch to GND read as BOOT (Defaults when held, and the other BOOT holds). GPIO9 on every
+        board so far.
+
+config BOARD_XIAO_EXT_ANTENNA
+    bool "XIAO: use the U.FL antenna (not the ceramic one)"
+    depends on BOARD_XIAO_C6
+    default n
+    help
+        GPIO14 high selects the U.FL connector, low the on-board ceramic antenna.
+
+endmenu

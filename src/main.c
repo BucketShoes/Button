@@ -282,7 +282,7 @@ static uint32_t input_held_ms(const input_t *in) { return in->state ? in->last_a
 static void inputs_init(void)
 {
     uint64_t mask = 0;
-    for (int i = 0; i < IN_COUNT; i++) mask |= 1ULL << s_in[i].pin;
+    for (int i = 0; i < IN_COUNT; i++) mask |= pin_bit(s_in[i].pin);  // (a board's missing pins: none)
     gpio_config_t io = {
         .pin_bit_mask = mask,
         .mode = GPIO_MODE_INPUT,
@@ -1387,7 +1387,7 @@ static void apply_config(const config_t *in, uint32_t now)
 
 static bool any_face_raw(void)
 {
-    return gpio_get_level(PIN_FACE1) == 0 || gpio_get_level(PIN_FACE2) == 0 || gpio_get_level(PIN_FACE3) == 0;
+    return pin_low(PIN_FACE1) || pin_low(PIN_FACE2) || pin_low(PIN_FACE3);
 }
 
 // ---------------------------------------------------------------- power
@@ -1824,7 +1824,7 @@ static uint32_t s_batt_at;
 static void batt_rest(int mv, uint32_t now)
 {
     if (mv < 0) {
-        ESP_LOGW(TAG, "battery rest reading failed: ignored");
+        if (BOARD_HAS_VSYS_SENSE) ESP_LOGW(TAG, "battery rest reading failed: ignored");
         return;
     }
     wake_log_batt(mv);
@@ -1991,6 +1991,7 @@ static uint32_t now_ms(void);
 static void pwr_en_write(bool on)
 {
     if (on == s_pwr_en_out) return;
+#if BOARD_HAS_PWR_EN
     if (on) {
         gpio_set_direction(PIN_PWR_EN, GPIO_MODE_INPUT);  // released first: the 100k still holds it low
         gpio_pullup_en(PIN_PWR_EN);                       // the slow rise
@@ -2006,6 +2007,7 @@ static void pwr_en_write(bool on)
     } else {
         gpio_set_level(PIN_PWR_EN, 0);
     }
+#endif
     s_pwr_en_out = on;
 }
 // The setting (CONFIG_PWR_HOLD): PWR_EN kept on while on or auto-off, as charge_hold does on USB, so the only
@@ -2053,6 +2055,9 @@ static void periph_power(bool on)
 #define REST_SAMPLES 256
 static int read_batt_rest(void)
 {
+#if !BOARD_HAS_VSYS_SENSE
+    return SENSE_ERR;  // (no battery sensing: never a reading)
+#endif
     if (s_periph_on) return sense_vsys_mv();
     pwr_en_write(true);
     vTaskDelay(pdMS_TO_TICKS(50));  // divider filter is ~5 ms; the LED caps charge too
@@ -2108,8 +2113,11 @@ static void sleep_now(deep_t kind, bool back)
     // light sleep can re-arm the timer before esp_deep_sleep_start.)
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     const gpio_num_t light_wake[4] = {PIN_FACE1, PIN_FACE2, PIN_FACE3, PIN_BOOT};
-    for (int i = 0; i < 4; i++) gpio_wakeup_disable(light_wake[i]);
+    for (int i = 0; i < 4; i++)
+        if (light_wake[i] >= 0) gpio_wakeup_disable(light_wake[i]);
+#if BOARD_HAS_VBUS_SENSE
     gpio_wakeup_disable(PIN_VBUS_SENSE);
+#endif
     // 0.6 x VBUS, its digital level: wake on a change (ext1 levels are per pin on the C6). A wake that finds
     // the opposite level again goes back with the opposite armed (see app_main). Overdischarge: see below.
     // Every LP pad (IO0..IO7) is set for the sleep and held (app_main releases them at every start):
@@ -2121,8 +2129,11 @@ static void sleep_now(deep_t kind, bool back)
     //     holds it low), input, output and pulls all off
     //   VBUS sense IO4: input with no pulls, its 100k/150k divider sets the level
     // (IO8's 10k pull-up is external and it isn't an LP pad.)
+#if CONFIG_BOARD_B43
     const gpio_num_t iso[3] = {PIN_PEDAL1, PIN_PEDAL2, PIN_VSYS_SENSE};
     for (int i = 0; i < 3; i++) rtc_gpio_isolate(iso[i]);
+#endif
+#if BOARD_HAS_PWR_EN
     if (charge_hold()) {
         // Charging: PWR_EN held high (USB going wakes it, and then it's let go). Raised the one way every rise
         // goes (a no-op if it's high already), then the pad frozen as it is: on the C6 an LP pad's hold
@@ -2134,14 +2145,17 @@ static void sleep_now(deep_t kind, bool back)
         pwr_en_write(false);
         rtc_gpio_isolate(PIN_PWR_EN);
     }
+#endif
+#if BOARD_HAS_VBUS_SENSE
     rtc_gpio_init(PIN_VBUS_SENSE);
     rtc_gpio_set_direction(PIN_VBUS_SENSE, RTC_GPIO_MODE_INPUT_ONLY);
     rtc_gpio_pullup_dis(PIN_VBUS_SENSE);
     rtc_gpio_pulldown_dis(PIN_VBUS_SENSE);
     rtc_gpio_hold_en(PIN_VBUS_SENSE);
+#endif
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
     uint64_t mask = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3 && BOARD_HAS_LID; i++) {
         if (press_wake) {
             rtc_gpio_init(face[i]);
             rtc_gpio_set_direction(face[i], RTC_GPIO_MODE_INPUT_ONLY);
@@ -2155,15 +2169,21 @@ static void sleep_now(deep_t kind, bool back)
     }
     if (mask) esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
     // The awake LED (IO23) keeps its level through deep sleep: off, or it stays lit (a few mA) all night.
-    gpio_set_level(PIN_STAT_LED, 0);
+#if BOARD_HAS_STAT_LED
+    gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(0));
+#endif
     if (kind == DEEP_OVER) {
         // One wake only. With USB: the timer, and not USB (USB betrayal: see OVER_RETRY_MS; a supply that
         // reads high but can't charge can't keep waking it). Without: USB appearing, or the timer after a USB that came and went (a flickering supply).
         uint32_t t = s_over_timer_ms ? s_over_timer_ms : on_usb() ? OVER_RETRY_MS : 0;
         if (t) esp_sleep_enable_timer_wakeup((uint64_t)t * 1000);
+#if BOARD_HAS_VBUS_SENSE
         else esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, ESP_EXT1_WAKEUP_ANY_HIGH);
+#endif
     } else {
+#if BOARD_HAS_VBUS_SENSE
         esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, on_usb() ? ESP_EXT1_WAKEUP_ANY_LOW : ESP_EXT1_WAKEUP_ANY_HIGH);
+#endif
         if (kind == DEEP_DEAD)
             esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS : DEAD_CHECK_MS) * 1000);
         if (kind == DEEP_LOW) esp_sleep_enable_timer_wakeup((uint64_t)LOW_DEEP_CHECK_MS * 1000);
@@ -2273,7 +2293,7 @@ static void power_set(pwr_t to, uint32_t now)
         s_flash_until = 0;
         ble_set_slow(false);
         mesh_set_off(false);
-        s_vsys_mv = sense_vsys_mv();
+        if (BOARD_HAS_VSYS_SENSE) s_vsys_mv = sense_vsys_mv();
         batt_loaded(s_vsys_mv, now);
         if (to == PWR_PEEK) {
             s_peek_presses = 0;
@@ -2422,22 +2442,27 @@ static void wake_init(void)
     s_main_task = xTaskGetCurrentTaskHandle();
     gpio_install_isr_service(0);
     for (int i = 0; i < 4; i++) {
+        if (WAKE_PINS[i] < 0) continue;  // (not on this board)
         gpio_wakeup_enable(WAKE_PINS[i], GPIO_INTR_LOW_LEVEL);
         gpio_isr_handler_add(WAKE_PINS[i], face_isr, (void *)(intptr_t)WAKE_PINS[i]);
         gpio_intr_enable(WAKE_PINS[i]);
     }
     // VBUS sense too, on either edge (armed for the level it isn't at): USB going while off must reach
     // the loop at once, not at its next hourly pass, or PWR_EN (held for charging) stays on on the cell.
+#if BOARD_HAS_VBUS_SENSE
     gpio_isr_handler_add(PIN_VBUS_SENSE, face_isr, (void *)(intptr_t)PIN_VBUS_SENSE);
+#endif
     esp_sleep_enable_gpio_wakeup();
 }
 
 static void wake_rearm(void)
 {
     for (int i = 0; i < 4; i++)
-        if (gpio_get_level(WAKE_PINS[i])) gpio_intr_enable(WAKE_PINS[i]);
+        if (WAKE_PINS[i] >= 0 && gpio_get_level(WAKE_PINS[i])) gpio_intr_enable(WAKE_PINS[i]);
+#if BOARD_HAS_VBUS_SENSE
     gpio_wakeup_enable(PIN_VBUS_SENSE, gpio_get_level(PIN_VBUS_SENSE) ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
     gpio_intr_enable(PIN_VBUS_SENSE);
+#endif
 }
 
 static uint8_t state_flags(uint32_t now)
@@ -3392,6 +3417,12 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         }
         break;
     case OP_FACTORY_OFF:
+        if (!BOARD_CAN_WAKE_DEEP) {
+            // Shipping's deep sleep wakes on a lid press or USB appearing: this board has neither, and every
+            // start after it would go straight back (only a new firmware would bring it out).
+            ESP_LOGW(TAG, "factory off requested: ignored (this board has nothing that wakes it from deep sleep)");
+            break;
+        }
         // A moment first, so the network passes the command on (and hears this button's last state).
         s_factory_off_at = now + 1500;
         if (!s_factory_off_at) s_factory_off_at = 1;
@@ -3876,18 +3907,25 @@ static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static void power_pins_init(void)
 {
+    board_init();  // (the XIAO's RF switch)
+#if BOARD_HAS_STAT_LED
+    gpio_config_t led = {.pin_bit_mask = 1ULL << PIN_STAT_LED, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&led);
+    gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(0));  // kept off: it's distracting through the case
+#endif
+#if BOARD_HAS_PWR_EN
     // PWR_EN (VSYS + 3V3_SW) starts low; power_set turns it on.
-    gpio_config_t io = {.pin_bit_mask = (1ULL << PIN_PWR_EN) | (1ULL << PIN_STAT_LED), .mode = GPIO_MODE_OUTPUT};
+    gpio_config_t io = {.pin_bit_mask = 1ULL << PIN_PWR_EN, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&io);
     // PWR_EN at the weakest drive (about 5 mA instead of the default 20): its edges into the load switch's
     // gate as slow as the pad allows, to rule out a hard step when VSYS and 3V3_SW come on. (The IO MUX
     // setting stays through light sleep, which keeps this pad as it is; the deep-sleep hold sets its own.)
     gpio_set_drive_capability(PIN_PWR_EN, GPIO_DRIVE_CAP_0);
     gpio_set_level(PIN_PWR_EN, 0);
-    gpio_set_level(PIN_STAT_LED, 0);  // kept off: it's distracting through the case
     // CONFIG_PM_SLP_DISABLE_GPIO floats every pin during auto light sleep, which would let RQEN1
     // pull PWR_EN low and cut VSYS and 3V3_SW at every nap while on. Keep this one driven.
     gpio_sleep_sel_dis(PIN_PWR_EN);
+#endif
 }
 
 static void startup_lights(void);
@@ -3924,7 +3962,9 @@ static void startup_lights(void)
 
 static esp_err_t IRAM_ATTR sleep_enter_cb(int64_t expect_us, void *arg)
 {
-    if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, 0);
+#if BOARD_HAS_STAT_LED
+    if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, STAT_LED_LEVEL(0));
+#endif
     stats_wake_enter();
     return ESP_OK;
 }
@@ -3933,7 +3973,9 @@ static esp_err_t IRAM_ATTR sleep_exit_cb(int64_t slept_us, void *arg)
 {
     s_slept_us += (uint32_t)slept_us;
     stats_wake_exit((uint32_t)slept_us);
-    if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, 1);
+#if BOARD_HAS_STAT_LED
+    if (s_awake_led) gpio_ll_set_level(&GPIO, PIN_STAT_LED, STAT_LED_LEVEL(1));
+#endif
     return ESP_OK;
 }
 
@@ -3941,7 +3983,9 @@ static void awake_led_set(bool on)
 {
     if (on == s_awake_led) return;
     s_awake_led = on;
-    gpio_set_level(PIN_STAT_LED, on);  // awake right now
+#if BOARD_HAS_STAT_LED
+    gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(on));  // awake right now
+#endif
     ESP_LOGI(TAG, "awake LED %s", on ? "on" : "off");
 }
 
@@ -4251,7 +4295,7 @@ void app_main(void)
     }
     power_pins_init();
     mesh_time_init(s_reset_reason != ESP_RST_POWERON);
-    ESP_LOGI(TAG, "capture button firmware, board b43; reset reason %d%s, boot %lu since power-on", s_reset_reason,
+    ESP_LOGI(TAG, "capture button firmware, board " BOARD_NAME "; reset reason %d%s, boot %lu since power-on", s_reset_reason,
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
@@ -4325,8 +4369,8 @@ void app_main(void)
         // to.) Each wake is counted, with its cause, for the page.
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
-        bool press = pins & ((1ULL << PIN_FACE1) | (1ULL << PIN_FACE2) | (1ULL << PIN_FACE3));
-        bool usb_pin = pins & (1ULL << PIN_VBUS_SENSE);
+        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3));
+        bool usb_pin = pins & pin_bit(PIN_VBUS_SENSE);
         wake_record(!from_deep, cause == ESP_SLEEP_WAKEUP_TIMER ? WAKE_TIMER : press ? WAKE_LID : usb_pin ? WAKE_USB
                                 : cause == ESP_SLEEP_WAKEUP_EXT1 ? WAKE_EXT1_NONE : WAKE_OTHER);
         int kind = deep_kind_saved();
@@ -4390,9 +4434,9 @@ void app_main(void)
         if (kind < 0) kind = s_intent == INTENT_SHIP ? DEEP_SHIP : s_intent == INTENT_ON ? DEEP_DEAD : DEEP_LOW;
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
-        bool press = pins & ((1ULL << PIN_FACE1) | (1ULL << PIN_FACE2) | (1ULL << PIN_FACE3));
+        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3));
         // On USB out of a battery sleep: charging, so back as it was (auto-off, or off after a peek).
-        bool plugged = on_usb() && ((pins & (1ULL << PIN_VBUS_SENSE)) || kind != DEEP_SHIP);
+        bool plugged = on_usb() && ((pins & pin_bit(PIN_VBUS_SENSE)) || kind != DEEP_SHIP);
         ESP_LOGI(TAG, "%s sleep, woken by %s", DEEP_NAME[kind],
                  press ? "a press" : plugged ? "USB" : cause == ESP_SLEEP_WAKEUP_TIMER ? "the battery check" : "USB going (or nothing)");
         if (batt_level() >= BATT_DEAD) {  // dead (on USB too): no peek, no sound; a press shows "bAtt Lo"
@@ -4490,7 +4534,7 @@ void app_main(void)
         // Inputs.
         bool any_face = false;
         for (int i = 0; i < IN_COUNT; i++) {
-            bool raw = gpio_get_level(s_in[i].pin) == 0;
+            bool raw = pin_low(s_in[i].pin);
             if (i <= IN_FACE3) any_face |= raw;
             int e = input_update(&s_in[i], raw, now);
             if (e) ESP_LOGI(TAG, "%s %s", s_in[i].name, e > 0 ? "down" : "up");
@@ -4629,7 +4673,7 @@ void app_main(void)
         if (!s_usb) s_vbus_mv = 0;
         if ((int32_t)(now - next_adc) >= 0) {
             next_adc = now + 250;
-            if (s_periph_on) s_vsys_mv = sense_vsys_mv();
+            if (s_periph_on && BOARD_HAS_VSYS_SENSE) s_vsys_mv = sense_vsys_mv();
             if (s_periph_on || s_usb) s_vbus_mv = sense_vbus_mv();
         }
         usb_lock_update(now);

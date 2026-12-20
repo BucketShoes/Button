@@ -1,0 +1,4 @@
+# ESP32-C6-DevKitC-1 (WROOM-1-N8, 8 MB). Read after sdkconfig.defaults (CMakeLists.txt).
+CONFIG_BOARD_DEVKIT_C6=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

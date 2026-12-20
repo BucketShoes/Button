@@ -1,6 +1,26 @@
-// Pin map for board b43 (see design/hardware.md).
+// Pin map and parts, per board (the board is chosen in menuconfig, "Board": see src/Kconfig.projbuild).
+// A pin a board doesn't have is GPIO_NUM_NC, and each part has a BOARD_HAS_ flag; code that drives a part
+// is compiled only where the board has it.
 #pragma once
+#include <stdbool.h>
+#include <stdint.h>
 #include "driver/gpio.h"
+#include "sdkconfig.h"
+
+#define PIN_BOOT ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)  // tact switch to GND
+
+#if CONFIG_BOARD_B43
+// Board b43 (see design/hardware.md).
+#define BOARD_NAME          "b43"
+#define BOARD_HAS_LID       1  // the three face switches
+#define BOARD_HAS_PEDALS    1
+#define BOARD_HAS_PWR_EN    1  // switched VSYS + 3V3_SW
+#define BOARD_HAS_VSYS_SENSE 1 // battery (VSYS) on the ADC
+#define BOARD_HAS_VBUS_SENSE 1 // USB power on the ADC and as a digital level
+#define BOARD_HAS_DISPLAY   1  // two GN1650 displays
+#define BOARD_HAS_AUDIO     1  // PDM out and the amplifier
+#define BOARD_HAS_STAT_LED  1
+#define BOARD_STAT_LED_ON   1  // the level that lights it
 
 #define PIN_PEDAL1      GPIO_NUM_0   // JPED1, contact to GND, no ext pull-up
 #define PIN_PEDAL2      GPIO_NUM_1   // JPED2, contact to GND, no ext pull-up
@@ -10,7 +30,6 @@
 #define PIN_PWR_EN      GPIO_NUM_5   // high = VSYS + 3V3_SW on
 #define PIN_FACE2       GPIO_NUM_6   // BTN2 south-east, to GND
 #define PIN_FACE3       GPIO_NUM_7   // BTN3 north-east, to GND
-#define PIN_BOOT        GPIO_NUM_9   // BOOT1, to GND
 #define PIN_LED_DIN     GPIO_NUM_10  // WS2812 chain
 #define PIN_AMP_EN      GPIO_NUM_11  // NS4150C CTRL, high = on
 #define PIN_PDM         GPIO_NUM_18  // PDM audio out
@@ -19,7 +38,90 @@
 #define PIN_DISP_CLK1   GPIO_NUM_21
 #define PIN_DISP_CLK2   GPIO_NUM_22
 #define PIN_STAT_LED    GPIO_NUM_23  // red, high = on
+#define LED_COUNT_PHYS  (LED_COUNT_BOARD + LED_COUNT_EXT)  // WS2812s driven
 
+#elif CONFIG_BOARD_XIAO_C6
+// Seeed Studio XIAO ESP32C6 (Seeed's getting-started wiki). Its charger and buck have no signal to the chip,
+// and there's no battery divider on the board (Seeed's suggestion: 2 x 200k to A0 = GPIO0, not fitted).
+#define BOARD_NAME          "xiao_c6"
+#define BOARD_HAS_STAT_LED  1
+#define BOARD_STAT_LED_ON   0  // active low
+#define PIN_STAT_LED    GPIO_NUM_15  // the user LED
+#define PIN_RF_SW_PWR   GPIO_NUM_3   // low = RF switch powered (needed for any radio)
+#define PIN_RF_ANT_SEL  GPIO_NUM_14  // low = ceramic antenna, high = U.FL
+#define LED_COUNT_PHYS  0
+
+#elif CONFIG_BOARD_DEVKIT_C6
+// Espressif ESP32-C6-DevKitC-1 (WROOM-1, 8 MB) and DevKitM-1 (MINI-1, 4 MB): the same pins for what's used
+// here; the flash size is the env's (boards/). The RGB LED is a WS2812 on GPIO8 (a strapping pin: output only).
+#define BOARD_NAME          "devkit_c6"
+#define PIN_LED_DIN     GPIO_NUM_8
+#define LED_COUNT_PHYS  1
+
+#else
+#error "No board chosen (menuconfig: Board)"
+#endif
+
+#ifndef BOARD_HAS_LID
+#define BOARD_HAS_LID 0
+#endif
+#ifndef BOARD_HAS_PEDALS
+#define BOARD_HAS_PEDALS 0
+#endif
+#ifndef BOARD_HAS_PWR_EN
+#define BOARD_HAS_PWR_EN 0
+#endif
+#ifndef BOARD_HAS_VSYS_SENSE
+#define BOARD_HAS_VSYS_SENSE 0
+#endif
+#ifndef BOARD_HAS_VBUS_SENSE
+#define BOARD_HAS_VBUS_SENSE 0
+#endif
+#ifndef BOARD_HAS_DISPLAY
+#define BOARD_HAS_DISPLAY 0
+#endif
+#ifndef BOARD_HAS_AUDIO
+#define BOARD_HAS_AUDIO 0
+#endif
+#ifndef BOARD_HAS_STAT_LED
+#define BOARD_HAS_STAT_LED 0
+#define BOARD_STAT_LED_ON 1
+#endif
+#ifndef PIN_PEDAL1
+#define PIN_PEDAL1 GPIO_NUM_NC
+#define PIN_PEDAL2 GPIO_NUM_NC
+#endif
+#ifndef PIN_FACE1
+#define PIN_FACE1 GPIO_NUM_NC
+#define PIN_FACE2 GPIO_NUM_NC
+#define PIN_FACE3 GPIO_NUM_NC
+#endif
+#ifndef PIN_VBUS_SENSE
+#define PIN_VBUS_SENSE GPIO_NUM_NC
+#endif
+#ifndef PIN_STAT_LED
+#define PIN_STAT_LED GPIO_NUM_NC
+#endif
+#ifndef PIN_LED_DIN
+#define PIN_LED_DIN GPIO_NUM_NC
+#endif
+
+// Something that can wake the chip from deep sleep, other than a timer: a lid press or USB appearing.
+#define BOARD_CAN_WAKE_DEEP (BOARD_HAS_LID || BOARD_HAS_VBUS_SENSE)
+
+// The level that lights the status LED (on) or turns it off.
+#define STAT_LED_LEVEL(on) ((on) ? BOARD_STAT_LED_ON : !BOARD_STAT_LED_ON)
+
+// A pin's bit for a GPIO mask: 0 for a pin the board doesn't have.
+static inline uint64_t pin_bit(gpio_num_t p) { return p >= 0 ? 1ULL << p : 0; }
+// A switch to GND that reads closed: never for a pin the board doesn't have.
+static inline bool pin_low(gpio_num_t p) { return p >= 0 && gpio_get_level(p) == 0; }
+
+// Board-only pins that must be set before anything else (the XIAO's RF switch), at every start.
+void board_init(void);
+
+// The game's LED frame is the same on every board: b43's layout, below. A board drives the first
+// LED_COUNT_PHYS of it (the DevKit's one WS2812 shows LED1, team 1's centre).
 // WS2812 chain: 0 = LED1 centre (team 1), 1 = LED2 centre (team 2),
 // 2..7 = ring LED3..LED8 (NE, N, NW, SW, S, SE: anticlockwise from above),
 // 8.. = external strip on JLEDX1.
