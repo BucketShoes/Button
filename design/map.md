@@ -47,7 +47,7 @@ network time and a list of nodes every node works out the same way.
   session (both on one channel) can have its report written after it has ended, into freed heap: the crashes of
   2026-12-15/16. So an initiator whose target shares its home moves only its own AP to the next home channel just
   before calling (about 2 ms) and back home after. Nothing is recoloured across the network. Pairs on one channel in
-  one round share it by CSMA: on 2026-12-17 two pairs at once on one channel ranged as well as one pair alone. A
+  one round share it by CSMA: on 2026-12-17 two pairs at once on one channel ranged as well as one pair alone. At distance (2026-12-18 to 12-20, 173k sessions, `%USERPROFILE%\button\bench\analysis\csma`) too: alone, two at once on one channel and two on adjacent channels succeeded alike at every RSSI; below -80 dBm hardly any succeed (1-4 %), -80 to -75 about half, above -70 75-82 %. A
   responder serves one initiator at a time (whoever called first, about 90 % of the time once the calls are 10 ms or
   more apart); the rounds keep that from happening.
 - **Failures:** a session not reported 85 ms after its call is ended, and its report (status 6) waited for up to

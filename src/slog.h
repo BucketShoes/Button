@@ -46,7 +46,7 @@ typedef struct __attribute__((packed)) {
     // and ranging every other, one after another in a random order): bit 4 set, bits 5-7 its place in that order; from 2026-12-15 14:30 bits 2-3 the crash test's mode (ftm.c MODE_*: 0 called
     // at once, report by get_report; 1 50 ms after; 2 at once, report from the event). From 2026-12-17 (the round
     // robin, ftm.c): bits 0-4 all set, bits 5-7 the session's place in this node's order. From 2026-12-18, the CSMA
-    // test build (ftm.c FTM_CSMA_TEST): bits 0-4 0x10 alone in its round, 0x11 with another session on its channel,
+    // test build (ftm.c FTM_CSMA_TEST, removed 2026-12-20): bits 0-4 0x10 alone in its round, 0x11 with another session on its channel,
     // 0x12 with one on the adjacent channel; bits 5-7 its place.
     uint8_t test;
     // From 2026-12-18 (21 bytes, from 16): the responder's channel (0: not known) and the window's slot number,
