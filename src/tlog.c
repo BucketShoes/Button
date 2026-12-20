@@ -121,6 +121,17 @@ static void note(int slot, int64_t t, bool snap, uint32_t addr)
     }
 }
 
+uint32_t tlog_latest_snap(int slot, int64_t *t)
+{
+    *t = 0;
+    if (slot < 0 || slot >= TLOG_ORIGINS || !s_o[slot].id) return 0;
+    const origin_t *o = &s_o[slot];
+    uint32_t oldest = tlog_oldest(), best = 0;
+    for (int k = 0; k < o->n_snap; k++)
+        if (o->snap[k].addr >= oldest && o->snap[k].t > *t) best = o->snap[k].addr, *t = o->snap[k].t;
+    return best;
+}
+
 uint32_t tlog_start(int slot, int64_t after, bool latest)
 {
     if (slot < 0 || slot >= TLOG_ORIGINS || !s_o[slot].id) return 0;
@@ -137,6 +148,24 @@ uint32_t tlog_start(int slot, int64_t after, bool latest)
         if (fits && t > best_t) best = a, best_t = t;
     }
     return best ? best : first;
+}
+
+uint32_t tlog_from(int64_t t)
+{
+    uint32_t oldest = tlog_oldest(), start = UINT32_MAX;
+    if (t <= 0) return oldest;
+    for (int i = 0; i < TLOG_ORIGINS; i++) {
+        const origin_t *o = &s_o[i];
+        if (!o->id || o->newest <= t) continue;  // (nothing of it after t)
+        uint32_t best = 0;
+        int64_t best_t = -1;
+        for (int k = 0; k < o->n_snap; k++)
+            if (o->snap[k].addr >= oldest && o->snap[k].t <= t && o->snap[k].t > best_t)
+                best = o->snap[k].addr, best_t = o->snap[k].t;
+        if (!best) return oldest;  // (its snapshot at or before t isn't among those remembered: from the start)
+        if (best < start) start = best;
+    }
+    return start == UINT32_MAX ? tlog_tail() : start;
 }
 
 // ---- reading ----------------------------------------------------------------------

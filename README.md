@@ -142,7 +142,7 @@ From a terminal: `pio run -t upload --upload-port <port>`, then `pio device moni
 `~\.platformio\penv\Scripts\pio.exe`.
 
 Chip options are in `sdkconfig.defaults`; delete the generated `sdkconfig.button` after editing it.
-The flash layout is in `partitions.csv`: a 3 MB app and a 4 MB `audio` partition.
+The flash layout is in `partitions.csv`: a 3 MB app, a 1 MB `audio` partition, the 2 MB scan log, the timeline ring and the core dumps.
 
 <details>
 <summary>Optional: a music clip</summary>
@@ -165,6 +165,8 @@ samples the button plays, for listening on a PC. The format is 4-bit ADPCM, mono
 
 ## What's in this repo
 
+See [Documatation index](INDEX.md) for more detailed list of documentation/markdown files to know whats worth reading.
+
 | Where | What |
 |---|---|
 | [`src/`](src) | Firmware (ESP-IDF via PlatformIO): see [Building the firmware](#building-the-firmware) |
@@ -175,6 +177,7 @@ samples the button plays, for listening on a PC. The format is 4-bit ADPCM, mono
 | [`design/plans.md`](design/plans.md) | What's planned, and what's been decided |
 | [`design/`](design) | The detailed designs: network, lines and timeline, power, audio, Wi-Fi (parked) |
 | [`design/design-notes.md`](design/design-notes.md) | The original concept notes from the board design (legacy, not updated) |
+| [`design/notes/`](design/notes) | Investigation notes: dated logs of faults and field tests, kept as found |
 | [`pcb/`](pcb) | KiCad 10 project for board b43, and the JLC production files |
 | [`case/`](case) | Case STEP (lid, shell and sleeve, v43) as sent to JLC3DP |
 | [`design/next-revision.md`](design/next-revision.md) | **Read this before building your own:** what we'd change after the first boards and cases arrived, and the cost |

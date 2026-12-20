@@ -51,6 +51,8 @@ def event(kind, a, b):
     if kind == 12: return 'volume %d' % b
     if kind == 13: return 'rest %d mV: %s' % (b, 'first reading since overdischarge still under it: back' if a == 255 else 'under overdischarge, reading %d in a row' % a if a else 'at or over it: run ended')
     if kind == 14: return 'radio recovery: %s, faults in a row %d' % (name(REC, a), b)
+    if kind == 15: return 'BLE BUFFERS STARVED 30 s, restarting: %d links, %d controller credits' % (a, b)
+    if kind == 16: return 'CRASH (reset reason %d) with light sleep allowed while on: stay awake while on set again' % a
     return 'kind %d: %d %d' % (kind, a, b)
 
 
@@ -76,9 +78,10 @@ def wake_log(b):
     print('  wake log, LP time then %.1f s, oldest first:' % (now / 1000))
     for i in range(n):
         ms, rs, cause, pins, frm, w, mv10, awake = struct.unpack_from('<IBBBBBBH', b, 8 + i * size)
-        print('    %9.1f s  reset %-10s cause %2d pins %02x from %x/%d  went %-14s %s  awake %d ms'
+        pc, = struct.unpack_from('<I', b, 8 + i * size + 12) if size >= 16 else (0,)  # (from 2026-12-20)
+        print('    %9.1f s  reset %-10s cause %2d pins %02x from %x/%d  went %-14s %s  awake %d ms%s'
               % (ms / 1000, name(RESET, rs), cause, pins, frm & 15, frm >> 4, went(w),
-                 '%d mV' % (2500 + mv10 * 10) if mv10 else '-', awake))
+                 '%d mV' % (2500 + mv10 * 10) if mv10 else '-', awake, '  PC %08x' % pc if pc else ''))
 
 
 def diag(b):

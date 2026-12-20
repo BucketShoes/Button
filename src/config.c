@@ -72,6 +72,9 @@ void config_defaults(config_t *c)
     c->dim_min = 31;
     c->auto_off_min = 61;
     c->switch_off_min = 121;
+    c->scan_flags = CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM | CONFIG_SLEEP_ON | CONFIG_PWR_HOLD;  // (light sleep allowed: the default from 2026-12-18)
+    c->report_ds = 10;
+    c->wifi_tx_qdbm = CONFIG_TX_DEFAULT;
 }
 
 void config_sanitise(config_t *c)
@@ -82,7 +85,17 @@ void config_sanitise(config_t *c)
     if (c->volume > CONFIG_VOLUME_MAX) c->volume = CONFIG_VOLUME_MAX;
     if (c->initial_owner > 2) c->initial_owner = 0;
     if (c->default_capture > 2) c->default_capture = 0;
+    c->scan_flags &= CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM | CONFIG_SLEEP_ON | CONFIG_PWR_HOLD;
     c->spare = 0;
+    if (c->report_ds < 1) c->report_ds = 10;
+    if (c->report_ds > 100) c->report_ds = 100;
+    {  // (down to IDF's step at or below it, as IDF itself would; below the lowest: the lowest)
+        static const uint8_t STEPS[] = CONFIG_TX_STEPS;
+        uint8_t q = STEPS[0];
+        for (size_t i = 0; i < sizeof STEPS; i++)
+            if (STEPS[i] <= c->wifi_tx_qdbm) q = STEPS[i];
+        c->wifi_tx_qdbm = q;
+    }
 #define IDLE_CLAMP(f)     if (c->f > CONFIG_IDLE_MAX_MIN) c->f = CONFIG_IDLE_MAX_MIN
     IDLE_CLAMP(sparse_min);
     IDLE_CLAMP(dim_min);
@@ -126,6 +139,18 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
+    } else if (ver == 7 && len == CONFIG_V7_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V7_LEN);  // version 8 added the Wi-Fi power at the end: its default
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 7, Wi-Fi power defaulted)");
+    } else if (ver == 6 && len == CONFIG_V6_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V6_LEN);  // version 7 added the FTM offset at the end: 0 until calibrated
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 6, no FTM offset yet)");
+    } else if (ver == 5 && len == CONFIG_V5_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V5_LEN);  // version 6 added the scan settings at the end: they keep their defaults
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 5, scan settings defaulted)");
     } else if ((ver == 3 || ver == 4) && len == sizeof(config_v4_t)) {
         config_from_v4(c, &tmp.v4, true);
         if (ver == 3) c->volume = (uint8_t)((c->volume * 100 + 127) / 255);  // 0..255 -> percent, the same loudness

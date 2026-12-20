@@ -1,13 +1,17 @@
 #include "mesh.h"
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include "ble.h"
+#include "slog.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"
 #include "esp_attr.h"
 #include "esp_rtc_time.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"  // error codes from ble_send_frame
+#include "ftm.h"
+#include "scan.h"
 #include "stats.h"
 #include "tlog.h"
 
@@ -21,13 +25,23 @@ static const char *TAG = "mesh";
 //   EVSUM      u8 flags (bit0 first part, bit1 last part), entries: u16 origin, u32 low bits of the newest
 //              event time held (0 none)
 //   LOGREQ     (phones) u32 network ms: send the log from each origin's snapshot at or before it (0: from
-//              each origin's latest snapshot; 1: everything), whatever this page said it has
+//              each origin's latest snapshot; 1: everything), whatever this page said it has. The live cursor
+//              goes back for it: pages from before 2026-12-17 (Get the last hour, Get everything)
+//   BACKFILL   (phones) u32 from, u32 to (network ms, low 32 bits; from 1: from the start; 0: stop): the
+//              events in that window, on a cursor of its own that sends when live has nothing, up to 3 in flight. (button to
+//              page) u8 255 done and u8 1 if anything older is held (0: nothing), or 254 stopped
 // Event payload: u8 type and its data (a snapshot's starts with the high 40 bits of its time). Per origin,
 // in time order: each link reads them from the timeline ring with its own cursor (see "events" below).
 // A page sends its own events (origin: the page) the same way: each frame starts with the newest of its
 // events it has seen come back (an anchor), so a button takes them only in sequence (see take_admin_ev).
+//   SCAN       report items (scan.h), each starting with its length: what buttons hear (design/trackers.md)
+//   MUTE       entries: u16 origin, u8 seconds (0: unmute): "don't send me this origin's reports for now"
+//   NAMEREQ    (phones) send me every device name you know
+//   NAMES      u16 origin, name records (scan.h), as many as fit
+//   RANGEREQ   (phones) send me every FTM range you know
+//   RANGES     entries: u16 from, u16 to, u16 cm (0xFFFF: no answer), u8 spread (5 cm), u16 age s
 #define FRAME_VERSION 2
-enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6 };
+enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14, F_NAMES2 = 15, F_BACKFILL = 16 };
 enum { S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define HDR 6
@@ -67,7 +81,61 @@ typedef struct {
     uint64_t contig, listed;
 } ev_link_t;
 static ev_link_t s_ev[MAX_LINKS];
-static uint32_t s_jump_ms;  // network time jumps not yet taken by mesh_take_jump
+
+// Scan reports (design/trackers.md, "Spreading"): not events. Kept in RAM only, in a ring of the items
+// this button made or took in, and sent from there on each link with its own cursor, skipping the
+// link it came from, items from the peer itself, origins the peer has muted, and anything older than
+// SR_STALE_MS (a backlog). Each button takes each origin's reports from one link (the first to bring a new
+// one) and mutes any other link that brings it the same report, for MUTE_S; if the reports stop coming
+// (the link that brought them dropped, or went quiet longer than the origin's own gap), it unmutes them.
+#define SR_SLOTS 96
+#define SR_STALE_MS 8000
+#define SR_FRAMES 6        // scan frames per link per connection interval, at most
+#define MUTE_S 30          // a mute lasts this long; a report the same link brings again after it, mutes again
+#define MUTE_N 24          // mutes held per link (from the peer); more just mean duplicates
+#define MUTE_AGAIN_MS 2000 // the same origin on the same link isn't muted again sooner than this
+#define SO_N 32            // origins whose reports are tracked (a few more than ever report)
+#define GAP_MIN_MS 3000    // an origin's reports stopped coming: unmute after this, or 3 of its gaps if longer
+#define NAMES_FRAMES 2     // name frames to a page per tick
+#define SR_OWN 0xFF        // an item's source: this button
+_Static_assert(MAX_LINKS <= 16, "links are a 16-bit mask");
+
+typedef struct {
+    uint8_t n, src;  // length; the link (s_l index) it came from, or SR_OWN
+    uint16_t origin;
+    uint32_t at;     // local ms it was put in
+    uint8_t b[SCAN_ITEM_MAX];
+} sr_t;
+static sr_t s_sr[SR_SLOTS];
+static uint32_t s_sr_head;  // items ever put in (the slot is this mod SR_SLOTS)
+
+typedef struct {
+    uint32_t next, last;  // the next item to look at; when it last sent
+    uint16_t mute_o[MUTE_N];
+    uint32_t mute_until[MUTE_N];
+    bool nm_on;      // a page asked for names: going through them
+    int nm_k, nm_idx;
+    bool rg_on;      // ... for the ranges
+    int rg_pos;
+    uint8_t lg;      // ... for the scan log (slog.h): 1 its info, 2 a sector's bytes, 3 "no more"
+    int lg_sector, lg_off, lg_end;
+    uint32_t lg_seq;
+} sl_t;
+static sl_t s_sl[MAX_LINKS];
+
+typedef struct {
+    bool used;
+    uint16_t origin;
+    uint8_t seq;      // the newest
+    uint32_t seen;    // bit k: seq - k has come
+    int8_t up;        // the link its reports come from (-1: none yet)
+    uint16_t muted;   // links this button has muted for it
+    uint16_t unmute_pend;  // links an unmute for it was refused on: sent again each tick until it goes
+    uint32_t last_new, mute_at, gap;  // local ms; its usual gap between periods (smoothed)
+} so_t;
+static so_t s_so[SO_N];
+
+static int64_t s_jump_ms;  // network time jumps not yet taken by mesh_take_jump (64-bit: a fresh button joining jumps far)
 static mesh_ev_fn s_on_ev;
 static uint16_t s_me;
 // Network time: 64-bit ms, forward-only (everyone moves to the furthest-ahead clock it hears). Local ms
@@ -127,9 +195,9 @@ void mesh_time_floor(int64_t t)
     ESP_LOGI(TAG, "network time moved on %lld ms, to after the newest logged event", (long long)(t - now));
 }
 
-uint32_t mesh_take_jump(void)
+int64_t mesh_take_jump(void)
 {
-    uint32_t j = s_jump_ms;
+    int64_t j = s_jump_ms;
     s_jump_ms = 0;
     return j;
 }
@@ -150,6 +218,8 @@ static link_t *link_get(uint16_t conn, bool create, bool central)
     free_l->central = central;
     free_l->last_rx = s_now;
     memset(&s_ev[free_l - s_l], 0, sizeof s_ev[0]);
+    memset(&s_sl[free_l - s_l], 0, sizeof s_sl[0]);
+    s_sl[free_l - s_l].next = s_sr_head;  // reports from now on (a backlog is stale)
     return free_l;
 }
 
@@ -203,16 +273,25 @@ static bool fb_item(fb_t *f, uint16_t origin, uint8_t stream, uint32_t ver, cons
     return true;
 }
 
-static bool fb_send(link_t *l, const fb_t *f)
+// control: a small one-off frame (hello, heartbeat, event summary, mute): it may use room the stream can't
+// (ble_send_frame). Everything sent is resent from what's held here if refused, never queued as bytes.
+static bool fb_send_as(link_t *l, const fb_t *f, bool control)
 {
-    int rc = ble_send_frame(l->conn, f->b, f->n);
+    // Nothing goes on a link before our hello: the peer takes no items (and no time) from a link until it has had
+    // it, so anything sent first would be dropped there, and an event counted as sent here would be lost. Refused
+    // like a busy link: the callers send it again later.
+    if (!l->hello_sent && f->b[1] != F_HELLO) return false;
+    int rc = ble_send_frame(l->conn, f->b, f->n, control);
     if (rc == 0) {
         stats_frame(l->kind == K_BUTTON ? STATS_KIND_BUTTON : STATS_KIND_PHONE, f->b[1], false, f->n);
         return true;
     }
-    if (rc != BLE_HS_ENOMEM && rc != BLE_HS_EBUSY) ESP_LOGW(TAG, "conn %d: send frame type %d: %d", l->conn, f->b[1], rc);
+    if (rc != BLE_HS_ENOMEM && rc != BLE_HS_EBUSY && rc != BLE_HS_ENOTCONN)  // (not yet discovered: tried again)
+        ESP_LOGW(TAG, "conn %d: send frame type %d: %d", l->conn, f->b[1], rc);
     return false;
 }
+static bool fb_send(link_t *l, const fb_t *f) { return fb_send_as(l, f, false); }
+static bool fb_send_ctl(link_t *l, const fb_t *f) { return fb_send_as(l, f, true); }
 
 static void send_hello(link_t *l)
 {
@@ -220,9 +299,12 @@ static void send_hello(link_t *l)
     fb_start(&f, F_HELLO, 32);
     wr16(f.b + HDR, s_me);
     f.b[HDR + 2] = K_BUTTON;
-    f.b[HDR + 3] = 0;
-    f.n = HDR + 4;
-    if (fb_send(l, &f)) l->hello_sent = true;
+    f.b[HDR + 3] = 2;  // (bit1: serves a page's backfill; from 2026-12-17)
+    // The network time's high 32 bits, of the same reading as the header's low 32 (fb_start: s_now, not esp_timer,
+    // so a rollover between two readings can't put it 2^32 out). From 2026-12-19: buttons agree on all 64 bits.
+    wr32(f.b + HDR + 4, (uint32_t)(((int64_t)s_now + s_net_off) >> 32));
+    f.n = HDR + 8;
+    if (fb_send_ctl(l, &f)) l->hello_sent = true;  // (else the tick sends it again: a page needs it to know us)
 }
 
 static void send_heartbeat(link_t *l)
@@ -231,7 +313,7 @@ static void send_heartbeat(link_t *l)
     fb_start(&f, F_HEARTBEAT, 32);
     wr32(f.b + HDR, l->kind == K_BUTTON ? digest() : 0);
     f.n = HDR + 4;
-    if (fb_send(l, &f)) l->last_hb = s_now;
+    if (fb_send_ctl(l, &f)) l->last_hb = s_now;
 }
 
 // ---- events -----------------------------------------------------------------------
@@ -271,21 +353,43 @@ static void ev_plan(link_t *l, bool first, bool req, int64_t from)
         if (!tlog_origin(s, &id, &newest)) continue;
         int64_t pos = ev_pos(E, s, id);
         if (req) pos = E->pos[s] = E->passed[s] = 0;
+        // A page's new link: live from the newer of where its copy ends and the origin's latest snapshot, so the
+        // state now comes first; anything between its copy and that snapshot is the backfill's (from 2026-12-20:
+        // it went from where the copy ended, oldest first, so the page caught up through the hours missed).
+        uint32_t live_at = 0;
+        if (phone && first && !req) {
+            int64_t snap_t;
+            uint32_t a = tlog_latest_snap(s, &snap_t);
+            if (a && pos < snap_t) {
+                pos = E->pos[s] = snap_t - 1;
+                E->passed[s] = 0;
+                live_at = a;
+            }
+        }
         bool need = newest > pos && !(l->kind == K_BUTTON && id == l->peer);
         if (!need) E->contig |= 1ULL << s;  // up to date: whatever comes next is next for it
         if (need && !req && !first && pos < E->passed[s]) back = true;
         uint32_t a = req ? (from < 0 ? tlog_start(s, 0, false) : tlog_start(s, from, from == 0))
-                   : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
+                   : live_at ? live_at : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
         if (a && a < start) start = a;
     }
     if (!back) return;
     uint32_t tail = tlog_tail();
+    if (req && from) start = tlog_from(from < 0 ? 0 : from);  // (any time held, not just the last few snapshots)
     if (start == UINT32_MAX) start = tail;
     if (!phone && tail > EV_CAP && start < tail - EV_CAP) start = tail - EV_CAP;
     tlog_cur_init(&E->cur, start);
     for (int s = 0; s < TLOG_ORIGINS; s++) E->passed[s] = 0;
     ESP_LOGI(TAG, "conn %d: events from %lu (tail %lu)%s", l->conn, (unsigned long)start, (unsigned long)tail,
              req ? ", asked for" : "");
+}
+
+// Test load (serial "c"): every button link gets the whole log again, from its start, as a page's request would,
+// the heavy catch-up of a button that's been away for hours. (Its peers already have it all and ignore it.)
+void mesh_replay_all(void)
+{
+    for (int i = 0; i < MAX_LINKS; i++)
+        if (s_l[i].used && s_l[i].kind == K_BUTTON) ev_plan(&s_l[i], false, true, -1);
 }
 
 // "Origin A up to time T", for everything this button holds: once when a link to a button comes up, and
@@ -310,12 +414,27 @@ static bool send_evsum(link_t *l)
         }
         bool last = s >= TLOG_ORIGINS;
         if (last) f.b[HDR] |= 2;
-        if (!fb_send(l, &f)) return false;
+        if (!fb_send_ctl(l, &f)) return false;
         first = false;
         if (last) break;
     }
     l->want_sum = false;
     return true;
+}
+
+// Test load (serial "b"): tell every linked button we have nothing (an empty summary), so each sends us its
+// whole catch-up at once, as to a button back after hours away. (We have it all already and drop it.)
+void mesh_pretend_behind(void)
+{
+    for (int i = 0; i < MAX_LINKS; i++) {
+        link_t *l = &s_l[i];
+        if (!l->used || l->kind != K_BUTTON) continue;
+        fb_t f;
+        fb_start(&f, F_EVSUM, 32);
+        f.b[HDR] = 1 | 2;  // first and last part, no origins listed
+        f.n = HDR + 1;
+        fb_send_ctl(l, &f);
+    }
 }
 
 static void on_evsum(link_t *l, const uint8_t *p, size_t n)
@@ -354,6 +473,137 @@ static void on_logreq(link_t *l, const uint8_t *p, size_t n)
     uint32_t from = n >= 4 ? rd32(p) : 0;  // (1: everything)
     ev_plan(l, true, true, from == 1 ? -1 : from ? widen(mesh_net_ms64(), from) : 0);
     ev_of(l)->ready = true;
+}
+
+// ---- a page's backfill ---------------------------------------------------------------
+// Older events for a page, one time window at a time as the page asks (newest first: it asks for the last hour,
+// then the hours before that, back to what it already has), on a cursor of its own: a frame of it goes only when
+// the live cursor has nothing to send, and while fewer than 3 frames are in flight on the link (the link's stream
+// cap is 4: one is always left for live and the rest). Each item carries its own time (a snapshot's whole, the rest as the
+// low 32 bits, which the page places within 24 days of the last one it has from that origin), so the two cursors'
+// items can arrive mixed. It reads from a snapshot at or before the window's start for every origin (tlog_from)
+// up to where the log ended when asked, and sends what's in the window. Held only while it runs.
+enum { BF_DONE = 255, BF_STOPPED = 254 };
+typedef struct {
+    tlog_cur_t cur;
+    uint32_t stop;
+    int64_t from, to;  // the window (from 0: from the start)
+    bool older;        // something older than the window is held (the page asks for the next one back)
+    uint8_t end;       // over: the note still to send (0: it's running)
+} bf_t;
+static bf_t *s_bf[MAX_LINKS];
+
+// Its end, to the page: u8 255 done (u8 1: more held before the window; 0: nothing older) or 254 stopped.
+static bool bf_note(link_t *l, const bf_t *B)
+{
+    fb_t f;
+    fb_start(&f, F_BACKFILL, 16);
+    f.b[HDR] = B->end;
+    f.b[HDR + 1] = B->older;
+    f.n = HDR + 2;
+    return fb_send_ctl(l, &f);
+}
+
+static void bf_free(const link_t *l)
+{
+    int i = (int)(l - s_l);
+    free(s_bf[i]);
+    s_bf[i] = NULL;
+}
+
+// Over: its note, sent now or by the tick.
+static void bf_end(link_t *l, uint8_t why)
+{
+    bf_t *B = s_bf[l - s_l];
+    ESP_LOGI(TAG, "conn %d: backfill %s%s", l->conn, why == BF_DONE ? "done" : "stopped",
+             why == BF_DONE && B->older ? ", more before it" : "");
+    B->end = why;
+    if (bf_note(l, B)) bf_free(l);
+}
+
+// u32 from, u32 to: network ms, low 32 bits (from 1: from the start of the log); from 0: stop.
+static void on_backfill(link_t *l, const uint8_t *p, size_t n)
+{
+    if (l->kind != K_ADMIN || n < 8) return;
+    uint32_t from = rd32(p), to = rd32(p + 4);
+    int i = (int)(l - s_l);
+    if (!from) {
+        if (s_bf[i] && !s_bf[i]->end) bf_end(l, BF_STOPPED);
+        return;
+    }
+    if (!s_bf[i] && !(s_bf[i] = malloc(sizeof(bf_t)))) {
+        ESP_LOGW(TAG, "conn %d: no memory for a backfill", l->conn);
+        return;
+    }
+    bf_t *B = s_bf[i];
+    memset(B, 0, sizeof *B);
+    int64_t now = mesh_net_ms64();
+    B->from = from == 1 ? 0 : widen(now, from);
+    B->to = widen(now, to);
+    uint32_t begin = tlog_from(B->from);
+    B->stop = tlog_tail();
+    // Older ones held: before where it reads from (unless that's the start of the log), or met on the way.
+    B->older = B->from && begin > tlog_oldest();
+    tlog_cur_init(&B->cur, begin);
+    ESP_LOGI(TAG, "conn %d: backfill %lld s to %lld s ago, from %lu to %lu", l->conn, (long long)(now - B->from) / 1000,
+             (long long)(now - B->to) / 1000, (unsigned long)begin, (unsigned long)B->stop);
+    if (begin >= B->stop) bf_end(l, BF_DONE);
+}
+
+// A frame of it into f: what's in the window, as the cursor places it.
+static int bf_fill(bf_t *B, fb_t *f)
+{
+    int n = 0;
+    for (int k = 0; k < EV_SCAN && n < EV_PER_FRAME && B->cur.addr < B->stop; k++) {
+        uint32_t at = B->cur.addr;
+        tlog_rec_t r;
+        if (!tlog_read(&B->cur, &r)) break;
+        if (!r.t) continue;  // (one the cursor can't place yet: before its origin's first snapshot from here)
+        if (r.t < B->from) {
+            B->older = true;
+            continue;
+        }
+        if (r.t >= B->to) continue;
+        uint8_t b[EV_ITEM_MAX];
+        int bn = 0;
+        b[bn++] = r.type;
+        if (r.type == TLOG_SNAP)
+            for (int k2 = 0; k2 < 5; k2++) b[bn++] = (uint8_t)((r.t >> 24) >> (8 * k2));
+        memcpy(b + bn, r.pl, r.n);
+        bn += r.n;
+        if (!fb_item(f, r.origin, S_EV, (uint32_t)r.t, b, (uint8_t)bn)) {
+            B->cur.addr = at;  // (read again next time: the same, as for the live cursor)
+            break;
+        }
+        n++;
+    }
+    return n;
+}
+
+// Its frame, when the live cursor had nothing for this link, while fewer than BF_INFLIGHT_MAX frames are in flight on
+// it (of any kind: the link's stream cap is 4, so live and the rest always have one; a frame or two of scan reports
+// or a heartbeat no longer hold it back, as "nothing in flight" did: about a third of its speed, 2026-12-17).
+#define BF_INFLIGHT_MAX 3
+static void bf_send(link_t *l)
+{
+    bf_t *B = s_bf[l - s_l];
+    if (!B || B->end || ble_link_inflight(l->conn) >= BF_INFLIGHT_MAX) return;
+    fb_t f;
+    fb_start(&f, F_ITEMS, ble_frame_max(l->conn));
+    static tlog_cur_t undo;  // (static: big; the game loop is the only caller)
+    undo = B->cur;
+    if (!bf_fill(B, &f)) {
+        if (B->cur.addr >= B->stop) bf_end(l, BF_DONE);
+        return;
+    }
+    if (!fb_send(l, &f)) B->cur = undo;
+    else l->last_data = s_now;
+}
+
+static void bf_tick(link_t *l)  // (its note, if it couldn't go when it ended)
+{
+    bf_t *B = s_bf[l - s_l];
+    if (B && B->end && bf_note(l, B)) bf_free(l);
 }
 
 // The time an event item stands for (0: can't be placed); moves p past the type (and a snapshot's time).
@@ -471,7 +721,10 @@ static void send_data(link_t *l)
     ev_sent_t ev[EV_PER_FRAME];
     undo = E->cur;
     int n_ev = ev_fill(l, &f, ev);
-    if (!n_ev) return;  // (nothing to send: the cursor went over records the peer has)
+    if (!n_ev) {  // (nothing to send, or the cursor went over records the peer has)
+        if (E->cur.addr >= tlog_tail()) bf_send(l);
+        return;
+    }
     if (!fb_send(l, &f)) {
         E->cur = undo;
         return;
@@ -490,7 +743,378 @@ static bool link_has_data(const link_t *l)
     if (l->kind == K_ADMIN && !l->active) return false;
     if (l->kind != K_BUTTON && l->kind != K_ADMIN) return false;
     const ev_link_t *E = &s_ev[l - s_l];
-    return E->ready && E->cur.addr < tlog_tail();
+    const bf_t *B = s_bf[l - s_l];
+    return E->ready && (E->cur.addr < tlog_tail() || (B && !B->end));
+}
+
+// ---- scan reports ---------------------------------------------------------------------
+
+static void sr_put(uint8_t src, const uint8_t *item, uint8_t n)
+{
+    sr_t *s = &s_sr[s_sr_head % SR_SLOTS];
+    s->n = n;
+    s->src = src;
+    s->origin = rd16(item + 1);
+    s->at = s_now;
+    memcpy(s->b, item, n);
+    s_sr_head++;
+}
+
+static void own_report(const uint8_t *item, uint8_t n) { sr_put(SR_OWN, item, n); }
+
+static so_t *so_get(uint16_t origin)
+{
+    so_t *free_o = NULL, *old = NULL;
+    for (int k = 0; k < SO_N; k++) {
+        so_t *o = &s_so[k];
+        if (o->used && o->origin == origin) return o;
+        if (!o->used) {
+            if (!free_o) free_o = o;
+        } else if (!old || (int32_t)(o->last_new - old->last_new) < 0) {
+            old = o;
+        }
+    }
+    so_t *o = free_o ? free_o : old;  // (an origin pushed out leaves any mutes it had to run out by themselves)
+    memset(o, 0, sizeof *o);
+    o->origin = origin;
+    o->up = -1;
+    return o;
+}
+
+// A report's sequence number: SEQ_NEWEST, SEQ_LATE (not had, but older than the newest: it came a slower
+// way, or out of order), or SEQ_COPY.
+enum { SEQ_COPY, SEQ_NEWEST, SEQ_LATE };
+static int so_new(so_t *o, uint8_t seq)
+{
+    if (!o->used) {
+        o->used = true;
+        o->seq = seq;
+        o->seen = 1;
+        return SEQ_NEWEST;
+    }
+    int d = (int8_t)(seq - o->seq);
+    if (d > 0) {
+        o->seen = (d >= 32 ? 0 : o->seen << d) | 1;
+        o->seq = seq;
+        return SEQ_NEWEST;
+    }
+    if (d > -32) {
+        uint32_t bit = 1u << -d;
+        if (o->seen & bit) return SEQ_COPY;
+        o->seen |= bit;
+        return SEQ_LATE;
+    }
+    o->seq = seq;  // far behind: it restarted (its numbers start anywhere)
+    o->seen = 1;
+    return SEQ_NEWEST;
+}
+
+static bool send_mute(link_t *l, uint16_t origin, uint8_t secs)
+{
+    fb_t f;
+    fb_start(&f, F_MUTE, 32);
+    wr16(f.b + HDR, origin);
+    f.b[HDR + 2] = secs;
+    f.n = HDR + 3;
+    return fb_send_ctl(l, &f);  // (a mute lost: the copies keep coming, and it's tried again; an unmute: unmute_pend)
+}
+
+// Lets every link muted for this origin send it again (its reports stopped coming the way they came).
+static void so_unmute(so_t *o, const char *why)
+{
+    if (!o->muted) return;
+    for (int k = 0; k < MAX_LINKS; k++)
+        if ((o->muted & (1u << k)) && s_l[k].used && s_l[k].ready && s_l[k].kind == K_BUTTON && !send_mute(&s_l[k], o->origin, 0))
+            o->unmute_pend |= (uint16_t)(1u << k);
+    ESP_LOGI(TAG, "reports from %04X: %s, unmuting the other links", o->origin, why);
+    o->muted = 0;
+    o->up = -1;
+}
+
+static void on_scan(link_t *l, const uint8_t *p, size_t n)
+{
+    if (l->kind != K_BUTTON) return;
+    int li = (int)(l - s_l);
+    uint16_t bit = (uint16_t)(1u << li);
+    while (n >= 1) {
+        size_t in = 1u + p[0];
+        if (in > n) break;
+        if (in >= SCAN_ITEM_HDR && in <= SCAN_ITEM_MAX) {
+            uint16_t origin = rd16(p + 1);
+            if (origin != s_me && origin) {
+                so_t *o = so_get(origin);
+                int got = so_new(o, p[3]);
+                if (got != SEQ_COPY) {
+                    if (o->up != li && (got == SEQ_NEWEST || o->up < 0)) {
+                        o->up = (int8_t)li;  // the first to bring a new one is the way it comes now
+                        o->muted &= ~bit;
+                    }
+                    uint32_t dt = s_now - o->last_new;
+                    if (o->last_new && dt > 50 && dt < 60000) o->gap = o->gap ? (o->gap * 3 + dt) / 4 : dt;  // (items of one period come together)
+                    o->last_new = s_now;
+                    sr_put((uint8_t)li, p, (uint8_t)in);
+                    scan_take(p, (uint8_t)in);
+                    ftm_take(p, (uint8_t)in);
+                } else if (o->up < 0) {
+                    o->up = (int8_t)li;
+                } else if (o->up != li && (!(o->muted & bit) || s_now - o->mute_at >= MUTE_AGAIN_MS)) {
+                    o->unmute_pend &= (uint16_t)~bit;  // (muted again: an unmute still waiting is out of date)
+                    send_mute(l, origin, MUTE_S);
+                    o->muted |= bit;
+                    o->mute_at = s_now;
+                }
+            }
+        }
+        p += in;
+        n -= in;
+    }
+}
+
+static void on_mute(link_t *l, const uint8_t *p, size_t n)
+{
+    if (l->kind != K_BUTTON) return;
+    sl_t *S = &s_sl[l - s_l];
+    for (; n >= 3; p += 3, n -= 3) {
+        uint16_t origin = rd16(p);
+        int at = -1, soonest = 0;
+        for (int k = 0; k < MUTE_N; k++) {
+            if (S->mute_o[k] == origin && origin) at = k;
+            if ((int32_t)(S->mute_until[k] - S->mute_until[soonest]) < 0) soonest = k;
+        }
+        if (!p[2]) {
+            if (at >= 0) S->mute_o[at] = 0, S->mute_until[at] = 0;
+            continue;
+        }
+        if (at < 0) at = soonest;  // (a free entry has run out long ago)
+        S->mute_o[at] = origin;
+        S->mute_until[at] = (s_now + p[2] * 1000u) | 1;
+    }
+}
+
+static bool muted(const sl_t *S, uint16_t origin)
+{
+    for (int k = 0; k < MUTE_N; k++)
+        if (S->mute_o[k] == origin && S->mute_until[k] && (int32_t)(S->mute_until[k] - s_now) > 0) return true;
+    return false;
+}
+
+// Reports for one link, a few frames' worth: everything since its cursor that it should have.
+static void send_scan(link_t *l)
+{
+    int li = (int)(l - s_l);
+    sl_t *S = &s_sl[li];
+    bool phone = l->kind == K_ADMIN;
+    if ((phone && !l->active) || (!phone && l->kind != K_BUTTON)) {
+        S->next = s_sr_head;  // (a passive page link gets none; made active, it starts from now)
+        return;
+    }
+    if (s_sr_head - S->next > SR_SLOTS) S->next = s_sr_head - SR_SLOTS;  // fallen behind the ring: lost
+    if (S->next == s_sr_head) return;
+    size_t max = ble_frame_max(l->conn);
+    for (int k = 0; k < SR_FRAMES && S->next != s_sr_head; k++) {
+        fb_t f;
+        fb_start(&f, F_SCAN, max);
+        uint32_t at = S->next;
+        for (; at != s_sr_head; at++) {
+            const sr_t *s = &s_sr[at % SR_SLOTS];
+            if (s->src == li || s_now - s->at > SR_STALE_MS) continue;
+            if (!phone && (s->origin == l->peer || muted(S, s->origin))) continue;
+            if (f.n + s->n > f.max) break;
+            memcpy(f.b + f.n, s->b, s->n);
+            f.n += s->n;
+        }
+        if (f.n == HDR) {
+            S->next = at;
+            break;
+        }
+        if (!fb_send(l, &f)) break;  // (tried again next time from the same place)
+        S->next = at;
+        S->last = s_now;
+    }
+}
+
+// The names a page asked for: this button's own, then those it has from the others' reports.
+static void send_names(link_t *l)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (!S->nm_on) return;
+    size_t max = ble_frame_max(l->conn);
+    for (int frames = 0; frames < NAMES_FRAMES;) {
+        fb_t f;
+        fb_start(&f, F_NAMES2, max);  // (9-byte records, with the interval: F_NAMES had 8)
+        uint16_t origin = 0;
+        int idx = S->nm_idx;
+        int got = scan_names(S->nm_k, s_me, &origin, &idx, f.b + HDR + 2, (int)((f.max - HDR - 2) / SCAN_NAME2_LEN));
+        if (got < 0) {
+            S->nm_on = false;
+            return;
+        }
+        if (got) {
+            wr16(f.b + HDR, origin);
+            f.n = HDR + 2 + (size_t)got * SCAN_NAME2_LEN;
+            if (!fb_send(l, &f)) return;
+            frames++;
+        }
+        S->nm_idx = idx;
+        if (idx >= 256) S->nm_k++, S->nm_idx = 0;
+    }
+}
+
+// The ranges a page asked for (after the names).
+static void send_ranges(link_t *l)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (!S->rg_on || S->nm_on) return;
+    size_t max = ble_frame_max(l->conn);
+    for (int frames = 0; frames < NAMES_FRAMES; frames++) {
+        fb_t f;
+        fb_start(&f, F_RANGES, max);
+        int pos = S->rg_pos;
+        int got = ftm_ranges(&pos, f.b + HDR, (int)((f.max - HDR) / 9));
+        if (!got) {
+            S->rg_on = false;
+            return;
+        }
+        f.n = HDR + (size_t)got * 9;
+        if (!fb_send(l, &f)) return;
+        S->rg_pos = pos;
+    }
+}
+
+// The scan log, to a page that asks (F_SLOGREQ: u8 0 the info; u8 1, u32 seq: the first sector after seq).
+// F_SLOG: u8 0, the info (slog_info); u8 1, u32 seq, u16 offset, bytes; u8 2, u32 seq, u16 length: that sector's
+// end; u8 3: no sector after it.
+static void send_slog(link_t *l)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (!S->lg) return;
+    size_t max = ble_frame_max(l->conn);
+    for (int frames = 0; frames < 4; frames++) {
+        fb_t f;
+        fb_start(&f, F_SLOG, max);
+        uint8_t *q = f.b + HDR;
+        if (S->lg == 1) {
+            q[0] = 0;
+            f.n = HDR + 1 + (size_t)slog_info(q + 1);
+        } else if (S->lg == 3) {
+            q[0] = 3;
+            f.n = HDR + 1;
+        } else if (S->lg_off >= S->lg_end) {
+            q[0] = 2;
+            wr32(q + 1, S->lg_seq);
+            wr16(q + 5, (uint16_t)S->lg_end);
+            f.n = HDR + 7;
+        } else {
+            q[0] = 1;
+            wr32(q + 1, S->lg_seq);
+            wr16(q + 5, (uint16_t)S->lg_off);
+            int room = (int)(f.max - HDR - 7), want = S->lg_end - S->lg_off;
+            int got = slog_read(S->lg_sector, S->lg_off, q + 7, want < room ? want : room);
+            if (!got) { S->lg_off = S->lg_end; continue; }
+            f.n = HDR + 7 + (size_t)got;
+            if (!fb_send(l, &f)) return;
+            S->lg_off += got;
+            continue;
+        }
+        if (!fb_send(l, &f)) return;
+        S->lg = 0;
+        return;
+    }
+}
+
+static void on_slogreq(link_t *l, const uint8_t *p, size_t n)
+{
+    sl_t *S = &s_sl[l - s_l];
+    if (n >= 1 && p[0] == 0) {
+        S->lg = 1;
+    } else if (n >= 5 && p[0] == 1) {
+        uint32_t seq;
+        int k = slog_next(rd32(p + 1), &seq);
+        if (k < 0) {
+            S->lg = 3;
+            return;
+        }
+        S->lg = 2;
+        S->lg_sector = k;
+        S->lg_seq = seq;
+        S->lg_off = 0;
+        S->lg_end = slog_used(k);
+    }
+}
+
+static void scan_link_down(int li)
+{
+    uint16_t bit = (uint16_t)(1u << li);
+    for (int k = 0; k < SO_N; k++) {
+        so_t *o = &s_so[k];
+        if (!o->used) continue;
+        o->muted &= ~bit;
+        if (o->up == li) so_unmute(o, "the link they came on dropped");
+        if (o->up == li) o->up = -1;
+    }
+}
+
+// Ranging needs the network's time (the rounds are at network times everyone works out alike), which comes over
+// button links: none, no ranging. After starting (or coming back on) it waits for the network to form, which is
+// also when nodes are still being put in place: until 3 links and the search for more is over, or 60 s.
+#define FTM_WAIT_MS 60000
+#define FTM_WAIT_LINKS 3
+static bool ftm_ready(void)
+{
+    static bool go, was_off = true;
+    static uint32_t from;
+    if (s_off) { was_off = true; go = false; return false; }
+    if (was_off) { was_off = false; from = s_now; }
+    int n = 0;
+    for (int i = 0; i < MAX_LINKS; i++) n += link_fresh(&s_l[i]);
+    if (!n) return false;
+    if (!go && ((n >= FTM_WAIT_LINKS && !ble_finding()) || s_now - from >= FTM_WAIT_MS)) {
+        go = true;
+        ESP_LOGI(TAG, "ranging from now: %d links, %lu s after starting", n, (unsigned long)((s_now - from) / 1000));
+    }
+    return go;
+}
+
+// Wi-Fi isn't touched at all (not even the driver's init, which ties it into light sleep) until the mesh has 3
+// links and 1 s more, or 30 s after boot, and never while ranging is switched off in the settings: the IDF's Wi-Fi
+// set up but stopped, with auto light sleep, is where both core dumps of 2026-12-10 crashed (vTaskStepTick's assert
+// after a light sleep ran long). (Once set up it stays so, stopped, if ranging is switched off later.)
+#define WIFI_LINKS 3
+#define WIFI_AFTER_LINKS_MS 1000
+#define WIFI_AFTER_BOOT_MS 30000
+static void wifi_gate(void)
+{
+    static bool done;
+    static uint32_t links_at;  // local ms the mesh first had WIFI_LINKS (0: not yet)
+    if (done || !ftm_enabled()) return;
+    int n = 0;
+    for (int i = 0; i < MAX_LINKS; i++) n += link_fresh(&s_l[i]);
+    if (n >= WIFI_LINKS && !links_at) links_at = s_now | 1;
+    uint32_t boot_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    bool links = links_at && s_now - links_at >= WIFI_AFTER_LINKS_MS;
+    if (!links && boot_ms < WIFI_AFTER_BOOT_MS) return;
+    done = true;
+    ESP_LOGI(TAG, "Wi-Fi from now: %d links, %lu s after boot", n, (unsigned long)(boot_ms / 1000));
+    ftm_init();
+}
+
+static void scan_tick_links(void)
+{
+    scan_tick(s_now, mesh_net_ms(), s_me, !s_off, ble_listening(), own_report);
+    wifi_gate();
+    ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready(), own_report);
+    for (int k = 0; k < SO_N; k++) {
+        so_t *o = &s_so[k];
+        for (int j = 0; o->used && o->unmute_pend && j < MAX_LINKS; j++) {
+            uint16_t b = (uint16_t)(1u << j);
+            if (!(o->unmute_pend & b)) continue;
+            link_t *u = &s_l[j];
+            if (!u->used || !u->ready || u->kind != K_BUTTON || send_mute(u, o->origin, 0)) o->unmute_pend &= (uint16_t)~b;
+        }
+        if (!o->used || !o->muted) continue;
+        uint32_t gap = o->gap * 3 > GAP_MIN_MS ? o->gap * 3 : GAP_MIN_MS;
+        if (s_now - o->last_new > gap) so_unmute(o, "stopped coming");
+    }
 }
 
 // ---- taking frames in --------------------------------------------------------------
@@ -511,7 +1135,7 @@ static void on_items(link_t *l, const uint8_t *p, size_t n)
     }
 }
 
-static void on_hello(link_t *l, const uint8_t *p, size_t n)
+static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  // (net_lo: the frame header's time)
 {
     if (n < 4) return;
     uint16_t id = rd16(p);
@@ -534,6 +1158,20 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
             ESP_LOGI(TAG, "conn %d: button %04X (%s)", l->conn, id, l->central ? "we connected" : "it connected");
             l->want_sum = true;
         }
+        // Its whole network time (a hello from 2026-12-19 on: the high 32 bits after the flags; older ones have only
+        // the header's low 32, which on_frame compares): forward to it if it's ahead, as on_frame does with the low
+        // bits, which alone can't tell clocks 2^32 ms apart.
+        if (n >= 8) {
+            int64_t their = (int64_t)((uint64_t)rd32(p + 4) << 32 | net_lo);
+            int64_t mine = (int64_t)s_now + s_net_off;
+            if (their > mine) {
+                int64_t d = their - mine;
+                s_net_off += d;
+                s_jump_ms += d;
+                nt_save();
+                ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)d, id);
+            }
+        }
     } else if (kind == K_ADMIN) {
         bool was = l->ready && l->active;
         ble_set_link_kind(l->conn, LINK_PHONE);
@@ -542,11 +1180,15 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n)
         l->ready = true;
         l->active = active;
         if (active != was) ESP_LOGI(TAG, "conn %d: phone %04X, %s", l->conn, id, active ? "active" : "passive");
-        if (!active) s_ev[l - s_l].ready = false;  // until it's active again and says what it has
+        if (!active) {
+            s_ev[l - s_l].ready = false;  // until it's active again and says what it has
+            bf_free(l);                   // (its backfill too: the page asks again)
+        }
     } else {
         return;
     }
-    if (!l->hello_sent || kind == K_ADMIN) send_hello(l);
+    if (kind == K_ADMIN) l->hello_sent = false;  // (a page's hello always gets ours back: it may be a new page)
+    if (!l->hello_sent) send_hello(l);
 }
 
 static void on_frame(link_t *l, const uint8_t *p, size_t n)
@@ -559,14 +1201,14 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         int32_t d = (int32_t)(their_net - mesh_net_ms());
         if (d > 0) {
             s_net_off += d;  // network time only moves forward: everyone ends up on the furthest-ahead clock
-            s_jump_ms += (uint32_t)d;
+            s_jump_ms += d;
             nt_save();
             if (d > 1000) ESP_LOGI(TAG, "network clock +%ld ms (from %04X)", (long)d, l->peer);
         }
     }
     switch (p[1]) {
     case F_HELLO:
-        on_hello(l, p + HDR, n - HDR);
+        on_hello(l, p + HDR, n - HDR, their_net);
         break;
     case F_ITEMS:
         if (l->ready) on_items(l, p + HDR, n - HDR);
@@ -587,6 +1229,31 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         break;
     case F_LOGREQ:
         if (l->ready && l->active) on_logreq(l, p + HDR, n - HDR);
+        break;
+    case F_BACKFILL:
+        if (l->ready && l->active) on_backfill(l, p + HDR, n - HDR);
+        break;
+    case F_SCAN:
+        if (l->ready) on_scan(l, p + HDR, n - HDR);
+        break;
+    case F_MUTE:
+        if (l->ready) on_mute(l, p + HDR, n - HDR);
+        break;
+    case F_NAMEREQ:
+        if (l->ready && l->kind == K_ADMIN) {
+            sl_t *S = &s_sl[l - s_l];
+            S->nm_on = true;
+            S->nm_k = S->nm_idx = 0;
+        }
+        break;
+    case F_SLOGREQ:
+        if (l->ready && l->kind == K_ADMIN) on_slogreq(l, p + HDR, n - HDR);
+        break;
+    case F_RANGEREQ:
+        if (l->ready && l->kind == K_ADMIN) {
+            s_sl[l - s_l].rg_on = true;
+            s_sl[l - s_l].rg_pos = 0;
+        }
         break;
     default:
         break;
@@ -651,6 +1318,21 @@ void mesh_flush(void)
         if (s_l[k].used && s_l[k].ready && link_has_data(&s_l[k])) send_data(&s_l[k]);
 }
 
+int32_t mesh_send_in(uint32_t now)
+{
+    int32_t best = -1;
+    for (int k = 0; k < MAX_LINKS; k++) {
+        const link_t *l = &s_l[k];
+        if (!l->used || !l->ready || !link_has_data(l)) continue;
+        int32_t gap = (int32_t)ble_conn_itvl_ms(l->conn);
+        if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;
+        int32_t in = gap - (int32_t)(now - l->last_data);
+        if (in <= 0) in = gap;
+        if (best < 0 || in < best) best = in;
+    }
+    return best;
+}
+
 void mesh_tick(uint32_t now)
 {
     s_now = now;
@@ -661,13 +1343,15 @@ void mesh_tick(uint32_t now)
     }
 
     ble_ev_t e;
-    for (int k = 0; k < 16 && ble_poll_event(&e); k++) {
+    for (int k = 0; k < 32 && ble_poll_event(&e); k++) {
         link_t *l = link_get(e.conn, e.kind != BLE_EV_DOWN, e.central);
         if (!l) continue;
         if (e.kind == BLE_EV_UP) {
             send_hello(l);
         } else if (e.kind == BLE_EV_DOWN) {
             if (l->kind) ESP_LOGI(TAG, "conn %d: %s %04X gone", l->conn, l->kind == K_BUTTON ? "button" : "phone", l->peer);
+            scan_link_down((int)(l - s_l));
+            bf_free(l);
             l->used = false;
         } else {
             on_frame(l, e.data, e.len);
@@ -685,13 +1369,17 @@ void mesh_tick(uint32_t now)
         }
     }
 
+    scan_tick_links();
     for (int k = 0; k < MAX_LINKS; k++) {
         link_t *l = &s_l[k];
+        if (l->used && !l->hello_sent) send_hello(l);  // (refused, or not yet discovered: until it goes)
         if (!l->used || !l->ready) continue;
         if (l->want_sum && l->kind == K_BUTTON) send_evsum(l);
         uint32_t gap = ble_conn_itvl_ms(l->conn);
         if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;
         if (now - l->last_data >= gap && link_has_data(l)) send_data(l);
+        if (now - s_sl[k].last >= gap) send_scan(l);  // (events first: they're what the game runs on)
+        if (l->kind == K_ADMIN) send_names(l), send_ranges(l), send_slog(l), bf_tick(l);
         if (now - l->last_hb >= HB_MS) send_heartbeat(l);
     }
 }

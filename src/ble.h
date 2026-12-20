@@ -12,6 +12,9 @@
 
 #define BLE_MSG_MAX 64
 #define BLE_FRAME_MAX 244  // ATT payload with a 247 MTU
+// The network frame type (byte 1) of scan reports (mesh.c): lossy by design, so with the frame queue nearly
+// full they're dropped on arrival, leaving the room for frames that mustn't be (events).
+#define BLE_FRAME_TYPE_SCAN 7
 
 typedef enum { BLE_MSG_COMMAND, BLE_MSG_CONFIG } ble_msg_kind_t;
 
@@ -40,13 +43,36 @@ void ble_init(const char *name);
 void ble_stop(void);  // host and controller down, before deep sleep
 // The wake log characteristic's value: fn fills buf (up to max) when a central reads it.
 void ble_set_wakes_reader(size_t (*fn)(uint8_t *buf, size_t max));
+void ble_set_usb_reader(size_t (*fn)(uint8_t *buf, size_t max));  // characteristic 11: USB debug status
 void ble_set_name(const char *name);
 bool ble_poll(ble_msg_t *m);                       // non-blocking
 void ble_publish_state(const void *p, size_t n);   // read value + notify subscribers
 void ble_publish_config(const void *p, size_t n);  // read value + notify subscribers
 int ble_connections(void);
+int ble_phone_links(void);  // links whose hello said they're a page (a link not yet introduced counts as neither)
+// NimBLE buffers (msys) free now, the fewest free and the advert reports since the last call, and the pool size.
+int ble_acl_credits(void);
+int ble_tx_inflight(void);
+int ble_link_inflight(uint16_t conn);  // frames queued or in the controller on one link
+void ble_set_stress(bool on);
+bool ble_buf_starved(uint32_t now);
+void ble_buf_stats(int *free_now, int *free_min, int *total, uint32_t *reports);
 // This task gets a notification (xTaskNotifyGive) whenever a network event is queued.
 void ble_set_notify_task(void *task);
+// Scanning for BLE devices (trackers, phones; scan.c): a passive scan on 1M that runs whenever nothing
+// else is using the scanner, while not slow (off). The Coded scans for buttons still come every 15 s or
+// so, and take in 1M adverts too while scanning is on.
+void ble_set_scan(bool on);
+// Held (FTM ranging, ftm.c): the device scan stops, and no Coded scan starts, until released.
+void ble_scan_hold(bool hold);
+// Looking for buttons or connecting to one (the Coded scan, or a connect attempt, is under way).
+bool ble_finding(void);
+// The device scan is listening on 1M (its own scan, or the Coded scan, which takes 1M adverts too while it's on).
+bool ble_listening(void);
+// The device scan's listening time in local ms a..b (esp_timer ms), from its own starts and stops as they happened
+// (the last 32 kept); *known false if a is older than those.
+uint32_t ble_listen_ms(uint32_t a, uint32_t b, bool *known);
+bool ble_listened_all(uint32_t a, uint32_t b);  // listening all through a..b, as far as known (unknown: false)
 void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s, +6 dBm; no Coded adverts or scanning,
                                // so no button links; phone links asked for 400-500 ms. false: legacy 100 ms +
                                // Coded 500 ms, +9 dBm, phone links 30-50 ms (1M) or 80-100 ms (Coded)
@@ -54,7 +80,9 @@ void ble_set_slow(bool slow);  // true (powered off): legacy only, every 2-2.5 s
 // Network transport (for mesh.c, called from the game loop).
 uint16_t ble_node_id(void);  // last two bytes of the BT MAC (as in "Button-XXXX"); 0 until the stack is up
 bool ble_poll_event(ble_ev_t *e);
-int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n);  // 0 or a NimBLE error (BLE_HS_ENOMEM: retry later)
+// 0 or a NimBLE error (BLE_HS_ENOMEM / BLE_HS_EBUSY: retry later). control: a small one-off frame (hello, heartbeat,
+// event summary, mute) that may use the room the stream (events, reports, names, ranges, scan log) leaves.
+int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n, bool control);
 size_t ble_frame_max(uint16_t conn);                            // largest frame worth sending on this link
 uint32_t ble_conn_itvl_ms(uint16_t conn);                       // 0 if not connected
 bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);

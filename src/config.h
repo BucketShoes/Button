@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CONFIG_VERSION 5
+#define CONFIG_VERSION 8
 // Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
 #define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 
@@ -23,7 +23,7 @@ typedef struct __attribute__((packed)) {
     uint8_t initial_owner : 2;    //    bits 2-3: after reset: 0 uncaptured, 1 team 1, 2 team 2
     uint8_t default_capture : 2;  //    bits 4-5: first capture of an uncaptured button (no taps): 0 random, 1, 2
     uint8_t awake_led : 1;        //    bit6: debug: red LED lit while out of light sleep
-    uint8_t spare : 1;            //    bit7: 0
+    uint8_t spare : 1;            //    bit7: 0 (was a debug setting, 2026-12-14: the Wi-Fi station kept started)
     uint8_t volume;               //  4 master volume, percent: 0..100 = -40..0 dB, up to 125 = +10 dB
     uint16_t hold_ms;             //  5 hold to capture
     uint8_t led_level;            //  7 0..255 LED brightness scale
@@ -35,9 +35,35 @@ typedef struct __attribute__((packed)) {
     uint16_t dim_min;             // 40 10 % brightness (31)
     uint16_t auto_off_min;        // 42 auto-off: dark, still in the game and the network; a tap is back (61)
     uint16_t switch_off_min;      // 44 auto-off becomes off, out of the network (121); not with a countdown running
-} config_t;                       // 46 bytes
+    // Version 6: BLE devices heard (trackers, phones; design/trackers.md). Scanning runs while on or auto-off.
+    uint8_t scan_flags;           // 46 bit0: scan for devices (1), bit1: send what it hears to the network (1),
+                                  //    bit2: range other nodes with Wi-Fi FTM, for the map (1; design/map.md),
+                                  //    bit3: light sleep allowed while on, peeking or auto-off (0: stays awake;
+                                  //    main.c usb_lock_update. Cleared after a crash caught with it allowed),
+                                  //    bit4: PWR_EN held on while on or auto-off, as on USB (1, from 2026-12-20; 0
+                                  //    before then: auto-off opened it between its display flashes; main.c pwr_hold)
+    uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100)
+    // Version 7: this node's own FTM offset (its radio's delays: its share of every range it's in), in cm, set by
+    // the page's Calibrate or by hand. The page takes it off; ranges are reported raw. Kept through Defaults: it's
+    // a measurement of this board, not a game setting.
+    int16_t ftm_offset_cm;        // 48
+    // Version 8: Wi-Fi transmit power (FTM ranging), in 0.25 dBm (IDF's unit): one of IDF's steps, CONFIG_TX_STEPS
+    // (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Anything else is taken down to a step.
+    uint8_t wifi_tx_qdbm;         // 50
+} config_t;                       // 51 bytes
 
-_Static_assert(sizeof(config_t) == 46, "config_t layout is part of the BLE protocol");
+#define CONFIG_SCAN 1
+#define CONFIG_REPORT 2
+#define CONFIG_FTM 4
+#define CONFIG_PWR_HOLD 16  // (from 2026-12-20; set by default) PWR_EN held on while on or auto-off, as on USB
+#define CONFIG_SLEEP_ON 8  // (set by default from 2026-12-18; until then clear by default: stays awake while on)
+#define CONFIG_V5_LEN 46
+#define CONFIG_V6_LEN 48
+#define CONFIG_V7_LEN 50
+#define CONFIG_TX_STEPS {8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80}  // IDF esp_wifi_set_max_tx_power's, 0.25 dBm
+#define CONFIG_TX_DEFAULT 34  // 8.5 dBm
+
+_Static_assert(sizeof(config_t) == 51, "config_t layout is part of the BLE protocol");
 _Static_assert(__builtin_offsetof(config_t, volume) == 4, "the flags must share byte 3");
 _Static_assert(__builtin_offsetof(config_t, sparse_min) == 38, "config_t layout is part of the BLE protocol");
 #define CONFIG_VOLUME_MAX 125

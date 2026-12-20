@@ -47,23 +47,31 @@
 #include "esp_rtc_time.h"
 #include "driver/usb_serial_jtag.h"
 #include "hal/usb_serial_jtag_ll.h"
+#include "esp_private/periph_ctrl.h"
+#include "esp_private/rtc_clk.h"
 #include "diag.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "hal/gpio_ll.h"
+#include "hal/wdt_hal.h"
+#include "soc/rtc.h"
 #include "soc/gpio_struct.h"
 
 #include "audio.h"
 #include "ble.h"
 #include "board.h"
 #include "mesh.h"
+#include "ftm.h"
+#include "slog.h"
+#include "scan.h"
 #include "stats.h"
 #include "tlog.h"
 #include "config.h"
 #include "display.h"
 #include "leds.h"
 #include "sense.h"
+#include "esp_private/panic_internal.h"
 
 static const char *TAG = "button";
 
@@ -362,17 +370,22 @@ static uint32_t hold_pause_ms(void) { return hold_count_ms() + PAUSE_EXTRA_MS; }
 static uint32_t hold_reset_ms(void) { return hold_count_ms() + RESET_EXTRA_MS; }
 static uint32_t hold_off_ms(void) { return hold_count_ms() + OFF_EXTRA_MS; }
 static uint32_t hold_off_warn_ms(void) { return hold_reset_ms() + OFF_WARN_DELAY; }
+// The mode the game runs in: the button's own setting (s_cfg.mode), except in a line, which is teams-only (a line
+// tracks position along it, not time). The setting itself stays as it is while in a line.
+static bool in_line(void);
+static void game_reset(uint32_t now);
+static uint8_t game_mode(void) { return in_line() ? MODE_TEAMS : s_cfg.mode; }
 static bool has_clock(int t)
 {
     (void)t;
-    return s_cfg.mode != MODE_TEAMS;
+    return game_mode() != MODE_TEAMS;
 }
 // One timer: a single shared clock, kept in both s_val slots (so the page, set time and
 // the pause undo need no special case) with duration_ms[0] as its length.
-static int32_t duration(int t) { return (int32_t)s_cfg.duration_ms[s_cfg.mode == MODE_ONE_TIMER ? 0 : t]; }
+static int32_t duration(int t) { return (int32_t)s_cfg.duration_ms[game_mode() == MODE_ONE_TIMER ? 0 : t]; }
 static void share_clock(int from)
 {
-    if (s_cfg.mode == MODE_ONE_TIMER) s_val[1 - from] = s_val[from];
+    if (game_mode() == MODE_ONE_TIMER) s_val[1 - from] = s_val[from];
 }
 // ms until team t wins on its clock, or -1 if it can't.
 static int32_t to_win_ms(int t)
@@ -408,7 +421,8 @@ typedef struct __attribute__((packed)) {
     uint8_t ends;        // low nibble: the team beyond index 1 (0 none, 1, 2); high nibble: beyond index n
     uint16_t retake_s;   // a node just captured can't be taken back for this long
     uint16_t advance_s;  // a node can't be taken for this long after the neighbour that opens it was captured
-    uint8_t prev_mode;   // this button's mode before it joined, to go back to
+    uint8_t prev_mode;   // this button's mode when it joined (until 2026-12-20 the line set the mode setting to teams-only
+                         // and this put it back; now the setting isn't changed: read only to undo that once, at the start)
     uint8_t start;       // its team after a reset while in the line (0 uncaptured, 1, 2); its own setting is kept
     uint16_t members[LINE_MEMBERS];  // node ids, in order
 } line_t;
@@ -637,9 +651,9 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
     if (was && line_same(&l, &s_line) && l.start == s_line.start && owner < 0) return true;  // nothing new
     s_line = l;
     config_blob_save("line2", &s_line, sizeof s_line);
-    config_t c = s_cfg;
-    c.mode = MODE_TEAMS;  // a line tracks position along it, not time
-    if (c.mode != s_cfg.mode) apply_config(&c, now);
+    // Teams-only from now (game_mode), the mode setting kept: a change of how the game runs resets it, as a mode
+    // change in the settings would.
+    if (!was && s_cfg.mode != MODE_TEAMS) game_reset(now);
     int was_owner = s_owner;
     if (owner == 2) {
         s_owner = -1;
@@ -664,12 +678,9 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
 static void line_leave(uint32_t now)
 {
     if (!in_line()) return;
-    uint8_t m = s_line.prev_mode <= MODE_TWO_TIMERS ? s_line.prev_mode : s_cfg.mode;
     memset(&s_line, 0, sizeof s_line);
     config_blob_save("line2", &s_line, sizeof s_line);
-    config_t c = s_cfg;
-    c.mode = m;
-    if (c.mode != s_cfg.mode) apply_config(&c, now);
+    if (s_cfg.mode != MODE_TEAMS) game_reset(now);  // (back to its own mode, which the line never changed)
     s_line_show_until = now + LINE_TAP_SHOW_MS;
     tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "left the line");
@@ -911,11 +922,11 @@ static void game_reset(uint32_t now)
     s_owner = in_line() ? (int)s_line.start - 1 : (int)s_cfg.initial_owner - 1;  // (a line keeps its own)
     // Teams only: an initial owner is simply live. With clocks, it waits
     // paused for a start (page or a hold).
-    s_running = s_owner >= 0 && s_cfg.mode == MODE_TEAMS;
+    s_running = s_owner >= 0 && game_mode() == MODE_TEAMS;
     s_fresh = true;
     for (int t = 0; t < 2; t++) s_blip_last_sec[t] = -2;
     tl_snapshot(SNAP_RESET);
-    ESP_LOGI(TAG, "RESET (mode %d, owner %d)", s_cfg.mode, s_owner + 1);
+    ESP_LOGI(TAG, "RESET (mode %d, owner %d)", game_mode(), s_owner + 1);
 }
 
 static void activity(uint32_t now);
@@ -1238,6 +1249,11 @@ enum {
     OP_SET_LINE = 20,    // (to every button) u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n x (u16 node, i8 owner:
                          // -1 as is, 0/1, 2 uncaptured): those listed are the line in that order; others in it leave
     OP_RESTORE = 21,     // i8 owner, i8 winner, u8 flags (bit0 runs at the game resume), i32 x2 clocks, u32 ms since the owner changed (0xFFFFFFFF unknown)
+    OP_SET_PLACE = 22,   // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_XY), i32 x, i32 y (cm from the map's origin): kept, logged
+    OP_RANGE_AT = 23,    // (was: u32 network ms, a full FTM round then; ignored since ranging runs in slots all the time)
+    OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
+    OP_LOG_ERASE = 25,
+    OP_USB_DEBUG = 26,   // u8 sub, args: USB serial/JTAG debugging (usb_debug; design/ble-protocol.md); this button only   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -1250,6 +1266,39 @@ static uint32_t since_restart_s(void) { return (uint32_t)((esp_rtc_get_time_us()
 #define BOOT_CHECK 0x5A3CB007u
 static uint32_t s_factory_off_at;  // OP_FACTORY_OFF: when to go (0 = not asked)
 static uint32_t s_reboot_at;       // OP_REBOOT: when to go (0 = not asked)
+static uint32_t s_usb_detach_at;   // OP_REBOOT: when to take the USB D+ pull-up off (0 = not asked)
+static uint32_t s_usb_attach_at;   // and when to put it back (0 = it is on)
+// The reboot command looks like an unplug and replug to the PC: the USB serial/JTAG's D+ pull-up is overridden off
+// for USB_REPLUG_MS before the restart, then put back. A restart alone leaves it on, so a PC that marked the port as
+// failed (light sleep with "u0": IDF turns the USB pad and its clock off around each light sleep on the C6,
+// sleep_console_usj_pad_backup_and_disable) keeps it failed until the cable is replugged; the disconnect makes it
+// enumerate the port again. (Turning the pad off instead made no disconnect the PC saw.) No light sleep from the
+// command on (s_reboot_lock): a light sleep could reset the block's registers or gate its clock. The restart waits
+// for the pull-up to be back.
+#define USB_REPLUG_MS 3000  // (out long enough for the PC to take it as unplugged, not a wiggle in the socket)
+static esp_pm_lock_handle_t s_reboot_lock;
+static void usb_replug(uint32_t now)
+{
+    if (s_usb_detach_at && (int32_t)(now - s_usb_detach_at) >= 0) {
+        s_usb_detach_at = 0;
+        PERIPH_RCC_ATOMIC() {
+            usb_serial_jtag_ll_enable_bus_clock(true);
+        }
+        const usb_serial_jtag_pull_override_vals_t none = {0};  // D+ and D- neither pulled up nor down
+        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        s_usb_attach_at = (now + USB_REPLUG_MS) | 1;
+        ESP_LOGW(TAG, "USB: off the bus for %d ms before the restart", USB_REPLUG_MS);
+    }
+    if (s_usb_attach_at && (int32_t)(now - s_usb_attach_at) >= 0) {
+        s_usb_attach_at = 0;
+        // The override's values are the pull bits' own (conf0 dp_pullup, reset value 1): back to D+ pulled up
+        // before the override goes, or D+ stays unpulled, through restarts too (a software restart doesn't reset
+        // this block: 059A dropped off the bus for good on 2026-12-15 that way, until a power-on).
+        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};
+        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
+        usb_serial_jtag_ll_phy_disable_pull_override();
+    }
+}
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
 static volatile bool s_awake_led;     // debug: red LED lit while out of light sleep (see pm_init)
 static uint8_t s_reset_reason;
@@ -1298,13 +1347,27 @@ static void apply_name(void)
 static void awake_led_set(bool on);
 static void volume_apply(void);  // the volume setting, capped while BOOT is held
 
+static bool s_radio;  // BLE and the network started (see radio_start)
+
+// The scan settings (design/trackers.md): scanning for devices runs while the radio is on and not slow
+// (on, auto-off), and the reports go out from mesh.c.
+static void scan_apply(void)
+{
+    bool on = s_cfg.scan_flags & CONFIG_SCAN;
+    scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
+    ftm_tx_power(s_cfg.wifi_tx_qdbm);
+    ftm_config(s_cfg.scan_flags & CONFIG_FTM);
+    if (s_radio) ble_set_scan(on);
+}
+
 static void apply_config(const config_t *in, uint32_t now)
 {
     config_t old = s_cfg;
     s_cfg = *in;
     config_sanitise(&s_cfg);
     config_save(&s_cfg);
-    bool structural = old.mode != s_cfg.mode || old.count_up != s_cfg.count_up;
+    // (In a line the game is teams-only whatever the mode setting: changing it there changes nothing yet.)
+    bool structural = (!in_line() && old.mode != s_cfg.mode) || old.count_up != s_cfg.count_up;
     // Before anything has happened, new durations / initial owner apply at
     // once; mid-game they wait for the next reset (or use set time).
     if (structural || s_fresh) game_reset(now);
@@ -1312,6 +1375,7 @@ static void apply_config(const config_t *in, uint32_t now)
     volume_apply();
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
     awake_led_set(s_cfg.awake_led);
+    scan_apply();
     ble_publish_config(&s_cfg, sizeof s_cfg);
     tl_snapshot(SNAP_SETTINGS);  // (and the settings after it)
     ESP_LOGI(TAG, "settings: mode %d, hold %u ms, %s, numbers %s, durations %lu/%lu s, volume %d, leds %d",
@@ -1481,7 +1545,7 @@ static void wake_record(bool restart, int cause)
 // Every start (a reset of any kind, or a deep-sleep wake), in RTC RAM, for the page (the wake log
 // characteristic): what started it, what it found, what it did. The last WAKE_LOG_N; only a power-on
 // clears it, so a run of wakes or brown-outs that nobody could watch is still there once it's back on.
-#define WAKE_LOG_N 20
+#define WAKE_LOG_N 15  // (20 until 2026-12-20, with 12-byte entries: 8 + 15 x 16 still fits the 256-byte value)
 typedef struct {
     uint32_t ms;        // LP timer at the start (ms)
     uint8_t reset;      // esp_reset_reason()
@@ -1491,7 +1555,38 @@ typedef struct {
     uint8_t went;       // WENT_*, | 0x80 once the radio started
     uint8_t mv10;       // the last rest reading: (mV - 2500) / 10, 0 = none
     uint16_t awake_ms;  // since the start (after the boot loader), at the last update
+    uint32_t pc;        // after a panic or a watchdog: where it was (see s_panic_pc); 0 otherwise (from 2026-12-20)
 } wake_log_t;
+_Static_assert(sizeof(wake_log_t) == 16, "wake_log_t: the page and diag_read read 16-byte entries");
+// The last panic's PC, kept in RTC RAM for the start after it: IDF's panic handler is wrapped (-Wl,--wrap in
+// src/CMakeLists.txt). abort() and a failed assert both go through panic_abort: for abort() the PC it reports (its
+// caller's, in the details text), else the exception's own address. A watchdog's panic goes through it too.
+#define PANIC_MARK 0x50634d6bu
+static RTC_NOINIT_ATTR uint32_t s_panic_pc, s_panic_mark;
+extern bool g_panic_abort;
+extern char *g_panic_abort_details;
+void __real_esp_panic_handler(panic_info_t *info);
+void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
+{
+    uint32_t pc = (uint32_t)info->addr;
+    const char *d = g_panic_abort ? g_panic_abort_details : NULL;
+    for (; d && *d; d++)  // "abort() was called at PC 0x4201756f on core 0"
+        if (d[0] == 'P' && d[1] == 'C' && d[2] == ' ' && d[3] == '0' && d[4] == 'x') {
+            uint32_t v = 0;
+            int k = 5;
+            for (;; k++) {
+                char c = d[k];
+                int h = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                if (h < 0) break;
+                v = v << 4 | (uint32_t)h;
+            }
+            if (k > 5) pc = v;
+            break;
+        }
+    s_panic_pc = pc;
+    s_panic_mark = PANIC_MARK;
+    __real_esp_panic_handler(info);
+}
 enum { WENT_RUNNING = 0, WENT_DEEP = 1, WENT_BACK = 5, WENT_PEEK = 9, WENT_ON, WENT_OFF, WENT_AUTO };  // DEEP, BACK: + deep_t
 static RTC_NOINIT_ATTR wake_log_t s_wlog[WAKE_LOG_N];
 static RTC_NOINIT_ATTR uint32_t s_wlog_head, s_wlog_count, s_wlog_check;
@@ -1503,7 +1598,11 @@ static void wake_log_start(uint8_t reset, uint8_t cause, uint8_t pins, uint8_t f
         s_wlog_head >= WAKE_LOG_N || s_wlog_count > WAKE_LOG_N)
         s_wlog_head = s_wlog_count = 0;
     s_wlog_cur = &s_wlog[s_wlog_head];
-    *s_wlog_cur = (wake_log_t){.ms = (uint32_t)(esp_rtc_get_time_us() / 1000), .reset = reset, .cause = cause, .pins = pins, .from = from};
+    bool crash = reset == ESP_RST_PANIC || reset == ESP_RST_INT_WDT || reset == ESP_RST_TASK_WDT || reset == ESP_RST_WDT ||
+                 reset == ESP_RST_CPU_LOCKUP;
+    uint32_t pc = crash && s_panic_mark == PANIC_MARK ? s_panic_pc : 0;
+    s_panic_mark = 0;
+    *s_wlog_cur = (wake_log_t){.ms = (uint32_t)(esp_rtc_get_time_us() / 1000), .reset = reset, .cause = cause, .pins = pins, .from = from, .pc = pc};
     s_wlog_head = (s_wlog_head + 1) % WAKE_LOG_N;
     if (s_wlog_count < WAKE_LOG_N) s_wlog_count++;
     s_wlog_check = s_wlog_head ^ s_wlog_count ^ WLOG_CHECK;
@@ -1621,6 +1720,12 @@ static uint32_t s_last_sound;  // while on: the last loop pass with a sound play
 static bool s_dim, s_sparse;
 static esp_pm_lock_handle_t s_usb_lock;
 static bool s_usb_lock_held;
+static bool s_usb_pll_held;  // the BBPLL kept on for the USB block (a host, or USB_FORCE): not for stay-awake alone
+static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
+// What USB does to light sleep (until a restart): USB_KEEP awake for a host (usb_lock_update; the usual), USB_IGNORE (serial "u0", op 26
+// sub 1 mode 2: light sleep as on a battery, the port stops), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
+enum { USB_KEEP = 0, USB_FORCE = 1, USB_IGNORE = 2 };
+static uint8_t s_usb_mode;
 
 static void startup_test(void);
 static uint16_t awake_permille(void);
@@ -1631,7 +1736,6 @@ static void game_flash_clear(void);
 static uint8_t s_last_frame_valid;
 
 static bool s_usb;  // USB power, from the VBUS pin's digital level (updated every loop pass)
-static bool s_radio;  // BLE and the network started (see radio_start)
 static bool on_usb(void) { return s_usb; }
 
 // Radio-start faults. The guard (diag.c) catches a radio start that hasn't finished in 6 s (libphy polling
@@ -1794,38 +1898,71 @@ static bool countdown_running(void)
     return s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner) && !s_cfg.count_up;
 }
 
-// USB power alone (a power bank) shouldn't keep the chip awake; a USB host (the serial console,
-// flashing) does. IDF holds its own no-light-sleep lock for as long as the host is sending USB
-// frames (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION). But light sleep takes the USB pad down, so a host
-// only gets to enumerate if the chip stays awake for a moment first. While on (or peeking) this
-// lock gives it USB_PLUG_MS after a boot, after turning on with USB there, and after USB power
-// appears; a BOOT press gives USB_BOOT_PRESS_MS. While off (or auto-off) it never holds.
-#define USB_PLUG_MS       30000
-#define USB_BOOT_PRESS_MS (5 * 60 * 1000)
-static uint32_t s_usb_enum_until;
-static bool s_usb_seen;
-static bool usb_lock_mode(void) { return s_pwr == PWR_ON || s_pwr == PWR_PEEK; }
-
-static void usb_enum_window(uint32_t now, uint32_t ms)
-{
-    if ((int32_t)(s_usb_enum_until - (now + ms)) >= 0) return;  // a longer window is already open
-    s_usb_enum_until = now + ms;
-    ESP_LOGI(TAG, "USB: staying awake %lu s for a host to connect", (unsigned long)(ms / 1000));
-}
-
+// USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on, peeking or
+// auto-off (switched off it never does): for USB_PLUG_MS after USB power appears (or a start, or turning on, with it
+// there), so a host can enumerate, and then for as long as a host sends frames (SOF, every 1 ms to a configured
+// device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power bank) then lets it
+// light-sleep, which stops the USB port until a restart (the page's Reboot brings it back). IDF's own lock
+// (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, off) wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
+// and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
+// and it lets go of both its lock and the BBPLL. The CPU's next drop to 40 MHz then turns the BBPLL off, the USB
+// block stops, it never sees another frame, and the port is dead until a replug (2026-12-10: ports died seconds
+// to minutes after plugging in or opening them, every button). The same hook still adds and drops IDF's BBPLL
+// consumer without the option, so ours is still needed. The BBPLL count is IDF's (esp_private/rtc_clk.h);
+// its tick hook changes it from an interrupt, so ours is changed with interrupts off.
+// "Stay awake while on" (the setting: CONFIG_SLEEP_ON clear; the default until 2026-12-18): the same lock on a battery too (on,
+// peeking, auto-off), so no light sleep with the radio running (the CPU clock as power management sets it). A workaround, not a fix:
+// 2026-12-10 light sleep with BLE running hung a button for good twice on this branch (12 min in on ESP-IDF 5.5.1,
+// about 7 s in on 5.5.6, caught by the LP watchdog); main never needed it, and what in this branch makes it needed
+// isn't known yet. Once it is, it belongs to that condition only. The cost is battery current while on (not
+// measured). A crash with light sleep allowed while on puts the setting back to awake (stay_awake_after_crash).
+// Serial "u0" only stops USB power keeping it awake (for testing light sleep on USB, with the setting off).
+#define SLEEP_ON_MARK 0x736c706fu  // s_sleep_on_mark: light sleep was allowed while on, peeking or auto-off
+static RTC_NOINIT_ATTR uint32_t s_sleep_on_mark;
+#define USB_PLUG_MS 30000
+#define USB_FRAMES_MS 3000
+static uint32_t s_usb_until;  // local ms: awake for a host until then
+static uint16_t s_usb_sof;    // the USB block's frame number when last looked at
+static bool s_usb_was_off = true;
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock) return;
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
-    if (usb && !s_usb_seen && usb_lock_mode()) usb_enum_window(now, USB_PLUG_MS);
+    if (usb && (!s_usb_seen || (s_usb_was_off && s_pwr != PWR_OFF))) {
+        s_usb_until = now + USB_PLUG_MS;
+        ESP_LOGI(TAG, "USB: awake %d s for a host to connect", USB_PLUG_MS / 1000);
+    }
     s_usb_seen = usb;
-    bool want = usb_lock_mode() && usb && (int32_t)(s_usb_enum_until - now) > 0;
-    if (want == s_usb_lock_held) return;
+    s_usb_was_off = s_pwr == PWR_OFF;
+    if (usb && s_usb_pll_held) {  // (the frame number only moves with the USB clock running)
+        uint16_t f = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        if (f != s_usb_sof && (int32_t)(s_usb_until - (now + USB_FRAMES_MS)) < 0) s_usb_until = now + USB_FRAMES_MS;
+        s_usb_sof = f;
+    }
+    bool host = usb && (int32_t)(s_usb_until - now) > 0;
+    bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
+    // USB keeps the chip awake and the BBPLL on (the USB block's 48 MHz comes from it, and the CPU's drop to the
+    // 40 MHz crystal would otherwise turn it off); stay-awake only keeps it out of light sleep, the CPU clock left to
+    // power management as usual (from 2026-12-20; it held the BBPLL too).
+    bool usb_want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE) && s_pwr != PWR_OFF;
+    bool want = (usb_want || stay) && s_pwr != PWR_OFF;
+    s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
+    if (want == s_usb_lock_held && usb_want == s_usb_pll_held) return;
+    if (want != s_usb_lock_held) {
+        diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
+        ESP_LOGI(TAG, "USB: %s", want ? (usb_want ? "staying awake (a USB host)" : "staying awake (on)") : "light sleep allowed again");
+    }
+    if (want && !s_usb_lock_held) esp_pm_lock_acquire(s_usb_lock);
+    if (usb_want != s_usb_pll_held) {
+        portDISABLE_INTERRUPTS();
+        if (usb_want) rtc_clk_bbpll_add_consumer();
+        else rtc_clk_bbpll_remove_consumer();
+        portENABLE_INTERRUPTS();
+    }
+    if (!want && s_usb_lock_held) esp_pm_lock_release(s_usb_lock);
     s_usb_lock_held = want;
-    diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
-    if (want) esp_pm_lock_acquire(s_usb_lock);
-    else esp_pm_lock_release(s_usb_lock);
+    s_usb_pll_held = usb_want;
 }
 
 // PWR_EN also closes QBAT1, the charger's (TP4057 on VSYS) only full path into the cell: with it open the
@@ -1870,9 +2007,17 @@ static void pwr_en_write(bool on)
     }
     s_pwr_en_out = on;
 }
+// The setting (CONFIG_PWR_HOLD): PWR_EN kept on while on or auto-off, as charge_hold does on USB, so the only
+// PWR_EN rises are at turning on and in the off modes, not at each auto-off display flash (2026-12-19/20: 059A's
+// brown-outs, nearly all within about 2 s of a flash, on battery only). Not with the radio off or a dead battery.
+// Costs whatever VSYS and 3V3_SW draw idle (the displays and LEDs dark).
+static bool pwr_hold(void)
+{
+    return (s_cfg.scan_flags & CONFIG_PWR_HOLD) && (s_pwr == PWR_ON || s_pwr == PWR_AUTO) && s_radio && batt_level() < BATT_DEAD;
+}
 static void pwr_en_apply(void)
 {
-    bool on = s_periph_on || charge_hold();
+    bool on = s_periph_on || charge_hold() || pwr_hold();
     pwr_en_write(on);
     if (on != s_pwr_en_level) diag_ev(DEV_PWREN, on, 0);
     s_pwr_en_level = on;
@@ -1926,6 +2071,7 @@ static void batt_check_rest(uint32_t now)
 //   overdischarge  USB appearing only: no timer, no press (the pull-ups are off too)
 // BOOT (IO9) isn't an LP pin, so it can't wake deep sleep.
 static void sleep_now(deep_t kind, bool back);
+static void lp_wdt_set(bool on);
 static void deep_sleep(deep_t kind)
 {
     if (kind == DEEP_DEAD && over_confirmed()) kind = DEEP_OVER;  // (see OVER_CONFIRM_N)
@@ -1952,7 +2098,7 @@ static void sleep_now(deep_t kind, bool back)
     bool press_wake = kind != DEEP_OVER;
     ESP_LOGW(TAG, "deep sleep: %s (battery %d mV%s)", DEEP_NAME[kind], s_batt_mv, on_usb() ? ", USB" : "");
     wake_log_went((back ? WENT_BACK : WENT_DEEP) + kind);
-    if (s_radio) ble_stop();  // IDF: host and controller down before sleeping
+    if (s_radio) slog_flush(), ftm_stop(), ble_stop();  // (slog_flush writes nothing once the battery is dead)  // IDF: Wi-Fi, BLE host and controller down before sleeping
     periph_power(false);
     for (int i = 0; i < 500 && press_wake && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Clear every wake source first. Auto light sleep arms a timer wake before each nap and leaves
@@ -2021,6 +2167,7 @@ static void sleep_now(deep_t kind, bool back)
             esp_sleep_enable_timer_wakeup((uint64_t)(s_dead_first ? DEAD_FIRST_MS : on_usb() ? DEAD_USB_CHECK_MS : DEAD_CHECK_MS) * 1000);
         if (kind == DEEP_LOW) esp_sleep_enable_timer_wakeup((uint64_t)LOW_DEEP_CHECK_MS * 1000);
     }
+    lp_wdt_set(false);  // (it would cut the deep sleep short)
     esp_deep_sleep_start();
 }
 
@@ -2047,9 +2194,38 @@ static int batt_deep(bool off)
     return -1;
 }
 
+// s_pwr_unset: from the start-up's placeholder (s_pwr = PWR_PEEK, nothing set up) until the first transition done.
+// The first power_set runs even to PWR_PEEK: a press or USB waking it from deep sleep asks for a peek, which used to
+// return at once ("already peek"), so nothing was powered or shown and it went back to sleep when let go (since
+// 43486d8, 2026-11-22; design/notes/startup-fault-investigation-notes.md, open item 2).
+static bool s_pwr_unset;
+// The LP watchdog (RWDT), armed while on, peeking or auto-off, fed every loop pass (the loop runs at least once a
+// second then): a button whose loop stops for LP_WDT_MS is reset, light sleep included (the timer groups' watchdogs
+// stop with the clocks; 2026-12-10 one froze 12 min into light sleep, deaf to taps, and stayed so for 10 min until
+// a replug). Its reset keeps RTC RAM, so the diag record says where it stopped. Off, the loop sleeps up to an hour:
+// not armed. (IDF arms it around each light sleep's entry and exit only when it isn't already enabled.)
+#define LP_WDT_MS 15000
+static bool s_lp_wdt;
+static void lp_wdt_set(bool on)
+{
+    wdt_hal_context_t w = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&w);
+    if (on && !s_lp_wdt) {
+        wdt_hal_init(&w, WDT_RWDT, 0, false);
+        wdt_hal_config_stage(&w, WDT_STAGE0, (uint32_t)((uint64_t)LP_WDT_MS * rtc_clk_slow_freq_get_hz() / 1000),
+                             WDT_STAGE_ACTION_RESET_SYSTEM);
+        wdt_hal_enable(&w);
+    } else if (!on && s_lp_wdt) {
+        wdt_hal_disable(&w);
+    }
+    s_lp_wdt = on;
+    if (on) wdt_hal_feed(&w);
+    wdt_hal_write_protect_enable(&w);
+}
+
 static void power_set(pwr_t to, uint32_t now)
 {
-    if (to == s_pwr) return;
+    if (to == s_pwr && !s_pwr_unset) return;
     pwr_t from = s_pwr;
     // Dead (0 %): it won't turn on, only peek.
     if ((to == PWR_ON || to == PWR_AUTO) && batt_level() >= BATT_DEAD) {
@@ -2068,7 +2244,7 @@ static void power_set(pwr_t to, uint32_t now)
     if (to == PWR_OFF) {
         // Saved as off before the off sound: a reset during it (a brown-out on a loud sound) must come
         // back off, not as the last loop pass left it (on).
-        if (s_cfg.mode != MODE_TEAMS) s_running = false;  // clocks pause while off
+        if (game_mode() != MODE_TEAMS) s_running = false;  // clocks pause while off
         game_save_as(PWR_OFF);
     }
     if (to == PWR_OFF || to == PWR_AUTO) {
@@ -2105,12 +2281,12 @@ static void power_set(pwr_t to, uint32_t now)
             AUDIO_PLAY(SLOT_EVENT, SND_BATT);
         } else {
             if (from != PWR_AUTO) startup_test();  // back from auto-off: as if it had stayed on
-            if (on_usb()) usb_enum_window(now, USB_PLUG_MS);
             activity(now);
             s_next_batt_warn = now;
         }
     }
     s_pwr = to;
+    s_pwr_unset = false;
     wake_log_went(to == PWR_ON ? WENT_ON : to == PWR_PEEK ? WENT_PEEK : to == PWR_OFF ? WENT_OFF : WENT_AUTO);
 }
 
@@ -2275,11 +2451,9 @@ static uint8_t state_flags2(void)
                      (batt_level() >= BATT_LOW ? 2 : 0));
 }
 // Phones (and anything else not a button) connected to this button.
-static int phone_links(void)
-{
-    int n = ble_connections() - mesh_button_links();
-    return n < 0 ? 0 : n;
-}
+// Pages linked to this button: links whose hello said so (ble.c's link kind). Until 2026-12-20 it was every
+// connection less the button links heard from lately, so a button link still forming or quiet counted as a phone.
+static int phone_links(void) { return ble_phone_links(); }
 
 static void publish_state(uint32_t now)
 {
@@ -2312,6 +2486,7 @@ static void factory_reset(uint32_t now)
 {
     config_t d;
     config_defaults(&d);
+    d.ftm_offset_cm = s_cfg.ftm_offset_cm;  // (a measurement of this board, not a setting to restore)
     memset(&s_line, 0, sizeof s_line);  // out of any line too (apply_config publishes that with the defaults)
     config_blob_save("line2", &s_line, sizeof s_line);
     apply_config(&d, now);
@@ -2367,7 +2542,9 @@ enum {
     EV_RESULT = 8,    // u16 ms held, u8 stage reached (0 build, 1 capture point, 2 pause, 3 reset, 4 off), u8 RES_*
     EV_POWER = 9,     // u8 power (0 on, 1 peek, 2 off, 3 auto-off)
     EV_BOOT = 10,     // u8 reset reason, u32 boots since power-on
-    EV_JUMP = 11,     // u32 ms: network time jumped forward this much (out of any running clock's time)
+    EV_JUMP = 11,     // ms network time jumped forward (out of any running clock's time): u32, or u64 when it
+                      // doesn't fit (anything added later goes after a full 8 bytes). Logged at the time before
+                      // the jump, so it applies to every event before it in the log
     EV_STAGE = 12,    // u8 stage reached while still held (as EV_RESULT), u16 ms held: not final until the result
     EV_SETTINGS = 13, // config_t
     EV_LINE = 14,     // u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 start (its team
@@ -2377,6 +2554,9 @@ enum {
     EV_ACTION = 16,   // (a page's) u16 target (MESH_ALL: every button), u8 ACT_*, then the command or the settings
     EV_PROPOSE = 17,  // u16 id, u8 n, n x u16: the line this button proposes, forming one (see form_update)
     EV_CONFIRM = 18,  // u16 id, u8 n, n x u16: its proposal won, and this is the line, final (latecomers included)
+    EV_PLACE = 19,    // u8 mode (PLACE_*), u8 flags (PLACE_HAS_POS, PLACE_FTM, PLACE_XY), i32 x, i32 y (cm east and
+                      // north of the map's origin, which only the phones hold: no location is ever stored here),
+                      // u8[6] its Wi-Fi SoftAP MAC (the FTM responder's): where the map has it (design/map.md)
 };
 enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define ADMIN_DIRECT 0xFFFF  // a command from a page connected straight to the characteristic
@@ -2388,7 +2568,7 @@ enum { ACT_OP = 0, ACT_CONFIG = 1 };
 #define IDENT_LATE_MS 3000       // identifying one button: not after this (a late flash can be taken for another)
 static bool s_tl_on;           // logging (from when the network has started and this button's id is known)
 static int64_t s_tl_last, s_tl_snap;
-static uint32_t s_tl_jump;
+static int64_t s_tl_jump;
 static int s_tl_pend = -1;     // a snapshot waiting for a hold's result (its cause), or -1
 static int64_t s_act_from;     // actions (admin events) from before this aren't for this button: history
 static uint16_t s_cmd_admin;   // the admin whose action is being carried out (0: none)
@@ -2410,10 +2590,33 @@ static uint16_t rd_u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); 
 static uint16_t tl_admin(void) { return s_cmd_admin; }
 static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n);
 
+static void take_jumps(void);
+static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n);
+// A network time jump is logged before anything else is, at the time it was before the jump (the clock as it would
+// read without it), so in the log it comes after every event from before the jump and before every one from after
+// it: it applies to everything logged before it. (A snapshot it needs first, after a long quiet, is at that time
+// too; the first event after a jump of over TL_SNAP_EVERY_MS brings a snapshot at the new time.) 4 bytes when the
+// jump fits in 32 bits, else 8.
+static int64_t s_tl_at;  // a stamp to log at instead of now (0: now): the jump's old time, while it's logged
+static void tl_jump_first(void)
+{
+    take_jumps();
+    if (s_tl_jump < TL_JUMP_MIN_MS) return;
+    int64_t j = s_tl_jump;
+    s_tl_jump = 0;
+    uint8_t b[8];
+    wr32le(b, (uint32_t)j);
+    wr32le(b + 4, (uint32_t)((uint64_t)j >> 32));
+    s_tl_at = mesh_net_ms64() - j;
+    tl_put(EV_JUMP, b, j > (int64_t)UINT32_MAX ? 8 : 4);
+    s_tl_at = 0;
+}
+
 static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
 {
     if (!s_tl_on) return;
-    int64_t t = mesh_net_ms64();
+    if (!s_tl_at) tl_jump_first();
+    int64_t t = s_tl_at ? s_tl_at : mesh_net_ms64();
     if (t <= s_tl_last) t = s_tl_last + 1;
     if (type != TLOG_SNAP && (!s_tl_snap || t - s_tl_snap > TL_SNAP_EVERY_MS)) {
         tl_snapshot(SNAP_PERIODIC);
@@ -2426,6 +2629,25 @@ static void tl_put(uint8_t type, const uint8_t *pl, uint8_t n)
 }
 
 static void tl_settings(void) { tl_put(EV_SETTINGS, (const uint8_t *)&s_cfg, sizeof s_cfg); }
+
+// Where the map has this node (set from the page, kept in NVS), and whether and how it can be ranged.
+// The position is cm east and north of the map's origin (PLACE_XY), which the phones hold, so nothing here says
+// where on earth it is.
+typedef struct __attribute__((packed)) {
+    uint8_t mode, flags;
+    int32_t x, y;
+} place_t;
+static place_t s_place;
+static void tl_place(void)
+{
+    uint8_t b[16];
+    b[0] = s_place.mode;
+    b[1] = (uint8_t)((s_place.flags & (PLACE_HAS_POS | PLACE_XY)) | (s_cfg.scan_flags & CONFIG_FTM ? PLACE_FTM : 0));
+    wr32le(b + 2, (uint32_t)s_place.x);
+    wr32le(b + 6, (uint32_t)s_place.y);
+    ftm_softap_mac(b + 10);
+    tl_put(EV_PLACE, b, sizeof b);
+}
 static void tl_line(void)
 {
     uint8_t b[11 + 2 * LINE_MEMBERS];
@@ -2518,7 +2740,7 @@ static void tl_snapshot(uint8_t cause)
     b[3] = (uint8_t)(int8_t)s_winner;
     wr32le(b + 4, (uint32_t)s_val[0]);
     wr32le(b + 8, (uint32_t)s_val[1]);
-    b[12] = s_cfg.mode;
+    b[12] = game_mode();
     b[13] = (uint8_t)s_pwr;
     wr32le(b + 14, s_owned_since ? net_of_local(s_owned_since) | 1 : 0);
     wr16le(b + 18, tl_admin());
@@ -2528,6 +2750,7 @@ static void tl_snapshot(uint8_t cause)
     tl_settings();
     tl_line();
     tl_status(true);
+    tl_place();
 }
 
 // The lid pressed (in the game, while on): a hold from here to its result.
@@ -2580,12 +2803,7 @@ static void tl_watch(uint16_t admin)
 {
     if (!s_tl_on || s_tl_hold) return;
     uint8_t b[4];
-    // (s_tl_jump: added to in the main loop)
-    if (s_tl_jump >= TL_JUMP_MIN_MS) {
-        wr32le(b, s_tl_jump);
-        tl_put(EV_JUMP, b, 4);
-        s_tl_jump = 0;
-    }
+    tl_jump_first();  // (a jump with nothing else to log: logged now, so the others hear it soon)
     if (s_owner != s_tl.owner) {
         b[0] = (uint8_t)(int8_t)s_owner;
         if (admin) {
@@ -2645,6 +2863,8 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
             p->owned_t = st ? t + (int32_t)(st - (uint32_t)t) : 0;
         }
         if (!(pl[1] & 32)) p->line_id = 0;
+        // (and its power, as a POWER event would: a missed one is put right at the next snapshot)
+        ftm_peer_power(origin, pl[13] == PWR_ON || pl[13] == PWR_AUTO);
         break;
     case EV_CAPTURE:
         if (n < 1) break;
@@ -2671,7 +2891,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         break;
     case EV_JUMP:
         if (n >= 4) {  // its earlier stamps, as the later ones are (as the page places them)
-            uint32_t j = rd_u32(pl);
+            int64_t j = n >= 8 ? (int64_t)((uint64_t)rd_u32(pl + 4) << 32 | rd_u32(pl)) : rd_u32(pl);
             if (p->owned_t) p->owned_t += j;
             if (p->stopped_t) p->stopped_t += j;
             if (p->press_t) p->press_t += j;
@@ -2729,6 +2949,20 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     case EV_ACTION:
         p->admin = true;
         break;
+    case EV_PLACE:
+        if (n >= 16) ftm_peer_place(origin, pl[0], pl[1], pl + 10);
+        break;
+    case EV_POWER:
+        if (n >= 1) ftm_peer_power(origin, pl[0] == 0 || pl[0] == 3);  // (on, or auto-off: still in the network)
+        break;
+    case EV_STATUS:
+        if (n >= 12) {
+            uint16_t ids[MESH_MAX_NEIGHBOURS];
+            int k = 0;
+            for (; k < pl[11] && k < MESH_MAX_NEIGHBOURS && 12 + 4 * k + 4 <= n; k++) ids[k] = rd_u16(pl + 12 + 4 * k);
+            ftm_peer_links(origin, ids, k);
+        }
+        break;
     default:
         break;
     }
@@ -2740,7 +2974,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
 // start as the network places it now.
 static void take_jumps(void)
 {
-    uint32_t j = mesh_take_jump();
+    int64_t j = mesh_take_jump();
     s_tl_jump += j;
     s_act_from += j;
 }
@@ -2777,6 +3011,120 @@ static void tl_start(void)
 }
 
 static void handle_op(const uint8_t *d, int n, uint32_t now);
+// ---- USB debugging (op 26; status on characteristic 11). To find what gets a port the PC marked as failed back
+// without a replug: each part of the USB serial/JTAG block by hand. Nothing here is undone by itself except sub 6.
+static uint32_t s_usbd_float_until;  // sub 6: D+/D- floating (override, no pulls) until then (0: not)
+static uint8_t s_usbd_last[4];        // the last sub and its first arg, and how long ago (s, in the status)
+static uint32_t s_usbd_last_at;
+static void usb_debug(const uint8_t *a, int n, uint32_t now)
+{
+    uint8_t sub = a[0], v = n > 1 ? a[1] : 0;
+    s_usbd_last[0] = sub;
+    s_usbd_last[1] = v;
+    s_usbd_last_at = now;
+    switch (sub) {
+    case 1:  // u8 mode: what USB power does to light sleep (USB_KEEP, USB_FORCE, USB_IGNORE)
+        if (v <= USB_IGNORE) s_usb_mode = v;
+        ESP_LOGW(TAG, "USB debug: mode %u (0 USB power keeps it awake, 1 always awake, 2 USB power ignored)", s_usb_mode);
+        break;
+    case 2:  // u8 pulls: 0xFF the override off (the block decides), else override with bit0 D+ up, 1 D+ down, 2 D- up, 3 D- down
+        if (v == 0xFF) usb_serial_jtag_ll_phy_disable_pull_override();
+        else {
+            usb_serial_jtag_pull_override_vals_t p = {.dp_pu = v & 1, .dp_pd = v >> 1 & 1, .dm_pu = v >> 2 & 1, .dm_pd = v >> 3 & 1};
+            usb_serial_jtag_ll_phy_enable_pull_override(&p);
+        }
+        ESP_LOGW(TAG, "USB debug: pulls %02x", v);
+        break;
+    case 3:  // u8 on: the USB pad (PHY)
+        usb_serial_jtag_ll_phy_enable_pad(v);
+        ESP_LOGW(TAG, "USB debug: pad %s", v ? "on" : "off");
+        break;
+    case 4:  // u8 on: the block's bus clock
+        PERIPH_RCC_ATOMIC() {
+            usb_serial_jtag_ll_enable_bus_clock(v);
+        }
+        ESP_LOGW(TAG, "USB debug: bus clock %s", v ? "on" : "off");
+        break;
+    case 5:  // the block reset (its registers to their reset values: D+ pull-up by the block again, pad on)
+        PERIPH_RCC_ATOMIC() {
+            usb_serial_jtag_ll_enable_bus_clock(true);
+            usb_serial_jtag_ll_reset_register();
+        }
+        ESP_LOGW(TAG, "USB debug: block reset");
+        break;
+    case 6: {  // u16 ms: D+ and D- floating (no pulls) that long, then the override off: a replug as the PC sees it
+        uint16_t ms = n >= 3 ? (uint16_t)(a[1] | a[2] << 8) : 3000;
+        const usb_serial_jtag_pull_override_vals_t none = {0};
+        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        s_usbd_float_until = (now + ms) | 1;
+        ESP_LOGW(TAG, "USB debug: off the bus for %u ms", ms);
+        break;
+    }
+    case 7:  // u8 strong: the D+ pull-up's strength (1: about 1.4k, 0: about 2.4k)
+        usb_serial_jtag_ll_phy_set_pullup_strength(v);
+        ESP_LOGW(TAG, "USB debug: pull-up %s", v ? "strong" : "weak");
+        break;
+    default:
+        ESP_LOGW(TAG, "USB debug: sub %u?", sub);
+    }
+}
+
+static void usb_debug_tick(uint32_t now)
+{
+    if (s_usbd_float_until && (int32_t)(now - s_usbd_float_until) >= 0) {
+        s_usbd_float_until = 0;
+        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};  // (see usb_replug)
+        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
+        usb_serial_jtag_ll_phy_disable_pull_override();
+        ESP_LOGW(TAG, "USB debug: back on the bus");
+    }
+}
+
+// Characteristic 11 (host task): u8 version 1, u8 mode (USB_*), u8 our lock held, u8 USB power (VBUS's level),
+// u16 VBUS mV, u32 conf0 (pad, pulls, override...), u8 bus clock on, u8 block in reset, u16 SOF frame number then
+// again 3 ms later (they differ: the PC is sending frames), u8 bus reset state, u8 IDF's "connected", u32 int_raw,
+// u8 last sub, u8 its arg, u16 s since it (0xFFFF: none), u32 uptime s.
+static size_t usb_debug_read(uint8_t *b, size_t max)
+{
+    if (max < 32) return 0;
+    bool clk = PCR.usb_device_conf.usb_device_clk_en, rst = PCR.usb_device_conf.usb_device_rst_en;
+    uint16_t f0 = 0, f1 = 0;
+    uint32_t conf0 = 0, raw = 0;
+    uint8_t bus_rst = 0;
+    if (clk && !rst) {
+        f0 = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        esp_rom_delay_us(3000);
+        f1 = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
+        conf0 = USB_SERIAL_JTAG.conf0.val;
+        raw = USB_SERIAL_JTAG.int_raw.val;
+        bus_rst = (uint8_t)USB_SERIAL_JTAG.bus_reset_st.usb_bus_reset_st;
+    }
+    uint32_t now = now_ms();
+    b[0] = 1;
+    b[1] = s_usb_mode;
+    b[2] = s_usb_lock_held;
+    b[3] = on_usb();
+    b[4] = (uint8_t)s_vbus_mv;
+    b[5] = (uint8_t)(s_vbus_mv >> 8);
+    memcpy(b + 6, &conf0, 4);
+    b[10] = clk;
+    b[11] = rst;
+    memcpy(b + 12, &f0, 2);
+    memcpy(b + 14, &f1, 2);
+    b[16] = bus_rst;
+    b[17] = clk && !rst ? usb_serial_jtag_is_connected() : 0;
+    memcpy(b + 18, &raw, 4);
+    b[22] = s_usbd_last[0];
+    b[23] = s_usbd_last[1];
+    uint32_t ago = s_usbd_last_at ? (now - s_usbd_last_at) / 1000 : 0xFFFF;
+    uint16_t a16 = ago > 0xFFFF ? 0xFFFF : (uint16_t)ago;
+    memcpy(b + 24, &a16, 2);
+    b[26] = b[27] = 0;
+    uint32_t up = now / 1000;
+    memcpy(b + 28, &up, 4);
+    return 32;
+}
+
 static void handle_command(const uint8_t *d, int n, uint32_t now)
 {
     uint16_t admin = tl_admin() ? tl_admin() : ADMIN_DIRECT;
@@ -2900,7 +3248,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             }
             s_owner = o;
             s_fresh = false;
-            if (o >= 0 && s_cfg.mode == MODE_TEAMS && s_winner < 0) {
+            if (o >= 0 && game_mode() == MODE_TEAMS && s_winner < 0) {
                 if (s_game_paused) s_game_was_running = true;  // goes live at the game resume
                 else s_running = true;
             }
@@ -2946,7 +3294,9 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
     case OP_REBOOT:
         // A moment first, so the network passes the action on (and the write response goes out).
         ESP_LOGW(TAG, "reboot requested from the page");
-        s_reboot_at = (now + 1500) | 1;
+        s_reboot_at = (now + 1000 + USB_REPLUG_MS + 500) | 1;
+        s_usb_detach_at = (now + 1000) | 1;  // (usb_replug)
+        if (s_reboot_lock) esp_pm_lock_acquire(s_reboot_lock);
         break;
     case OP_SHOW_BATTERY:
         s_batt_until = now + BATT_SHOW_MS;
@@ -2959,6 +3309,34 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         power_set(PWR_OFF, now);
         intent_set(INTENT_OFF);  // (also out of shipping, from a shipping peek)
         break;
+    case OP_SET_PLACE:
+        if (n >= 11 && d[1] <= PLACE_MOBILE) {
+            s_place.mode = d[1];
+            s_place.flags = d[2] & (PLACE_HAS_POS | PLACE_XY);
+            if (!(s_place.flags & PLACE_XY)) s_place.flags = 0;  // (a latitude and longitude, from an older page: not kept)
+            s_place.x = s_place.flags ? (int32_t)rd_u32(d + 3) : 0;
+            s_place.y = s_place.flags ? (int32_t)rd_u32(d + 7) : 0;
+            config_blob_save("place", &s_place, sizeof s_place);
+            ftm_self_mode(s_place.mode);
+            tl_place();
+        }
+        break;
+    case OP_FTM_OFFSET:
+        if (n >= 3) {
+            config_t c = s_cfg;
+            c.ftm_offset_cm = (int16_t)(d[1] | d[2] << 8);
+            ESP_LOGI(TAG, "FTM offset %d cm", c.ftm_offset_cm);
+            apply_config(&c, now);
+        }
+        break;
+    case OP_LOG_ERASE:
+        slog_erase();
+        break;
+    case OP_USB_DEBUG:
+        if (n >= 2) usb_debug(d + 1, n - 1, now);
+        break;
+    case OP_RANGE_AT:
+        break;  // (no longer used: ranging runs in slots all the time, ftm.c)
     case OP_SET_LINE:
         // A line as the page has it: those listed in order; a button that's in it and not listed leaves.
         if (n >= 10) {
@@ -3251,7 +3629,7 @@ static void render_displays(uint32_t now)
                    line_display(t, seg, &bright)) {
             // (a line: "--:--" on both while nobody can take it; the time until a team can, on its display,
             // while that counts down; otherwise it's a teams-only button, below)
-        } else if (s_cfg.mode == MODE_TEAMS || s_cfg.show_numbers) {
+        } else if (game_mode() == MODE_TEAMS || s_cfg.show_numbers) {
             // Two timers: both clocks, always. One timer (the shared clock) and teams only
             // (dashes, as a place for the colon and highlight): only on the owner's display,
             // the other stays blank, so it reads as one thing that belongs to the owner.
@@ -3261,12 +3639,12 @@ static void render_displays(uint32_t now)
             // Held towards a capture: the old state is gone at once. The new team is
             // lit; the old owner's clock keeps ticking (dim) until the capture.
             bool holding = s_face.state && s_hold_stage == HS_BUILD && s_winner < 0 && !s_hold_gp && !s_denied;
-            bool shown = s_cfg.mode == MODE_TWO_TIMERS ||
+            bool shown = game_mode() == MODE_TWO_TIMERS ||
                          (s_winner >= 0 ? src == s_winner
-                                        : (s_owner < 0 && (s_cfg.mode != MODE_ONE_TIMER || src == one_timer_side())) ||
+                                        : (s_owner < 0 && (game_mode() != MODE_ONE_TIMER || src == one_timer_side())) ||
                                               src == s_owner || (holding && src == s_hold_target));
             if (shown) {
-                if (s_cfg.mode == MODE_TEAMS) {
+                if (game_mode() == MODE_TEAMS) {
                     for (int i = 0; i < 4; i++) seg[i] = display_char('-');
                 } else {
                     render_clock(seg, s_val[src], !s_cfg.count_up);
@@ -3477,13 +3855,17 @@ static void status_line(uint32_t now)
     fmt_clock(t2, sizeof t2, s_val[1]);
     int vraw = 0, vpin = 0;
     sense_vsys_debug(&vraw, &vpin);
+    int mf, mmin, mt;
+    uint32_t adv;
+    ble_buf_stats(&mf, &mmin, &mt, &adv);
     printf("[%7.1fs] %-4s %-7s mode=%d owner=%d T1=%s T2=%s hold=%4lums sw=%d%d%d boot=%d ped=%d%d "
-           "vsys=%dmV (adc %d, pin %dmV) vbus=%dmV adc_rebuilds=%d ble=%d%s disp_nak=%lu/%lu heap=%u net_off=%lldms\n",
+           "vsys=%dmV (adc %d, pin %dmV) vbus=%dmV adc_rebuilds=%d ble=%d%s msys=%d/%d(min %d) acl=%d tx=%d adv=%lu disp_nak=%lu/%lu heap=%u stack_free=%u net_off=%lldms\n",
            now / 1000.0, PWR_NAME[s_pwr], state_name(), s_cfg.mode, s_owner + 1, t1, t2, (unsigned long)input_held_ms(&s_face),
            s_in[IN_FACE1].state, s_in[IN_FACE2].state, s_in[IN_FACE3].state, s_in[IN_BOOT].state,
            s_in[IN_PEDAL1].state, s_in[IN_PEDAL2].state, s_vsys_mv, vraw, vpin, s_vbus_mv, sense_adc_rebuilds(), ble_connections(),
-           "", (unsigned long)display_nak_count(0), (unsigned long)display_nak_count(1),
+           "", mf, mt, mmin, ble_acl_credits(), ble_tx_inflight(), (unsigned long)adv, (unsigned long)display_nak_count(0), (unsigned long)display_nak_count(1),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
+           (unsigned)uxTaskGetStackHighWaterMark(NULL),  // the game loop's: the least it has had spare (bytes)
            // network ms minus local ms: steps up whenever another button's clock is heard ahead (it only moves forward)
            (long long)(mesh_net_ms64() - esp_timer_get_time() / 1000));
 }
@@ -3513,9 +3895,12 @@ static void startup_test(void)
     startup_lights();
 }
 // Displays: all segments + colon. LEDs: red, green, blue across the chain (checks the GRB order and every
-// LED). 750 ms.
+// LED). 750 ms; the first time after a USB reset (the end of a flash), 1.5 s, the displays held longer so it's
+// easy to see which button was just written.
+#define STARTUP_USB_HOLD_MS 750
 static void startup_lights(void)
 {
+    static bool shown;
     uint8_t all[4] = {0xFF, 0xFF, 0xFF, 0xFF};
     display_set(0, all, disp_level(DISP_FULL));
     display_set(1, all, disp_level(DISP_FULL));
@@ -3526,6 +3911,8 @@ static void startup_lights(void)
         leds_show(frame, LED_COUNT);
         vTaskDelay(pdMS_TO_TICKS(250));
     }
+    if (!shown && s_reset_reason == ESP_RST_USB) vTaskDelay(pdMS_TO_TICKS(STARTUP_USB_HOLD_MS));
+    shown = true;
     s_last_frame_valid = 0;
 }
 
@@ -3575,6 +3962,7 @@ static uint16_t awake_permille(void)
 static void pm_init(void)
 {
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb", &s_usb_lock);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "reboot", &s_reboot_lock);
     esp_pm_config_t pm = {.max_freq_mhz = 160, .min_freq_mhz = 40, .light_sleep_enable = true};
     esp_err_t err = esp_pm_configure(&pm);
     if (err != ESP_OK) ESP_LOGW(TAG, "power management: %s", esp_err_to_name(err));
@@ -3612,7 +4000,7 @@ static uint32_t game_crc(const saved_game_t *g) { return esp_rom_crc32_le(0, (co
 static void game_save_as(pwr_t pwr)
 {
     s_saved = (saved_game_t){
-        .magic = SAVED_MAGIC, .mode = s_cfg.mode, .count_up = s_cfg.count_up, .pwr = (uint8_t)pwr,
+        .magic = SAVED_MAGIC, .mode = game_mode(), .count_up = s_cfg.count_up, .pwr = (uint8_t)pwr,
         .running = s_running, .fresh = s_fresh, .game_paused = s_game_paused, .game_was_running = s_game_was_running,
         .owner = (int8_t)s_owner, .winner = (int8_t)s_winner, .next_pick = (int8_t)s_next_pick,
         .val = {s_val[0], s_val[1]}, .owned_since = s_owned_since ? net_of_local(s_owned_since) | 1 : 0, .rtc_us = esp_rtc_get_time_us(),
@@ -3632,7 +4020,7 @@ static void game_flash_clear(void) { config_blob_erase("game"); }
 
 static bool game_fits(const saved_game_t *g)
 {
-    return g->magic == SAVED_MAGIC && g->crc == game_crc(g) && g->mode == s_cfg.mode && g->count_up == s_cfg.count_up &&
+    return g->magic == SAVED_MAGIC && g->crc == game_crc(g) && g->mode == game_mode() && g->count_up == s_cfg.count_up &&
            g->owner >= -1 && g->owner <= 1 && g->winner >= -1 && g->winner <= 1 && g->pwr <= PWR_AUTO;
 }
 static void game_apply(const saved_game_t *g)
@@ -3653,12 +4041,24 @@ static void game_apply(const saved_game_t *g)
 
 // After game_reset at boot. Returns the power state it was in (on or auto-off; off for the rest)
 // when the RTC copy was used after a reset, or -1 (a deep sleep, flash or nothing: boot as usual).
+// The firmware's own recovery restarts (BLE buffers starved) set this first: the game carries on as after a
+// watchdog reset, not fresh as after the page's reboot.
+#define KEEP_GAME_MAGIC 0x6b656570u
+static RTC_NOINIT_ATTR uint32_t s_keep_game;
+static void restart_keeping_game(void)
+{
+    s_keep_game = KEEP_GAME_MAGIC;
+    esp_restart();
+}
+
 static int game_restore(uint32_t now, bool from_deep, bool new_firmware)
 {
     esp_reset_reason_t why = (esp_reset_reason_t)s_reset_reason;
+    bool keep = why == ESP_RST_SW && s_keep_game == KEEP_GAME_MAGIC;
+    s_keep_game = 0;
     bool reset = why == ESP_RST_BROWNOUT || why == ESP_RST_PANIC || why == ESP_RST_INT_WDT ||
-                 why == ESP_RST_TASK_WDT || why == ESP_RST_WDT || why == ESP_RST_USB;
-    if (why == ESP_RST_SW || new_firmware) return -1;  // the page's reboot (or a new image): fresh
+                 why == ESP_RST_TASK_WDT || why == ESP_RST_WDT || why == ESP_RST_USB || keep;
+    if ((why == ESP_RST_SW && !keep) || new_firmware) return -1;  // the page's reboot (or a new image): fresh
     if ((from_deep || reset) && game_fits(&s_saved)) {
         game_apply(&s_saved);
         // The time away, from the LP timer (if it went backwards or jumped, it was reset: skip).
@@ -3674,7 +4074,7 @@ static int game_restore(uint32_t now, bool from_deep, bool new_firmware)
     saved_game_t g;
     if (config_blob_load("game", &g, sizeof g) && game_fits(&g)) {
         game_apply(&g);
-        if (s_cfg.mode != MODE_TEAMS) s_running = false;  // how long it was away is unknown
+        if (game_mode() != MODE_TEAMS) s_running = false;  // how long it was away is unknown
         s_owned_since = 0;  // after a power-on network time started again: unknown
         ESP_LOGI(TAG, "game state restored from flash (%s, owner %d, %ld/%ld ms), clocks paused", state_name(),
                  s_owner + 1, (long)s_val[0], (long)s_val[1]);
@@ -3693,7 +4093,9 @@ static void radio_start(void)
     else default_name(name, sizeof name);
     ESP_LOGI(TAG, "radio on (%s)", PWR_NAME[s_pwr]);
     diag_radio(DIAG_RADIO_START);  // (arms the guard: see diag.h)
-    ble_init(name);
+    ble_init(name);  // (Wi-Fi, for FTM, waits for the mesh: wifi_gate in mesh.c)
+    slog_init();
+    scan_apply();
     diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
     mesh_init(on_mesh_ev);
@@ -3732,6 +4134,81 @@ static void over_wake(bool by_usb)
     }
     s_over_timer_ms = mv >= OVER_SOON_MV ? OVER_SOON_MS : OVER_RETRY_MS;
     sleep_now(DEEP_OVER, true);
+}
+
+// Serial commands on the USB console, for testing without the page. A line "f<0-7>" sets the scan flags
+// (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "u0" lets it light-sleep on USB
+// power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts;
+// "n" prints the network time; "j" moves the network time a random 0-30 s on, as a badly kept clock would (an RC
+// timer overnight): how fast does the network agree again?
+// Polled from the game loop, straight from the USB block's receive FIFO (the console has no driver installed
+// to read it).
+static void serial_cmd_poll(uint32_t now)
+{
+    static char line[16];
+    static int n;
+    uint8_t c;
+    while (usb_serial_jtag_ll_rxfifo_data_available() && usb_serial_jtag_ll_read_rxfifo(&c, 1) == 1) {
+        if (c != '\r' && c != '\n') {
+            if (n < (int)sizeof line - 1) line[n++] = (char)c;
+            continue;
+        }
+        line[n] = 0;
+        int len = n;
+        n = 0;
+        if (!len) continue;
+        if (line[0] == 'f' && line[1] >= '0' && line[1] <= '7' && !line[2]) {
+            config_t cfg = s_cfg;
+            cfg.scan_flags = (uint8_t)((cfg.scan_flags & ~(CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM)) | (line[1] - '0'));  // (the rest kept)
+            ESP_LOGW(TAG, "serial: scan flags %u", cfg.scan_flags);
+            apply_config(&cfg, now);
+        } else if (!strcmp(line, "a0") || !strcmp(line, "a1")) {
+            ESP_LOGW(TAG, "serial: advert and scan trace %s", line[1] == '1' ? "on (until a restart)" : "off");
+            scan_trace(line[1] == '1');
+        } else if (!strcmp(line, "n")) {
+            // The network time, at once (polled each game-loop pass: a PC times its question and this answer, and
+            // keeps the answers that came back quickest, to compare the buttons' network clocks).
+            ESP_LOGW(TAG, "NET %lld", (long long)mesh_net_ms64());
+        } else if (!strcmp(line, "j")) {
+            int64_t j = (int64_t)(esp_random() % 30000);
+            mesh_time_floor(mesh_net_ms64() + j);
+            ESP_LOGW(TAG, "serial: network time moved on %lld ms, now %lld", (long long)j, (long long)mesh_net_ms64());
+        } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
+            s_usb_mode = line[1] == '0' ? USB_IGNORE : USB_KEEP;
+            ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
+        } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
+            ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
+            ble_set_stress(line[1] == '1');
+        } else if (!strcmp(line, "b")) {
+            ESP_LOGW(TAG, "serial: telling linked buttons we have no events (they all send their catch-up)");
+            mesh_pretend_behind();
+        } else if (!strcmp(line, "c")) {
+            ESP_LOGW(TAG, "serial: whole event log to every button link again (catch-up load)");
+            mesh_replay_all();
+        } else if (!strcmp(line, "r")) {
+            ESP_LOGW(TAG, "serial: restart");
+            esp_restart();
+        } else {
+            ESP_LOGW(TAG, "serial: '%s'? f<0-7> scan flags (1 scan, 2 report, 4 FTM), n network time, j network time jump, u0 light sleep on USB power, a1 advert/scan trace, s1 BLE stress, c catch-up push, b catch-up pull, r restart", line);
+        }
+    }
+}
+
+// A crash (panic, a watchdog, the LP watchdog catching a frozen loop) while light sleep was allowed while on, peeking
+// or auto-off: the stay-awake setting goes back on (saved, so the page shows it), in case light sleep is what froze
+// it. Not after a crash while held awake or switched off (off light-sleeps as main does), a brown-out or a restart.
+static void stay_awake_after_crash(void)
+{
+    esp_reset_reason_t why = (esp_reset_reason_t)s_reset_reason;
+    bool crash = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
+                 why == ESP_RST_CPU_LOCKUP;
+    bool was = s_sleep_on_mark == SLEEP_ON_MARK;
+    s_sleep_on_mark = 0;
+    if (!crash || !was || !(s_cfg.scan_flags & CONFIG_SLEEP_ON)) return;
+    s_cfg.scan_flags &= (uint8_t)~CONFIG_SLEEP_ON;
+    config_save(&s_cfg);
+    diag_ev(DEV_STAY_AWAKE, (uint8_t)why, 0);
+    ESP_LOGW(TAG, "crash (reset reason %d) with light sleep allowed while on: stay awake while on is set again", why);
 }
 
 void app_main(void)
@@ -3776,6 +4253,7 @@ void app_main(void)
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
              (unsigned long)s_boot_count);
     config_load(&s_cfg);
+    stay_awake_after_crash();
     // The timeline log (after the network time: a new sector is stamped with it). After a power-on network time
     // starts from 0: on from the newest logged event instead, so this button's events stay in order.
     int64_t newest_logged = tlog_init();
@@ -3802,6 +4280,28 @@ void app_main(void)
         esp_deep_sleep_start();
     }
     if (!config_blob_load("line2", &s_line, sizeof s_line) || !in_line()) memset(&s_line, 0, sizeof s_line);
+    // A line joined before 2026-12-20 set the mode setting to teams-only (prev_mode kept the button's own): put it
+    // back, once; a line no longer changes the setting.
+    if (in_line() && s_cfg.mode == MODE_TEAMS && s_line.prev_mode != MODE_TEAMS && s_line.prev_mode <= MODE_TWO_TIMERS) {
+        s_cfg.mode = s_line.prev_mode;
+        config_save(&s_cfg);
+        ESP_LOGI(TAG, "line: the mode setting back to %u (a line no longer sets it to teams-only)", s_cfg.mode);
+    }
+    if (!config_blob_load("place", &s_place, sizeof s_place) || s_place.mode > PLACE_MOBILE) memset(&s_place, 0, sizeof s_place);
+    if ((s_place.flags & PLACE_HAS_POS) && !(s_place.flags & PLACE_XY)) {
+        // A latitude and longitude kept by a build before 2026-12-09: wiped (the mode stays).
+        s_place.flags = 0;
+        s_place.x = s_place.y = 0;
+        config_blob_save("place", &s_place, sizeof s_place);
+    }
+    {  // (a build from 2026-12-08 kept the FTM offset in a blob of its own: into the settings, once)
+        int16_t off;
+        if (config_blob_load("ftmcal", &off, sizeof off)) {
+            if (!s_cfg.ftm_offset_cm) { s_cfg.ftm_offset_cm = off; config_save(&s_cfg); }
+            config_blob_erase("ftmcal");
+        }
+    }
+    ftm_self_mode(s_place.mode);
     s_intent = (intent_t)config_load_power();
     awake_led_set(s_cfg.awake_led);
     if (s_reset_reason == ESP_RST_POWERON || s_reset_reason == ESP_RST_BROWNOUT) cell_set(CELL_UNKNOWN);  // (see usb_maybe_no_cell)
@@ -3856,7 +4356,9 @@ void app_main(void)
     pm_init();
     wake_init();
     ble_set_notify_task(xTaskGetCurrentTaskHandle());  // BLE events wake the game loop
+    ftm_set_notify_task(xTaskGetCurrentTaskHandle());  // and ranging results
     ble_set_wakes_reader(wake_log_read);
+    ble_set_usb_reader(usb_debug_read);
     // (BLE and the network start in the loop, once it's on, auto-off or off: see radio_start.)
 
     uint32_t last = now_ms();
@@ -3880,6 +4382,7 @@ void app_main(void)
     ESP_LOGI(TAG, "power choice %s%s, battery %d mV (%s)", INTENT_NAME[s_intent], new_firmware ? ", new firmware" : "",
              s_batt_mv, BATT_LEVEL_NAME[batt_level()]);
     s_pwr = PWR_PEEK;  // nothing set up yet, so the first power_set does it all (quietly: peripherals are off)
+    s_pwr_unset = true;
     if (from_deep) {
         int kind = deep_kind_saved();
         if (kind < 0) kind = s_intent == INTENT_SHIP ? DEEP_SHIP : s_intent == INTENT_ON ? DEEP_DEAD : DEEP_LOW;
@@ -3956,11 +4459,19 @@ void app_main(void)
             int32_t until = (int32_t)((s_flash_until ? s_flash_until : s_next_flash) - t);
             int32_t most = s_flash_until && s_winner >= 0 ? 20 : 1000;  // a won game's flash blinks
             period = busy ? LOOP_MS : until < 1 ? 1 : until > most ? (uint32_t)most : (uint32_t)until;
+            // While a link has events or a page's history to send: about once a connection interval, so its
+            // frames keep going (a pass sends at most one per link; waiting out the second, one a second).
+            int32_t send = mesh_send_in(t);
+            if (send >= 0 && (uint32_t)send < period) period = send < 1 ? 1 : (uint32_t)send;
         } else if (s_pwr != PWR_OFF) period = busy ? LOOP_MS : 20;
         else if (ble_connections() || s_factory_off_at) period = 1000;
         else {
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
+        }
+        if (s_pwr != PWR_OFF) {  // (ranging's next step: its turns keep time)
+            int32_t w = ftm_wake_in(mesh_net_ms64());
+            if (w >= 0 && (uint32_t)w < period) period = w < 1 ? 1 : (uint32_t)w;
         }
         int32_t radio_in = (int32_t)(s_radio_not_before - t);  // (off sleeps long: wake for the radio's start)
         if (!s_radio && !s_radio_block && s_pwr != PWR_PEEK && batt_level() < BATT_DEAD && radio_in >= 0 &&
@@ -3988,7 +4499,6 @@ void app_main(void)
                 boot_skip_press = s_in[IN_BOOT].press_ms;  // that press only stops the clip
             }
             else if (e > 0 && i == IN_BOOT && s_pwr != PWR_OFF) AUDIO_PLAY(SLOT_DIAG, SND_OFF_WARN);
-            if (e > 0 && i == IN_BOOT && on_usb() && s_pwr != PWR_OFF) usb_enum_window(now, USB_BOOT_PRESS_MS);
             if (e < 0 && i == IN_BOOT && s_boot_off_done != s_in[IN_BOOT].press_ms) audio_stop(SLOT_DIAG);
         }
         // BOOT held: "HoLd" / "oFF" with a falling tone, off at 3 s (no need to
@@ -4055,6 +4565,9 @@ void app_main(void)
         if (s_radio) {
             ble_service(now);
             mesh_tick(now);
+            slog_tick(now, mesh_net_ms64(), s_pwr == PWR_ON || s_pwr == PWR_AUTO, batt_level() < BATT_DEAD);
+            scan_trace_drain(mesh_net_ms64());
+            usb_debug_tick(now);
             stats_power(s_pwr == PWR_AUTO ? STATS_AUTO : s_pwr == PWR_OFF ? STATS_OFF : STATS_ON, s_usb_lock_held);
             stats_log(now);
         }
@@ -4087,8 +4600,10 @@ void app_main(void)
                 tl_status(false);
             }
         }
-        if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0) {
+        usb_replug(now);
+        if (s_reboot_at && (int32_t)(now - s_reboot_at) >= 0 && !s_usb_detach_at && !s_usb_attach_at) {
             mesh_flush();
+            slog_flush();
             esp_restart();
         }
         if (s_pwr == PWR_ON) countdown_blips();
@@ -4116,6 +4631,7 @@ void app_main(void)
             if (s_periph_on || s_usb) s_vbus_mv = sense_vbus_mv();
         }
         usb_lock_update(now);
+        serial_cmd_poll(now);
         if (s_pwr == PWR_OFF) power_tick_off(now);
         else if (s_pwr == PWR_AUTO) power_tick_auto(now);
         else power_tick_on(now);
@@ -4160,6 +4676,14 @@ void app_main(void)
                                             (s_pwr_en_level ? DIAG_F_PWREN : 0) | (s_last_sound == now ? DIAG_F_AUDIO : 0) |
                                             (s_radio ? DIAG_F_RADIO : 0) | (s_usb_lock_held ? DIAG_F_USB_LOCK : 0) |
                                             (usb_serial_jtag_is_connected() ? DIAG_F_USB_HOST : 0)));
+        lp_wdt_set(s_pwr != PWR_OFF);
+        if (s_radio && ble_buf_starved(now)) {  // (see ble.c: a pool that empty hasn't come back)
+            ESP_LOGE(TAG, "NimBLE buffers or controller room: none for 30 s (%d links, controller credits %d): restarting",
+                     ble_connections(), ble_acl_credits());
+            diag_ev(DEV_STARVED, (uint8_t)ble_connections(), (uint16_t)ble_acl_credits());
+            vTaskDelay(pdMS_TO_TICKS(50));
+            restart_keeping_game();
+        }
         int test = diag_test_take();
         if (test) diag_test_run(test);
     }

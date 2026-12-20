@@ -10,14 +10,14 @@
   // fav: the team that mostly owns this button. steal: how often the other team's hold succeeds
   // (their other holds give up part way), so each button is mostly one colour over time.
   // Shrine starts near zero and its owner never loses it, so a win shows up within a minute.
-  // Well is in one-timer mode: one shared clock, shown in the owner's box.
-  // links: which other buttons each one hears directly (Well is out at the edge).
+  // Catapult is in one-timer mode: one shared clock, shown in the owner's box.
+  // links: which other buttons each one hears directly (Catapult is out at the edge).
   const DEMOS = [
     { id: 0xB001, name: "Bridge", owner: 0, running: true, time: [512000, 431000], batt: 87, fav: 0, steal: 0.25, direct: true },
     { id: 0xB002, name: "Shrine", owner: 1, running: true, time: [598000, 40000], batt: 64, fav: 1, steal: 0 },
     { id: 0xB003, name: "Gate", owner: -1, running: true, time: [600000, 600000], batt: 92, fav: 1, steal: 0.3, direct: true },
     { id: 0xB004, name: "Tower", owner: 0, running: false, time: [377000, 489000], batt: 41, fav: 0, steal: 0.2 },
-    { id: 0xB005, name: "Well", owner: 1, running: true, time: [375000, 375000], batt: 18, fav: 1, steal: 0.35, mode: MODE_ONE },
+    { id: 0xB005, name: "Catapult", owner: 1, running: true, time: [375000, 375000], batt: 18, fav: 1, steal: 0.35, mode: MODE_ONE, mobile: true },
   ];
   const LINKS = { 0xB001: [0xB002, 0xB003, 0xB004], 0xB002: [0xB001, 0xB003, 0xB004], 0xB003: [0xB001, 0xB002, 0xB004, 0xB005],
                   0xB004: [0xB001, 0xB002, 0xB003, 0xB005], 0xB005: [0xB003, 0xB004] };
@@ -50,11 +50,12 @@
       owner: d.owner, winner: -1, target: d.owner >= 0 ? 1 - d.owner : Math.round(Math.random()), heldMs: 0,
       holdFor: 0, stage: 0, time: d.time.slice(), batt: d.batt, power: 0, wonAt: 0,
     };
-    const sim = { id: d.id, d, cfg, s };
+    const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, x: 0, y: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
     const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
-    const timed = () => cfg.mode !== MODE_TEAMS;
-    const share = t => { if (cfg.mode === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
+    const gm = () => line.id ? MODE_TEAMS : cfg.mode;  // the mode the game runs in (a line: teams-only; the setting stays)
+    const timed = () => gm() !== MODE_TEAMS;
+    const share = t => { if (gm() === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
     log.set(d.id, []);
     const ev = log.get(d.id);
 
@@ -84,10 +85,16 @@
     function snapshot(cause, admin = 0) {
       lg = { owner: s.owner, winner: s.winner, gp: s.gamePaused, running: s.running, power: s.power };
       putEv(EV.SNAP, [cause, s.running | s.gamePaused << 1 | s.wasRunning << 2 | cfg.countUp << 4 | (line.id ? 32 : 0), s.owner & 255,
-        s.winner & 255, ...i32(Math.round(s.time[0])), ...i32(Math.round(s.time[1])), cfg.mode, s.power, 0, 0, 0, 0, ...u16(admin)]);
+        s.winner & 255, ...i32(Math.round(s.time[0])), ...i32(Math.round(s.time[1])), gm(), s.power, 0, 0, 0, 0, ...u16(admin)]);
       putEv(EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
       lineEv();
       status();
+      placeEv();
+    }
+    // Where the map has it (the place event): u8 mode, u8 flags (bit0 a position, bit1 can range, bit2 it's x, y), i32 x, i32 y
+    // (cm from the map's origin), SoftAP MAC.
+    function placeEv() {
+      putEv(EV.PLACE, [sim.place.mode, sim.place.flags | 2, ...i32(sim.place.x), ...i32(sim.place.y), d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40]);
     }
     function watch(admin) {
       if (s.owner !== lg.owner) {
@@ -107,7 +114,7 @@
 
     function reset() {
       Object.assign(s, { running: false, held: false, heldMs: 0, owner: line.id ? line.start - 1 : cfg.initial - 1, winner: -1 });
-      s.time = cfg.mode === MODE_ONE ? [cfg.dur[0], cfg.dur[0]] : cfg.dur.slice();
+      s.time = gm() === MODE_ONE ? [cfg.dur[0], cfg.dur[0]] : cfg.dur.slice();
       s.target = s.owner >= 0 ? 1 - s.owner : Math.round(Math.random());
     }
     function setMode(m) {
@@ -119,7 +126,7 @@
     // An admin action for this button (or every button), as the firmware's on_mesh_ev and handle_op.
     sim.act = (kind, v, admin) => {
       if (sim.asleep) return;
-      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (cfg.mode !== was) reset(); snapshot(3, admin); return; }
+      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (cfg.mode !== was && !line.id) reset(); snapshot(3, admin); return; }
       const op = v.getUint8(0);
       switch (op) {
         case OP.START: s.running = s.winner < 0; s.gamePaused = false; break;
@@ -132,6 +139,8 @@
         case OP.GAME_RESUME: if (s.gamePaused) { s.running = s.wasRunning && s.winner < 0; s.gamePaused = false; } break;
         case OP.POWER_OFF: s.power = 2; s.running = false; break;
         case OP.POWER_ON: s.power = 0; break;
+        case OP.SET_PLACE: { const f = v.getUint8(2) & 5; sim.place = { mode: v.getUint8(1), flags: f & 4 ? f : 0, x: f & 4 ? v.getInt32(3, true) : 0, y: f & 4 ? v.getInt32(7, true) : 0 }; placeEv(); break; }
+        case OP.FTM_OFFSET: cfg.ftmOffset = v.getInt16(1, true) / 100; snapshot(3, admin); break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
         case OP.RESTORE: {  // a rewind: the state as it was, into a game pause
           const w = v.getInt8(2);
@@ -148,15 +157,16 @@
             if (members[k] === d.id) owner = v.getInt8(12 + 3 * k);
           }
           if (members.includes(d.id) && id) {
+            const was = !!line.id;
             if (!line.id) line.prevMode = cfg.mode;
             Object.assign(line, { id, type: v.getUint8(3), ends: v.getUint8(4), retake: v.getUint16(5, true),
               advance: v.getUint16(7, true), members, start: owner === 2 ? 0 : owner >= 0 ? owner + 1 : line.start });
-            setMode(MODE_TEAMS);
+            if (!was && cfg.mode !== MODE_TEAMS) reset();  // (teams-only from now: the game resets, the setting stays)
             if (owner === 2) { s.owner = -1; s.running = false; }
             else if (owner >= 0) { s.owner = owner; s.running = true; }
           } else if (line.id && (!id || line.id === id)) {
             line.id = 0; line.members = [];
-            setMode(line.prevMode);
+            if (cfg.mode !== MODE_TEAMS) reset();  // (back to its own mode, which the line never changed)
           } else break;
           snapshot(4, admin);
           break;
@@ -232,7 +242,7 @@
         const pw = x.level === 4 ? 2 : x.level === 3 ? 3 : 0;  // off, auto-off, on
         const f = (x.usb ? 1 : 0) | (x.level === 2 ? 6 : x.level === 1 ? 4 : 0);
         if (i === 0) {  // its start: a snapshot (and the settings after it)
-          put(x.t, EV.SNAP, [0, 0, s.owner & 255, 0xff, ...i32(s.time[0]), ...i32(s.time[1]), cfg.mode, pw, 0, 0, 0, 0, 0, 0]);
+          put(x.t, EV.SNAP, [0, 0, s.owner & 255, 0xff, ...i32(s.time[0]), ...i32(s.time[1]), gm(), pw, 0, 0, 0, 0, 0, 0]);
           evSnap = evLast;
           put(x.t, EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
         }
@@ -272,6 +282,159 @@
       }
     }
   }
+
+  // Devices heard (design/trackers.md, design/locating.md): a field 100 m across with the buttons on it, and devices
+  // walking about: iTags (every 3.5 s, fixed addresses, each a few dB louder or quieter than the others), phones
+  // (often, with addresses that change every few minutes) and the buttons' own adverts. Each button reports every
+  // second every device it heard (its own index per device, the loudest as a bin, how many adverts) and how much of
+  // the second it was listening, with a name record (address and advert interval) when an index is taken and a few
+  // round the rest each second, as the firmware does. What's heard: path loss (-65 dBm at 1 m, exponent 2.5), a
+  // few dB of scatter, and a body in the way of most adverts from carried things (0-15 dB). The page gets every
+  // button's reports over its active link, as the network would bring them.
+  const POS = { 0xB001: [15, 50], 0xB002: [50, 15], 0xB003: [85, 50], 0xB004: [50, 85], 0xB005: [95, 95] };
+  const rnd = n => Math.floor(Math.random() * n);
+  const addrOf = random => { const a = Array.from({ length: 6 }, () => rnd(256)); if (random) a[5] = a[5] & 0x3f | 0x40; return a; };
+  const ivCode = ms => ms <= 20 ? 1 : Math.min(255, Math.round(1 + Math.log(ms / 20) / Math.log(1.03)));
+  const rssiBin = rssi => { const r = Math.min(100, Math.max(10, -rssi)); return r < 50 ? (r - 10) >> 1 : r <= 86 ? 20 + r - 50 : 57 + ((r - 87) >> 1); };
+  const field = [];
+  for (let i = 0; i < 12; i++) field.push({ addr: addrOf(false), info: 1 << 2, x: rnd(100), y: rnd(100), every: 3500, lvl: (Math.random() - 0.5) * 8, body: true });
+  for (let i = 0; i < 25; i++)
+    field.push({ addr: addrOf(true), info: 1 | (i % 3 ? 3 : 6) << 2, x: rnd(100), y: rnd(100), every: 300, lvl: 0, body: true, rot: 120000 + rnd(180000), born: performance.now() });
+  for (const d of DEMOS) field.push({ addr: [d.id & 255, d.id >> 8, 0x5a, 0xc6, 0x2e, 0x40], info: 2 << 2, x: POS[d.id][0], y: POS[d.id][1], every: 125, lvl: 3, id: d.id });
+  window.demoField = field;  // (for checking the map against where they really are)
+  // One advert from a device as a node hears it: its RSSI, or null (too weak, or lost).
+  function hear1(f, bx, by) {
+    const mu = -65 + f.lvl - 25 * Math.log10(Math.max(0.5, Math.hypot(f.x - bx, f.y - by, 1)));
+    const r = mu + (Math.random() + Math.random() + Math.random() - 1.5) * 6 - (f.body && Math.random() < 0.6 ? Math.random() * 15 : 0);
+    return r < -97 || Math.random() > 0.9 ? null : r;
+  }
+  // The adverts one node hears from one device in a period: [count, loudest] or null.
+  function hear(f, bx, by, cov, ms) {
+    const expect = cov * ms / (f.every + 5), n = Math.floor(expect) + (Math.random() < expect % 1 ? 1 : 0);
+    let c = 0, peak = -200;
+    for (let k = 0; k < n; k++) { const r = hear1(f, bx, by); if (r !== null) { c++; peak = Math.max(peak, r); } }
+    return c ? [c, Math.round(peak)] : null;
+  }
+  const scanQ = [];  // report items, as on the air, for the page: {at, n (a running count), bytes}
+  let scanN = 0;
+  const reporters = new Map(DEMOS.map(d => [d.id, { idx: new Map(), devs: [], seq: rnd(256), rr: 0 }]));
+  const walk = f => {
+    f.dir = (f.dir ?? Math.random() * 6.3) + (Math.random() - 0.5) * 0.8;
+    f.x = Math.min(100, Math.max(0, f.x + Math.cos(f.dir) * 1.5)); f.y = Math.min(100, Math.max(0, f.y + Math.sin(f.dir) * 1.5));
+  };
+  setInterval(() => {
+    const now = performance.now();
+    for (const f of field) {
+      if (f.id) { [f.x, f.y] = POS[f.id]; continue; }
+      walk(f);
+      if (f.rot && now - f.born > f.rot) { f.addr = addrOf(true); f.born = now; }  // a phone's new address: a new device
+    }
+    // This second's adverts from each device (each one an interval plus a random 0-10 ms after the last).
+    for (const f of field) {
+      f.ads = [];
+      if (f.next === undefined) f.next = now - Math.random() * f.every;
+      while (f.next <= now) { if (f.next > now - 1000) f.ads.push(f.next); f.next += f.every + Math.random() * 10; }
+    }
+    for (const d of DEMOS) {
+      // The scan stops for a while now and then (a Coded scan, a connect attempt): adverts then are unknown.
+      const r = reporters.get(d.id), [bx, by] = POS[d.id], names = [], entries = [], cov = 0.85 + Math.random() * 0.15;
+      const stopAt = now - 1000 + Math.random() * 1000 * cov, stopTo = stopAt + (1 - cov) * 1000, listening = t => t < stopAt || t > stopTo;
+      for (const f of field) {
+        if (f.id === d.id) continue;
+        const key = f.addr.join(",");
+        let i = r.idx.get(key), c = 0, peak = -200;
+        const missed = [];
+        for (const t of f.ads) {
+          if (!listening(t)) continue;
+          const x = hear1(f, bx, by);
+          if (x === null) missed.push(t); else { c++; peak = Math.max(peak, x); }
+        }
+        if (c && i === undefined) {
+          i = r.devs.length < 256 ? r.devs.length : r.devs.findIndex(x => now - x.last > 60000);
+          if (i < 0) continue;
+          for (const [k, v] of r.idx) if (v === i) r.idx.delete(k);
+          r.idx.set(key, i);
+          r.devs[i] = { addr: f.addr.slice(), info: f.info, iv: ivCode(f.every + 5), last: now, rssi: -200, loud: 0 };
+          names.push(i);
+        }
+        if (i === undefined) continue;
+        const dv = r.devs[i];
+        if (c) { dv.last = now; dv.rssi = Math.round(peak); dv.loud = 0; entries.push([i, 0x80 | (c > 1 ? 0x40 : 0) | rssiBin(peak)]); continue; }
+        if (now - dv.last > 60000 || !missed.length) continue;
+        // Missed while listening: sent, unless its last was loud (then an error, as the firmware has it). A fast
+        // one counts only when a whole second's adverts (two or more) all failed to come.
+        if (f.every < 1000 && missed.length < 2) continue;
+        if (dv.rssi >= -70) continue;
+        entries.push([i, Math.min(127, missed.length)]);
+      }      // Two more names a second, round the devices heard in the last minute.
+      for (let k = 0, put = 0; k < r.devs.length && put < 2; k++) {
+        r.rr = (r.rr + 1) % r.devs.length;
+        const x = r.devs[r.rr];
+        if (x && now - x.last < 60000 && !names.includes(r.rr)) { names.push(r.rr); put++; }
+      }
+      // Items of 100 bytes at most: header (with the listening %), names, entries as a bitmap or a list, whichever is
+      // shorter (as src/scan.c).
+      const t16 = Math.floor(netMs() / 100) & 0xffff;
+      let body = [], nn = 0, bm = false;
+      const flush = () => {
+        const b = [0, ...u16(d.id), r.seq++ & 255, ...u16(t16), 3 << 5 | nn, Math.round(cov * 100) | (bm ? 128 : 0), ...body];
+        b[0] = b.length - 1;
+        scanQ.push({ at: now, n: ++scanN, bytes: Uint8Array.from(b) });
+        body = []; nn = 0; bm = false;
+      };
+      for (const i of names) { if (8 + body.length + 9 > 100) flush(); body.push(i, r.devs[i].info, ...r.devs[i].addr, r.devs[i].iv); nn++; }
+      entries.sort((a, b) => a[0] - b[0]);
+      const top = entries.length ? entries[entries.length - 1][0] : -1, nb = (top >> 3) + 1, bmLen = 1 + nb + entries.length;
+      if (entries.length && bmLen < 2 * entries.length && 8 + body.length + bmLen <= 100) {
+        const bits = new Array(nb).fill(0);
+        for (const [i] of entries) bits[i >> 3] |= 1 << (i & 7);
+        body.push(nb, ...bits, ...entries.map(e => e[1])); bm = true;
+      } else for (const [i, v] of entries) { if (8 + body.length + 2 > 100) flush(); body.push(i, v); }
+      flush();
+    }
+    while (scanQ.length && now - scanQ[0].at > 10000) scanQ.shift();
+  }, 1000);
+
+  // A made-up stretch of the field for the scan logs: ten minutes, a second at a time, the same for every button,
+  // ending now: the buttons where they are, and 12 iTags walking about (each button's log has what it would hear).
+  let world = null;
+  function makeWorld() {
+    const secs = 600, tags = field.filter(f => f.info >> 2 === 1).map(f => ({ ...f, x: rnd(100), y: rnd(100) }));
+    const btns = field.filter(f => f.id);
+    const at = [];
+    for (let s = 0; s < secs; s++) { tags.forEach(walk); at.push(tags.map(f => [f.x, f.y])); }
+    return { secs, tags, btns, at, t0: Math.round(netMs()) - secs * 1000 };
+  }
+
+  // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Catapult, walking up and down beside the
+  // others) from each fixed one every 5 s, as range items from the initiator; the true distance with a little noise.
+  let lastFull = -1e9, lastMob = -1e9;
+  const rangesKept = new Map();  // "a>b" -> {a, b, cm, at}
+  setInterval(() => {
+    const now = performance.now(), w = POS[0xB005];
+    const k = (Math.sin(now / 20000) + 1) / 2;
+    w[0] = 15 + 70 * k; w[1] = 70;
+    const mob = sims.filter(x => x.place.mode === 2).map(x => x.id), fixed = sims.filter(x => x.place.mode !== 2).map(x => x.id);
+    const full = now - lastFull > 20000, mobile = now - lastMob > 5000;
+    if (!full && !mobile) return;
+    if (full) lastFull = now;
+    if (mobile) lastMob = now;
+    const out = new Map();
+    const pair = (a, b) => {
+      const cm = Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
+      if (!out.has(a)) out.set(a, []);
+      out.get(a).push(...u16(b), ...u16(cm), 6);
+      rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });
+    };
+    if (full) for (let i = 0; i < DEMOS.length; i++) for (let j = i + 1; j < DEMOS.length; j++) pair(DEMOS[i].id, DEMOS[j].id);
+    else for (const m of mob) for (const f of fixed) pair(f, m);
+    const t16 = Math.floor(netMs() / 100) & 0xffff;
+    for (const [a, body] of out) {
+      const r = reporters.get(a), b = [0, ...u16(a), r.seq++ & 255, ...u16(t16), 1 << 5, ...body];
+      b[0] = b.length - 1;
+      scanQ.push({ at: now, n: ++scanN, bytes: Uint8Array.from(b) });
+    }
+  }, 500);
 
   // A simulated direct connection to one of the buttons: its network characteristic sends the network's
   // events to an active page, heartbeats to a passive one.
@@ -316,6 +479,28 @@
             for (const [o] of log) evPos.set(o, evHave.get(o) || 0);
             evReady = true;
           }
+        } else if (typeof F_SLOGREQ !== "undefined" && type === F_SLOGREQ) {  // (slog.js loads after this)
+          // A made-up scan log (src/slog.c): a few sectors of seconds with this button's devices in them.
+          if (!demoLog) demoLog = makeLog(sim.id);
+          const op = v.getUint8(6), i32le = x => [x & 255, x >> 8 & 255, x >> 16 & 255, x >>> 24];
+          if (op === 0) namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([0, ...i32le(1), ...i32le(1), ...i32le(demoLog.length), ...u16(demoLog.length), ...i32le(0x200000)]) });
+          else {
+            const after = v.getUint32(7, true), s = demoLog[after];
+            if (!s) namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([3]) });
+            else {
+              for (let o = 0; o < s.length; o += 200) namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([1, ...i32le(after + 1), ...u16(o), ...s.subarray(o, o + 200)]) });
+              namesQ.push({ type: F_SLOG, bytes: Uint8Array.from([2, ...i32le(after + 1), ...u16(s.length)]) });
+            }
+          }
+        } else if (type === F_RANGEREQ) {
+          const now = performance.now(), e = [...rangesKept.values()].flatMap(r => [...u16(r.a), ...u16(r.b), ...u16(r.cm), 6, ...u16(Math.round((now - r.at) / 1000))]);
+          for (let k = 0; k < e.length; k += 9 * 20) namesQ.push({ type: F_RANGES, bytes: Uint8Array.from(e.slice(k, k + 9 * 20)) });
+        } else if (type === F_NAMEREQ) {
+          // Every button's names, as the button the page is linked to has them from the reports.
+          for (const [id, r] of reporters) {
+            const recs = r.devs.flatMap((x, i) => x ? [i, x.info, ...x.addr, x.iv] : []);
+            for (let k = 0; k < recs.length; k += 9 * 20) namesQ.push({ type: F_NAMES2, bytes: Uint8Array.from([...u16(id), ...recs.slice(k, k + 9 * 20)]) });
+          }
         } else if (type === F_LOGREQ) {
           const from = v.getUint32(6, true);
           for (const [o, list] of log) evPos.set(o, from === 1 ? 0 : snapBefore(list, from || Infinity));
@@ -327,6 +512,37 @@
     // inside 32 bits, so the low bits are the whole time).
     const evHave = new Map(), evPos = new Map();
     let evReady = false;
+    const namesQ = [];
+    let demoLog = null;
+    // Sectors as the firmware writes them (src/slog.c): header, TIME, SLOT records (with the advert interval), then
+    // SEC records: what this button hears of the made-up ten minutes (makeWorld).
+    function makeLog(id) {
+      if (!world) world = makeWorld();
+      const out = [], devs = [...world.tags, ...world.btns.filter(f => f.id !== id)], [bx, by] = POS[id];
+      let b = null, k = 0;
+      const start = t => {
+        if (b) out.push(Uint8Array.from(b));
+        b = [0x53, 0x4c, 0x47, 0x31, ++k, 0, 0, 0, 1, 0, 0, 0, ...u16(id), 1, 0];
+        b.push(1, 12, ...new Uint8Array(new BigInt64Array([BigInt(t)]).buffer), 0, 0, 0, 0);
+        devs.forEach((f, s) => {
+          const nm = f.id ? [] : [0x69, 0x54, 0x41, 0x47];
+          b.push(3, 12 + nm.length, s, f.info, ...f.addr, 0, 0, nm.length, ...nm, ivCode(f.every + 5));
+        });
+      };
+      for (let sec = 0; sec < world.secs; sec++) {
+        const t = world.t0 + sec * 1000;
+        if (!b || b.length > 3900) start(t);
+        world.tags.forEach((f, j) => { f.x = world.at[sec][j][0]; f.y = world.at[sec][j][1]; });
+        const cov = 0.85 + Math.random() * 0.15, heard = [];
+        devs.forEach((f, s) => { const h = hear(f, bx, by, cov, 1000); if (h) heard.push([s, rssiBin(h[1]) << 2 | (h[0] >= 5 ? 3 : h[0] >= 3 ? 2 : h[0] - 1)]); });
+        const nb = heard.length ? (heard[heard.length - 1][0] >> 3) + 1 : 0, bm = new Array(nb).fill(0);
+        for (const [s] of heard) bm[s >> 3] |= 1 << (s & 7);
+        b.push(2, 2 + nb + heard.length, Math.round(cov * 100), nb, ...bm, ...heard.map(h => h[1]));
+      }
+      out.push(Uint8Array.from(b));
+      return out;
+    }
+    let scanAt = 0;  // the last report item sent (by its running count)
     const snapBefore = (list, t) => {  // just before the latest snapshot at or before t (or the first)
       const snaps = list.filter(e => e.type === EV.SNAP);
       const s = snaps.filter(e => e.t <= t).pop() || snaps[0];
@@ -389,6 +605,23 @@
           }
           net.notify(f);
         }
+        const send = (type, parts) => {
+          const [f, dv] = frame(type, parts.reduce((n, p) => n + p.length, 0));
+          dv.setUint32(2, netMs() >>> 0, true);
+          let o = 6;
+          for (const p of parts) { f.set(p, o); o += p.length; }
+          net.notify(f);
+        };
+        while (namesQ.length) { const q = namesQ.shift(); send(q.type, [q.bytes]); }
+        let parts = [], n = 0;
+        for (const q of scanQ) {
+          if (q.n <= scanAt) continue;
+          if (n + q.bytes.length > 238) { send(F_SCAN, parts); parts = []; n = 0; }
+          parts.push(q.bytes); n += q.bytes.length; scanAt = q.n;
+        }
+        if (parts.length) send(F_SCAN, parts);
+      } else {
+        scanAt = scanN;  // (a passive link gets none; made active, it starts from now)
       }
       if (now - lastHb > 1000) {
         lastHb = now;

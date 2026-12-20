@@ -30,3 +30,6 @@ dumps/
 /audio/tests/
 # Windows folder settings
 desktop.ini
+
+# Visual Studio workspace state (holds absolute paths)
+.vs/

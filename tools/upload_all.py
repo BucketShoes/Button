@@ -6,8 +6,9 @@
 # devices are never touched.
 #
 # Boards can be plugged in one at a time: after each upload it looks again, and once nothing is left
-# it waits WAIT_S for one more to appear before finishing. A board is known by its USB serial number
-# (its MAC), so one that comes back after its reset isn't written twice. A port that has gone by the
+# it waits WAIT_S for one more to appear before finishing (any key in its terminal finishes at once).
+# A board is known by its USB serial number (its MAC), so one that comes back after its reset isn't
+# written twice. A port that has gone by the
 # time its turn comes is skipped and listed at the end, not counted as a failure.
 #
 #   pio run -e button -t upload_all            (or Project Tasks > Custom > Upload All in VS Code)
@@ -15,6 +16,10 @@
 #
 # Each board gets exactly what the normal Upload writes (bootloader, partition table, app, and the
 # audio partition per custom_audio, see audio_flash.py).
+#
+# The flash log: the upload command (the normal Upload's and each of Upload All's) runs through
+# tools/flash_logged.py, which logs every attempt, written or failed, with what was written, to
+# %USERPROFILE%\button\flash-log.csv (see there).
 Import("env")  # noqa: F821  (provided by PlatformIO)
 
 import os
@@ -23,7 +28,7 @@ import subprocess
 import time
 
 ESPRESSIF_VID = 0x303A
-WAIT_S = 20.0  # after the last upload, how long to wait for another board to appear
+WAIT_S = 30.0  # after the last upload, how long to wait for another board to appear
 
 
 def ports(min_com):
@@ -37,6 +42,19 @@ def ports(min_com):
     return [p for _, p in sorted(out, key=lambda x: x[0])]
 
 
+def key_pressed():
+    # A key in the terminal (Windows console, which VS Code's task terminal is). Elsewhere: never.
+    try:
+        import msvcrt
+    except ImportError:
+        return False
+    hit = False
+    while msvcrt.kbhit():
+        msvcrt.getwch()
+        hit = True
+    return hit
+
+
 def upload_all(source, target, env):
     min_com = int(env.GetProjectOption("custom_upload_all_min", "12"))
     dry = os.environ.get("UPLOAD_ALL_DRY") == "1"
@@ -46,10 +64,14 @@ def upload_all(source, target, env):
     while True:
         todo = [p for p in ports(min_com) if key(p) not in done]
         if not todo:
-            # Nothing left: give a board being plugged in a moment to appear.
+            # Nothing left: give a board being plugged in a moment to appear (a key ends the wait).
+            print("\nWaiting %d s for another board (press any key to finish now)..." % WAIT_S, flush=True)
+            key_pressed()  # (keys pressed during the uploads don't count)
             t = time.time() + WAIT_S
             while not todo and time.time() < t:
                 time.sleep(0.2)
+                if key_pressed():
+                    break
                 todo = [p for p in ports(min_com) if key(p) not in done]
             if not todo:
                 break
@@ -61,7 +83,7 @@ def upload_all(source, target, env):
             gone.append(name)
             continue
         e = env.Clone()
-        e.Replace(UPLOAD_PORT=p.device)
+        e.Replace(UPLOAD_PORT=p.device, UPLOAD_HOW="upload_all")
         cmd = e.subst("$UPLOADCMD", source=source, target=target)
         print("\n=== %s ===\n%s" % (name, cmd))
         if dry:
@@ -84,6 +106,13 @@ def upload_all(source, target, env):
 
 # The app, and the bootloader and partition table the upload command also writes (so a clean build works).
 deps = ["$BUILD_DIR/${PROGNAME}.bin"] + [img for _, img in env.get("FLASH_EXTRA_IMAGES", [])]  # noqa: F821
+
+# Every upload through the flash log (the command and its exit code are esptool's).
+env.Replace(  # noqa: F821
+    UPLOAD_HOW="upload",
+    UPLOADCMD='"$PYTHONEXE" "%s" $UPLOAD_HOW "$BUILD_DIR" -- ' % os.path.join(env.subst("$PROJECT_DIR"), "tools", "flash_logged.py")  # noqa: F821
+    + env.get("UPLOADCMD", ""),  # noqa: F821
+)
 
 env.AddCustomTarget(  # noqa: F821
     name="upload_all",

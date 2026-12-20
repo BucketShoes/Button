@@ -20,7 +20,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Early concept notes | [design/design-notes.md](design/design-notes.md) |
 | BLE network design | [design/ble-network.md](design/ble-network.md) |
 | Power states, battery, sleep, faults | [design/power-lifecycle.md](design/power-lifecycle.md) |
-| Start-up fault investigation | [design/startup-fault-investigation-notes.md](design/startup-fault-investigation-notes.md) |
+| Start-up fault investigation | [design/notes/startup-fault-investigation-notes.md](design/notes/startup-fault-investigation-notes.md) |
 | Sound synthesis and output | [design/audio.md](design/audio.md) |
 | Lines and the event timeline | [design/lines-timeline.md](design/lines-timeline.md) |
 | All state as events (built) | [design/event-sync.md](design/event-sync.md) |
@@ -84,7 +84,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **Holds:** power state model; battery levels; overdischarge and USB; idle times; open power work; wake behaviour; radio-start faults; fault records.
 - **New notes:** state changes in *States*; thresholds or the estimator in *Battery levels*; radio-start handling in *Radio-start faults*; stored records in the fault-list section.
 
-### design/startup-fault-investigation-notes.md
+### design/notes/startup-fault-investigation-notes.md
 - **Kind:** investigation log for the start-up fault (a switched-off button stops responding or loops).
 - **Holds:** units and how to read their logs; open items; results; analysis; ideas.
 - `design/startup-fault-logs/` holds raw dumps and decoded logs. It has no Markdown files, so none are indexed there.

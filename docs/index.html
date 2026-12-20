@@ -44,13 +44,46 @@
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .map-svg { width: 100%; height: 60vh; display: block; background: #1a2a1a; touch-action: none; border-radius: 6px; }
+  .map-svg .mnode circle, .map-svg .mnode rect, .map-svg .mnode path { fill: #fd4; stroke: #000; stroke-width: 1.5; }
+  .map-svg .mnode.noftm circle, .map-svg .mnode.noftm rect, .map-svg .mnode.noftm path { stroke-dasharray: 3 2; }
+  .map-svg .mnode.sel circle, .map-svg .mnode.sel rect, .map-svg .mnode.sel path { stroke: #fff; stroke-width: 3; }
+  .map-svg text { fill: #fff; font-size: 12px; paint-order: stroke; stroke: #000; stroke-width: 3px; }
+  .map-svg .mnode { cursor: grab; }
+  .map-svg .mrange { stroke: rgba(255, 255, 255, .45); stroke-width: 1.5; }
+  .map-svg .mrange.bad { stroke: #f55; }
+  .map-svg .mdev { stroke: #000; stroke-width: 1; opacity: .85; }
+  .map-svg .mdevl { font-size: 10px; pointer-events: none; }
+  .map-svg .mdevg { cursor: pointer; }
+  .map-svg .mdevg circle.mhit { fill: transparent; stroke: none; }
+  .map-svg .mdevg.sel .mdev { stroke: #fff; stroke-width: 2.5; }
+  .map-svg .mblob { opacity: .25; stroke: none; pointer-events: none; }
+  .map-svg .mblob90 { opacity: .12; stroke: none; pointer-events: none; }
+  .map-svg .mline { pointer-events: none; stroke-linecap: round; }
+  .map-svg .mmiss { fill: none; stroke: #f84; stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+  .map-svg .mhair { pointer-events: none; stroke-width: 1.2; }
+  .map-svg .mstub { pointer-events: none; stroke: #f84; stroke-width: 1.5; }
+  .map-svg .mring2 { stroke-width: 2.5; fill: none; }
+  .map-svg .mbar line { stroke: #fff; stroke-width: 2; }
+  .map-svg .mnode circle.mhit { fill: transparent; stroke: none; }
+  .map-svg .mme, .map-svg image, .map-svg .mbar { pointer-events: none; }
+  .map-svg .mnode circle.mring { fill: none; stroke: #0008; stroke-width: 4; }
+  .map-svg .mme .mdot { fill: #39f; stroke: #fff; stroke-width: 2; }
+  .map-svg .mme .macc { fill: #39f2; stroke: #39f6; stroke-width: 1; }
+  .map-svg .mme .mcone { fill: #39f8; }
+  .dev-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
+  .dev-list .dv { padding: 3px 0; border-bottom: 1px solid rgba(128, 128, 128, .2); }
+  .dev-list .dk { font-weight: 600; }
+  .dev-list .near { font-weight: 600; }
   .tl-grid { display: grid; grid-template-columns: 84px 1fr; margin: 6px 0; }
   .tl-names { overflow: hidden; }
   .tl-nm { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
   .tl-scroll { overflow-x: auto; overflow-y: hidden; }
   .tl-svg { display: block; cursor: crosshair; }
   .tl-ax { fill: var(--muted); font-size: 10px; }
+  .tl-ax.tl-day { fill: var(--text); font-weight: 600; }
   .tl-grid-l { stroke: var(--line); stroke-width: 1; }
+  .tl-grid-l.tl-day { stroke: var(--muted); }
   .tl-mk { fill: var(--text); font-size: 12px; }
   .tl-won { opacity: .65; }
   .tl-range { fill: #ffffff30; }
@@ -89,7 +122,7 @@
   .lines li { margin: 3px 0; }
   .lines .warn { color: var(--bad); }
   .lines input[type=number] { width: 4.5em; }
-  .grid input.num:not([type=checkbox]) { width: 5em; }  /* (beats the grid's 100 %) */
+  .grid input.num:not([type=checkbox]), .grid .unit select { width: 5em; }  /* (beats the grid's 100 %) */
   .unit { white-space: nowrap; }
   .grid .span { grid-column: 1 / -1; }
   .lines ol { list-style: none; margin-left: 0; }
@@ -149,6 +182,8 @@
   .ovr { display: contents; }
   h3.sect { font-size: 14px; color: var(--muted); font-weight: 600; margin: 18px 0 0; text-transform: uppercase; letter-spacing: .5px; }
   details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
+  details details { border-top: none; border-left: 2px solid var(--line); margin: 8px 0 8px 2px; padding: 0 0 0 12px; }
+  details details > summary { font-size: 14px; }
   summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
   .grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 10px; align-items: center; margin: 8px 0; }
   .grid label { color: var(--muted); }
@@ -157,6 +192,9 @@
   .grid > * { min-width: 0; }
   .grid select, .grid input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
   .row select { min-width: 0; max-width: 100%; }
+  .row.mo { flex-wrap: nowrap; gap: 4px; }
+  .row.mo button { padding: 6px 9px; white-space: nowrap; }
+  summary .info { margin-left: 8px; padding: 0 6px; font-size: 15px; line-height: 1.2; background: none; border: none; color: var(--accent); }
   footer { text-align: center; padding: 24px 16px 40px; color: var(--muted); }
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
@@ -171,8 +209,7 @@
 </header>
 <main>
   <div id="unsupported">
-    This browser can't use Bluetooth. Use Chrome on Android, or Chrome / Edge on a computer.
-    (On iPhone, Safari and Chrome can't; a Web Bluetooth browser such as Bluefy may work.)
+    Your browser can't use Bluetooth. For Android use Chrome; For iPhone/iPad use Bluefy; For macOS or Windows use Chrome or Edge.
   </div>
   <div class="row">
     <button id="add" class="primary">+ Connect a button</button>
@@ -218,11 +255,105 @@
         (about 13 s) and they become a line, numbered in the order shown here; a button held to the reset alone leaves its
         line. Four taps on a button shows its line and place.</p>
     </details>
+    <details id="map-d">
+      <summary>Map <span id="map-count" class="note"></span></summary>
+      <div class="row">
+        <button id="map-sat">Satellite: off</button>
+        <button id="map-fit">Fit</button>
+        <button id="map-rot" title="Turn the unlocked nodes 15° (distances alone can't tell which way round it is)">Turn</button>
+        <button id="map-flip" title="Mirror the unlocked nodes (distances alone can't tell a layout from its mirror image)">Flip</button>
+        <button id="map-save" title="Save where the unlocked nodes are now, as where they start next time">Save layout</button>
+        <button id="map-cal" title="Put all the nodes in a pile (within about a metre of each other), then press: they range each other, and each one's own FTM offset (often tens of metres) is worked out and kept on it">Calibrate</button>
+        <button id="map-free" title="Unlock every locked node (they keep where they are as a start, and move to fit again)">Free all</button>
+      </div>
+      <div class="row">
+        <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
+        <select id="map-look" title="Dots: each device at its likeliest place, shaped like its uncertainty. Hairy dots: with a short fading line towards each node that heard it lately. Blobs: where half the chance is. Locators: the selected device's lines all the way to the nodes, and its chance shaded"><option value="dots">Dots</option><option value="hairy">Hairy dots</option><option value="blobs">Blobs</option><option value="locators">Locators</option></select>
+      </div>
+      <svg id="map-svg" class="map-svg"></svg>
+      <div id="map-sel"></div>
+      <div class="row">
+        <label title="Taken off every FTM range, for every pair alike, as well as each node's own offset (Calibrate, kept on each node). Kept only in this browser.">Range offset (all) <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
+      </div>
+      <div id="map-origin" class="note"></div>
+      <div class="row mo" id="map-o">
+        <button data-o="w" title="Move the origin west (about 185 m here)">◀</button><button data-o="n" title="North (about 220 m)">▲</button><button data-o="s" title="South">▼</button><button data-o="e" title="East">▶</button>
+        <button data-o="here" title="Work the origin out from your location (asks for it) and the nodes' places">My location</button>
+        <button data-o="field" title="The game field's origin">Field</button></div>
+      <details id="loc-d">
+        <summary>Placing devices</summary>
+        <div class="row" id="loc-set"></div>
+        <div class="row">
+          <button id="loc-def">Defaults</button>
+          <button id="loc-sack" title="All the trackers in a sack beside a node, shaken about for 2 minutes: each one's own level (louder or quieter than the rest) is kept in this browser">Calibrate trackers</button>
+          <button id="loc-lvclear" class="danger">Forget trackers' levels</button>
+        </div>
+        <div class="row">
+          <label>Replay: <input type="file" id="loc-file" multiple accept=".bin"></label> <span id="loc-span" class="note"></span>
+        </div>
+        <div class="row">
+          <label>from <input id="loc-from" type="number" class="num" value="0" style="width:4em"> min</label>
+          <label>for <input id="loc-len" type="number" class="num" value="10" style="width:4em"> min</label>
+          <button id="loc-run">Replay</button>
+          <button id="loc-fit" title="Fits the field's 1 m level and exponent, and each node's own offset, from the buttons' adverts to each other at the distances the map has between them; then replays with and without">Fit the field from the buttons</button>
+        </div>
+        <div id="loc-out" class="note"></div>
+        <p class="note">Each device's place comes from every node's readings, and from the adverts a listening node
+          should have heard and didn't (design/locating.md in the repository). Settings and the trackers' levels are kept
+          in this browser. Replay takes scan logs or a page recording, puts the nodes where the map has them now, and
+          measures how well the buttons' own adverts are placed. Runs only while the map is open.</p>
+      </details>
+      <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
+        each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
+        ones (a chest, a flag) follow quickly. Distances can't tell a layout from its mirror image, or which way is north,
+        so turn and flip it until it matches, or drag a node that's folded the wrong way across and the layout carries on
+        from there. To fix the layout to the ground, lock two or three nodes from a node's buttons: where it is on the map,
+        or at your position while you stand by it. Devices are drawn near the nodes that hear them loudly and kept
+        away from those that should hear them and don't (Placing devices, below): rough, and only as good as the nodes' places. Calibrate takes out each
+        node's own FTM offset: put them all in a pile first. Nodes are filled with their owner's colour (light grey uncaptured), with a ring filling round one that's being
+        taken. The blue dot is you, with the way you face, when the browser allows the location (it's only asked for
+        by Satellite, Lock at my position and My location). Satellite imagery: Esri (needs internet).</p>
+      <p class="note">Where the map is on the earth: the nodes keep their places only as distances from an origin that
+        this phone keeps (so no button, log or timeline holds a location). Near the game field it's the field's own;
+        elsewhere it's a point on a grid of about 220 m, worked out from your location and the nodes when you first
+        connect after 4 hours. If the nodes sit on the wrong ground in the satellite view, step the origin with the
+        arrows: each step is obviously right or wrong.</p>
+    </details>
+    <details id="logs-d">
+      <summary>Logs</summary>
+      <div class="row">
+        <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
+        <span id="rec-size" class="note"></span>
+      </div>
+      <div class="row">
+        <button id="rec-save">Save recording</button>
+        <button id="rec-clear" class="danger">Clear recording</button>
+        <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
+      </div>
+      <p class="note">Each button's own scan log (what it heard, second by second, its FTM ranges and links) is
+        downloaded from its Advanced section, over a direct connection. A downloaded file is turned into two CSV files
+        here (readings, and the rest).</p>
+    </details>
+    <details id="dev-d">
+      <summary>Devices heard <span id="dev-count" class="note"></span></summary>
+      <div class="row">
+        <select id="dev-kind">
+          <option value="">All kinds</option><option value="1">iTags</option><option value="2">Buttons</option>
+          <option value="3,4,5,6">Phones and the like</option><option value="0,7">Others</option>
+        </select>
+        <label><input type="checkbox" id="dev-gone"> Show gone</label>
+      </div>
+      <div id="dev-list" class="dev-list"></div>
+      <p class="note">What each button hears over Bluetooth (trackers, phones, headphones, other buttons), live: each
+        device's strongest signal on each button that hears it, in dBm (closer to 0 is nearer), strongest first, with how
+        long ago where it's more than a few seconds. "×" means it advertised more than once in a period (an iTag does
+        for a while after its button is pressed). A button's last reading of a device it no longer hears is kept, with
+        its age. Phones change their address every 15 minutes or so, so one phone shows up as a new device each time.
+        Scanning is set in each button's settings.</p>
+    </details>
     <details id="tl-d">
       <summary>Timeline <span id="tl-count" class="note"></span></summary>
       <div class="row">
-        <button id="tl-hour">Get the last hour</button>
-        <button id="tl-all">Get everything</button>
         <button id="tl-clear" class="danger">Clear</button>
       </div>
       <div id="tl-view"></div>
@@ -232,11 +363,17 @@
       </details>
       <details id="tl-list-d">
         <summary>Event list</summary>
+        <div class="row">
+          <button id="tl-export">Export…</button>
+          <button id="tl-import">Import…</button>
+          <input id="tl-import-f" type="file" accept=".json,application/json" hidden>
+        </div>
         <div id="tl-list" class="tl-list"></div>
       </details>
-      <p class="note">Every button keeps every button's events, so the one you're connected to gives the whole game.
-        Events come in live while you watch; after a gap, the rest since each button's latest snapshot. "Get" asks for older
-        ones. Kept on this phone until cleared. Newest first; the latest 300 are shown.</p>
+      <p class="note">Every button keeps every button's events (about two days of them), so the one you're connected to
+        gives the whole game. The current state comes first; older events follow by themselves, newest first, and after a
+        gap the page gets what it missed. Kept on this phone until cleared: Export saves them to a file, Import adds a
+        file's back in. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
   <h3 class="sect" id="det-title" hidden>Each button</h3>
@@ -316,6 +453,14 @@
         <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
         <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
+        <label title="Listens for Bluetooth devices (trackers, phones, headphones, other buttons) while on or auto-off. Uses more battery: the radio receives nearly all the time.">Scan for devices</label><input type="checkbox" class="f-scan">
+        <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
+        <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
+        <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
+        <label title="Keeps the switched power rails (PWR_EN) on while on or auto-off, as USB does, instead of switching them on for each auto-off display flash. Each switch-on is a current step that browned out one button; held on, the dark displays and LEDs draw a little all the time. Off with a dead battery.">Power rails held on</label><input type="checkbox" class="f-pwrhold">
+        <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
+        <label title="Wi-Fi transmit power for ranging (default 8.5 dBm). These are the radio's only steps. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><select class="f-txdbm"><option value="2">2</option><option value="5">5</option><option value="7">7</option><option value="8.5">8.5</option><option value="11">11</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16.5">16.5</option><option value="18">18</option><option value="20">20</option></select> dBm</span>
+        <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
         that doesn't capture flips the team for the next press. Durations take effect at
@@ -328,6 +473,14 @@
           <button data-op="save" class="primary">Save</button>
           <button data-op="copyall">Copy to all</button>
           <button data-op="factory" class="danger">Defaults</button>
+        </span>
+      </div>
+      <div class="row lab">
+        <span class="muted rl">Scan log:</span>
+        <span class="btns">
+          <button data-op="slogdl" title="What it has heard, second by second, and its FTM ranges and links (only over a direct connection: a few minutes for a full log)">Download</button>
+          <button data-op="slogerase" class="danger" title="Start its scan log again (before a game)">Erase</button>
+          <span class="slog-st note"></span>
         </span>
       </div>
       <div class="row lab">
@@ -356,10 +509,10 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 5, CONFIG_LEN = 46, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 8, CONFIG_LEN = 51, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
-             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21 };
+             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25 };
 const POWER = ["on", "peek", "off", "auto-off"];  // state byte: 3 = auto-off (dark, still in the game and the network)
 const RESET_REASON = { 1: "power-on", 2: "reset pin", 3: "software", 4: "crash", 5: "watchdog", 6: "watchdog", 7: "watchdog",
                        8: "woke from off", 9: "BROWN-OUT", 11: "USB", 12: "JTAG", 14: "power glitch", 15: "CPU lockup" };
@@ -625,13 +778,16 @@ const lines = {
     this.render();
   },
 };
-// Version 5; version 4 (still in older logs, and from buttons not yet updated) is read too.
+// Version 8 (7 with the Wi-Fi power on the end; 7 is 6 with the FTM offset; 6 is 5 with the scan settings); 4 to 7
+// (still in older logs, and from buttons not yet updated) are read too.
+const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, 7: 50, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
 function parseConfig(dv) {
   const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
   for (let i = o[2]; i < o[2] + 16; i++) { const c = dv.getUint8(i); if (!c) break; name.push(c); }
   const col = o => "#" + [0, 1, 2].map(i => dv.getUint8(o + i).toString(16).padStart(2, "0")).join("");
-  const f = dv.getUint8(3);  // version 5: bit0 count up, 1 show numbers, 2-3 owner after reset, 4-5 first capture, 6 awake LED
+  const f = dv.getUint8(3);  // version 5: bit0 count up, 1 show numbers, 2-3 owner after reset, 4-5 first capture, 6 awake LED,
+                             // 7 Wi-Fi station kept on (debug)
   return {
     version: dv.getUint8(0), mode: dv.getUint8(1), soundSet: dv.getUint8(2),
     countUp: v4 ? dv.getUint8(3) : f & 1, show: v4 ? dv.getUint8(4) : f >> 1 & 1,
@@ -642,8 +798,18 @@ function parseConfig(dv) {
     name: new TextDecoder().decode(new Uint8Array(name)),
     // minutes: half the LEDs, dim, auto-off, off (0 = never)
     idle: [0, 1, 2, 3].map(i => v4 ? dv.getUint8(o[3] + i) : dv.getUint16(o[3] + 2 * i, true)),
+    // bit0 scan for devices, bit1 send them to the network, bit2 range (FTM), bit3 light sleep allowed while on (0: stays
+    // awake); how often, in 100 ms (before version 6: the defaults)
+    scan: dv.getUint8(0) >= 6 ? dv.getUint8(46) : 7, reportDs: dv.getUint8(0) >= 6 ? dv.getUint8(47) || 10 : 10,
+    // this node's own FTM offset, metres (version 7; the page takes it off every range the node is in)
+    ftmOffset: dv.getUint8(0) >= 7 ? dv.getInt16(48, true) / 100 : 0,
+    // Wi-Fi transmit power, dBm (version 8, kept in 0.25 dBm as one of the radio's steps; before: 8.5)
+    txDbm: dv.getUint8(0) >= 8 ? txStep(dv.getUint8(50) / 4) : 8.5,
   };
 }
+// The Wi-Fi power steps the radio has (dBm): a value is taken down to one, as the button does.
+const TX_STEPS = [2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20];
+const txStep = d => TX_STEPS.filter(s => s <= d).pop() ?? TX_STEPS[0];
 function encodeConfig(c) {
   const b = new ArrayBuffer(CONFIG_LEN), dv = new DataView(b);
   dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet);
@@ -654,12 +820,15 @@ function encodeConfig(c) {
   const name = new TextEncoder().encode(c.name).slice(0, 15);
   new Uint8Array(b, 22, 16).set(name);
   (c.idle || [11, 31, 61, 121]).forEach((m, i) => dv.setUint16(38 + 2 * i, m, true));
+  dv.setUint8(46, c.scan ?? 7); dv.setUint8(47, c.reportDs || 10);
+  dv.setInt16(48, Math.round(Math.max(-327, Math.min(327, c.ftmOffset || 0)) * 100), true);
+  dv.setUint8(50, Math.round(txStep(c.txDbm ?? 8.5) * 4));
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
   const bytes = [op];
   for (const [t, v] of parts) {
-    const n = { u8: 1, i8: 1, u16: 2, i32: 4, u32: 4 }[t];
+    const n = { u8: 1, i8: 1, u16: 2, i16: 2, i32: 4, u32: 4 }[t];
     for (let i = 0; i < n; i++) bytes.push((v >> (8 * i)) & 0xff);
   }
   return new Uint8Array(bytes);
@@ -692,10 +861,11 @@ const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 // walking out of its range. What an admin does is an event too, from this page's own origin: sent through the
 // active link and passed on like any other, so it can't be lost or happen twice.
 const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6;
+const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_NAMES2 = 15, F_BACKFILL = 16;  // devices heard (design/trackers.md); 8 (mute) is between buttons
 const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
 const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
-             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17, CONFIRM: 18 };
+             JUMP: 11, STAGE: 12, SETTINGS: 13, LINE: 14, STATUS: 15, ACTION: 16, PROPOSE: 17, CONFIRM: 18, PLACE: 19 };
 const SNAP_CAUSE = ["start", "every 30 min", "reset", "settings", "line", "hold to pause", "rewind", "page"];
 const SNAP_ADMIN = 7;
 const STAGE_NAME = ["", "capture point", "pause", "reset", "power off"];
@@ -709,6 +879,8 @@ const ADMIN_RESEND_MS = 2000;  // this page's events not back from the network y
 const RECENT_MS = 2 * 3600e3;  // a button not reachable now is shown only if it logged something this recently
 const FRAME_MAX = 180;
 const newer32 = (a, b) => ((a - b) | 0) > 0;
+// A JUMP event's size, ms: u32, or u64 when it doesn't fit (from 2026-12-20). (A Number: exact to 2^53 ms, about 285,000 years.)
+const jumpMs = d => { const w = k => (d[k] | d[k + 1] << 8 | d[k + 2] << 16) + d[k + 3] * 2 ** 24; return d.length >= 8 ? w(0) + w(4) * 2 ** 32 : w(0); };
 const hex4 = n => n.toString(16).toUpperCase().padStart(4, "0");
 
 const buttons = new Map();  // node id -> Btn (every button heard of, directly or not)
@@ -766,7 +938,10 @@ const net = {
   // that haven't come back yet.
   sendSummary(link) {
     timeline.sendSummary(link);
+    timeline.histStart(link);
     admin.send(true);
+    devices.askNames(link);
+    if (typeof map !== "undefined") map.askRanges(link);  // (map.js may still be loading: a reconnect at start)
   },
 
   onItems(dv) {
@@ -862,11 +1037,29 @@ function frame(type, bodyLen) {
 // ---- the timeline: every button's events ------------------------------------------------
 // The buttons keep everyone's events in a flash log and pass them on in order. Live ones arrive as items
 // (stream 4); after a gap, the button this page is connected to sends what this page doesn't have, from
-// each button's latest snapshot (the whole game state, its settings, line and status) on. Older ones on
-// request. Kept in localStorage. Times are network ms: a snapshot carries all of it, other events the low
-// 32 bits, placed from the one before them from the same origin. Everything shown about a button comes from
-// replaying its events (TL.replay).
-const TL_KEY = "timeline-v2", TL_MAX_PER_BUTTON = 6000;
+// each button's latest snapshot (the whole game state, its settings, line and status) on, so the page shows the
+// current state at once. Older ones come behind them, newest first (timeline.hist). Times are network ms: a
+// snapshot carries all of it, other events the low 32 bits, placed from the one before them from the same origin.
+// Everything shown about a button comes from replaying its events (TL.replay).
+// Kept in IndexedDB (database "timeline", store "ev": per origin, [t, type, Uint8Array] in time order), up to
+// TL_MAX_PER_BUTTON a button. Until 2026-12-17 it was one localStorage item (6000 events a button); that copy is
+// merged in once and left where it is (TL_MOVED_KEY), so an older page still shows what it had.
+const TL_KEY = "timeline-v2", TL_MOVED_KEY = "timeline-v2-moved", TL_COMPLETE_KEY = "timeline-complete";
+const TL_DB = "timeline", TL_MAX_PER_BUTTON = 50000;
+function tlDb() {
+  return tlDb.p ??= new Promise((ok, fail) => {
+    const r = indexedDB.open(TL_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("ev");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
+// Sorted, one per time, the cap applied (the oldest go).
+function tlMerge(a, b) {
+  const all = a.concat(b).sort((x, y) => x.t - y.t).filter((e, i, l) => !i || l[i - 1].t !== e.t);
+  if (all.length > TL_MAX_PER_BUTTON) all.splice(0, all.length - TL_MAX_PER_BUTTON);
+  return all;
+}
 const timeline = {
   ev: new Map(),   // origin -> [{t, type, d: Uint8Array}], in time order
   ctx: new Map(),  // origin -> time of the last event received (places the next one)
@@ -874,26 +1067,77 @@ const timeline = {
   fresh: new Set(),   // origins heard of from the network in this session (not just from storage)
   dirty: new Set(),   // origins with new events since they were last replayed
   replays: new Map(), // origin -> TL.replay(...)
+  unsaved: new Set(), // origins with changes not yet in the store
+  saveErr: "",        // the last save's failure, shown by the count ("" once one works)
 
-  load() {
+  // What's kept, merged with anything that came in meanwhile (and the old localStorage copy, once).
+  async load() {
+    try { this.complete = +localStorage.getItem(TL_COMPLETE_KEY) || 0; } catch {}
+    const got = new Map();
     try {
-      const j = JSON.parse(localStorage.getItem(TL_KEY) || "null");
-      if (!j) return;
-      for (const [o, list] of Object.entries(j)) {
-        this.ev.set(+o, list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) })));
-        this.dirty.add(+o);
-      }
-      for (const [o, list] of this.ev) if (list.some(e => this.isAdminEv(e))) this.admins.add(o);
-    } catch (e) { console.warn("timeline:", e); }
+      const db = await tlDb();
+      await new Promise((ok, fail) => {
+        const r = db.transaction("ev").objectStore("ev").openCursor();
+        r.onsuccess = () => {
+          const c = r.result;
+          if (!c) return ok();
+          got.set(+c.key, c.value.map(([t, type, d]) => ({ t, type, d: d instanceof Uint8Array ? d : Uint8Array.from(d) })));
+          c.continue();
+        };
+        r.onerror = () => fail(r.error);
+      });
+    } catch (e) { this.saveErr = "can't open the store: " + (e && e.message); console.warn("timeline:", e); }
+    let old = null;
+    try { if (!localStorage.getItem(TL_MOVED_KEY)) old = JSON.parse(localStorage.getItem(TL_KEY) || "null"); }
+    catch (e) { console.warn("timeline (localStorage copy):", e); }
+    if (old) for (const [o, list] of Object.entries(old)) {
+      got.set(+o, (got.get(+o) || []).concat(list.map(([t, type, d]) => ({ t, type, d: Uint8Array.from(d) }))));
+      this.unsaved.add(+o);
+    }
+    for (const [o, list] of got) {
+      const mine = this.ev.get(o) || [];
+      const all = tlMerge(list, mine);
+      this.ev.set(o, all);
+      this.dirty.add(o);
+      if (mine.length) this.unsaved.add(o);
+      if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
+    }
+    this.loaded = true;
+    await this.save();
+    if (old && !this.saveErr) try { localStorage.setItem(TL_MOVED_KEY, "1"); } catch {}
+    this.changed();
   },
   saveSoon() {
     if (this.saveTimer || !this.persist) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      const j = {};
-      for (const [o, list] of this.ev) j[o] = list.map(e => [e.t, e.type, [...e.d]]);
-      try { localStorage.setItem(TL_KEY, JSON.stringify(j)); } catch (e) { console.warn("timeline save:", e.message); }
-    }, 2000);
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.save(); }, 2000);
+  },
+  // The origins changed since the last save (and how far the copy is complete, once they're in).
+  async save() {
+    if (!this.persist || !this.loaded) return;
+    const os = [...this.unsaved];
+    this.unsaved.clear();
+    try {
+      if (os.length) {
+        const db = await tlDb();
+        await new Promise((ok, fail) => {
+          const tx = db.transaction("ev", "readwrite"), st = tx.objectStore("ev");
+          for (const o of os) {
+            const l = this.ev.get(o);
+            if (l && l.length) st.put(l.map(e => [e.t, e.type, e.d]), o);
+            else st.delete(o);
+          }
+          tx.oncomplete = ok;
+          tx.onerror = tx.onabort = () => fail(tx.error);
+        });
+      }
+      localStorage.setItem(TL_COMPLETE_KEY, String(this.complete));
+      if (this.saveErr) { this.saveErr = ""; this.render(); }
+    } catch (e) {
+      for (const o of os) this.unsaved.add(o);
+      this.saveErr = (e && e.message) || String(e);
+      console.warn("timeline save:", e);
+      this.render();
+    }
   },
   newest(o) { const l = this.ev.get(o); return l && l.length ? l[l.length - 1].t : 0; },
   newestAll() { let n = 0; for (const l of this.ev.values()) if (l.length && l[l.length - 1].t > n) n = l[l.length - 1].t; return n; },
@@ -903,14 +1147,15 @@ const timeline = {
   insert(origin, t, type, d) {
     let list = this.ev.get(origin);
     if (!list) this.ev.set(origin, list = []);
-    let i = list.length;
-    while (i > 0 && list[i - 1].t > t) i--;
-    if (i > 0 && list[i - 1].t === t) return false;  // have it
+    let lo = 0, hi = list.length;  // (the first one later than t: older ones come in by the history, far back)
+    while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].t > t) hi = m; else lo = m + 1; }
+    if (lo > 0 && list[lo - 1].t === t) return false;  // have it
     const e = { t, type, d };
-    list.splice(i, 0, e);
+    list.splice(lo, 0, e);
     if (list.length > TL_MAX_PER_BUTTON) list.splice(0, list.length - TL_MAX_PER_BUTTON);
     if (this.isAdminEv(e)) this.admins.add(origin);
     this.dirty.add(origin);
+    this.unsaved.add(origin);
     this.saveSoon();
     this.changed();
     return true;
@@ -934,6 +1179,7 @@ const timeline = {
     this.fresh.add(origin);
     if (origin === net.origin) admin.back(t);
     this.insert(origin, t, type, new Uint8Array(p.buffer, p.byteOffset + off, p.byteLength - off).slice());
+    if (this.hist && this.hist.from === null) this.histNext();  // (waiting for network time: it's known now)
   },
   // This page's own event, shown before it's back from the network.
   addOwn(t, type, body) { this.insert(net.origin, t, type, body.slice()); },
@@ -953,9 +1199,12 @@ const timeline = {
     reach.update();
     for (const [o, r] of this.replays) {
       let b = buttons.get(o);
-      if (!b && this.fresh.has(o) && (reach.has(o) || TL.nowPos() - r.last < RECENT_MS)) b = new Btn(o);
+      if (!b && (reach.has(o) || (this.fresh.has(o) && TL.nowPos() - r.last < RECENT_MS))) b = new Btn(o);
       if (b) b.fromReplay(r);
     }
+    // Reachable now (linked directly, or in a linked one's latest links) but nothing of its own heard yet: listed
+    // anyway, waiting for its events, so the list shows the network as soon as it's known.
+    for (const o of reach.set) if (!buttons.has(o) && !this.admins.has(o)) new Btn(o);
     lines.changed();
   },
 
@@ -976,22 +1225,115 @@ const timeline = {
       i += n; first = false;
     } while (i < all.length);
   },
-  // Older events: from msAgo back (0: everything the button has).
-  request(msAgo) {
-    const link = net.active && net.active.up ? net.active : null;
-    if (!link || net.now() === null) return alert("Not connected to any button.");
-    const [f, dv] = frame(F_LOGREQ, 4);
-    dv.setUint32(6, msAgo ? (net.now() - msAgo) >>> 0 || 2 : 1, true);
-    this.ctx.clear();
-    link.write(f).catch(e => alert("That didn't reach the button: " + e.message));
+  // Older events, behind the live ones (which start at each button's latest snapshot), newest first: the last
+  // hour, then the 2 h before that, 4 h, and so on, one window at a time from the active link, each when the one
+  // before is done, back to where this page's copy is already complete (`complete`), or to the start of the
+  // button's log (it says when there's nothing older), so tonight's events come first and older days last. The
+  // button sends them only while the link is idle. Asked for whenever a link becomes the active one, once network
+  // time is known; only from a button that says it serves them (firmware from 2026-12-17). Complete: up to a minute
+  // before now while a finished history's link is still the active one and up (saved with the events), so a page
+  // away for hours gets what it missed. Cut off part-way: the next link starts again from now.
+  complete: 0,
+  hist: null,  // { link, from, to, span, last } (from null: not asked yet)
+  histStart(link) {
+    link.complete = false;
+    this.hist = link.servesHist ? { link, from: null, to: null, span: 3600e3, last: false } : null;
+    this.histNext();
+  },
+  histNext() {
+    const h = this.hist, now = net.now64();
+    if (!h || now === null) return;  // (network time not known yet: the tick tries again)
+    if (!h.link.up || net.active !== h.link) { this.hist = null; this.render(); return; }
+    if (h.from === null) h.to = now;
+    else { h.to = h.from; h.span *= 2; }
+    h.from = h.to - h.span;
+    if (this.complete && h.from <= this.complete) { h.from = this.complete; h.last = true; }
+    let from = h.from >>> 0;
+    if (now - h.from > 20 * 864e5) { from = 1; h.last = true; }  // (beyond what the button places: all that's left)
+    else if (from <= 1) from = 2;
+    const [f, dv] = frame(F_BACKFILL, 8);
+    dv.setUint32(6, from, true);
+    dv.setUint32(10, h.to >>> 0, true);
+    h.link.write(f).catch(e => console.warn("history:", e.message));
+    this.render();
+  },
+  // The active link's window ended: 255 done (older: it holds more before it), 254 stopped.
+  onBackfill(link, v, older) {
+    const h = this.hist;
+    if (!h || h.link !== link || h.from === null) return;  // (none asked for on this link)
+    if (v === 255 && !h.last && older) return this.histNext();
+    this.hist = null;
+    if (v === 255) { link.complete = true; this.keepComplete(); }
+    this.render();
+  },
+  // Every 10 s: the history waiting for network time, or cut off; and the copy complete up to now.
+  keepComplete() {
+    const h = this.hist;
+    if (h && h.from === null) this.histNext();
+    else if (h && (!h.link.up || net.active !== h.link)) { this.hist = null; this.render(); }
+    const l = net.active, now = net.now64();
+    if (l && l.up && l.complete && now !== null && now - 60e3 > this.complete) { this.complete = now - 60e3; this.saveSoon(); }
+  },
+  histText() {
+    const h = this.hist;
+    if (!h || h.from === null) return "";
+    const now = net.now64(), d = new Date(Date.now() - ((now ?? h.from) - h.from));
+    const same = d.toDateString() === new Date().toDateString();
+    return ` getting older ones: back to ${same ? "" : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + " "}` +
+      d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   },
   clear() {
     this.ev.clear();
     this.ctx.clear();
     this.replays.clear();
     this.admins.clear();
-    try { localStorage.removeItem(TL_KEY); } catch {}
+    this.unsaved.clear();
+    this.complete = 0;
+    try { localStorage.setItem(TL_COMPLETE_KEY, "0"); localStorage.setItem(TL_MOVED_KEY, "1"); } catch {}
+    tlDb().then(db => db.transaction("ev", "readwrite").objectStore("ev").clear()).catch(e => console.warn("timeline clear:", e));
+    if (net.active && net.active.up) this.histStart(net.active);  // (everything the button holds, again)
     this.render();
+  },
+  // A file of everything kept (to keep it somewhere other than this phone), and one read back in (merged).
+  exportFile() {
+    const ev = {};
+    let n = 0;
+    for (const [o, l] of this.ev) {
+      ev[o] = l.map(e => [e.t, e.type, [...e.d].map(b => b.toString(16).padStart(2, "0")).join("")]);
+      n += l.length;
+    }
+    const blob = new Blob([JSON.stringify({ format: "capture-buttons-timeline", version: 1, exported: new Date().toISOString(), ev })],
+      { type: "application/json" });
+    const a = document.createElement("a"), t = new Date();
+    a.href = URL.createObjectURL(blob);
+    a.download = `timeline-${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}-` +
+      `${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return n;
+  },
+  async importFile(file) {
+    const j = JSON.parse(await file.text());
+    if (!j || j.format !== "capture-buttons-timeline" || !j.ev) throw new Error("not a timeline file from this page");
+    let added = 0;
+    for (const [k, list] of Object.entries(j.ev)) {
+      const o = +k, mine = this.ev.get(o) || [];
+      if (!Number.isInteger(o) || !Array.isArray(list)) continue;
+      const theirs = list.filter(x => Array.isArray(x) && Number.isFinite(x[0]) && Number.isInteger(x[1]) && typeof x[2] === "string")
+        .map(([t, type, hex]) => ({ t, type, d: Uint8Array.from(hex.match(/../g) || [], b => parseInt(b, 16)) }));
+      const all = tlMerge(mine, theirs);
+      if (all.length === mine.length) continue;
+      added += all.length - mine.length;
+      this.ev.set(o, all);
+      this.dirty.add(o);
+      this.unsaved.add(o);
+      if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
+    }
+    this.saveSoon();
+    this.changed();
+    return added;
   },
 
   // ---- text for the event list
@@ -1024,15 +1366,16 @@ const timeline = {
         (n >= 4 ? RESULT_NAME[u8(3)] || u8(3) : ["nothing", "captured", "paused", "reset", "power off"][u8(2)] || "");
       case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
       case EV.BOOT: return `started (${RESET_REASON[u8(0)] || "reset " + u8(0)})`;
-      case EV.JUMP: return `network time jumped ${(d.getUint32(0, true) / 1000).toFixed(1)} s`;
+      case EV.JUMP: return `network time jumped ${(jumpMs(e.d) / 1000).toFixed(1)} s`;
       case EV.SETTINGS: {
-        if (n < CONFIG_LEN || (u8(0) !== CONFIG_VERSION && u8(0) !== 4)) return "settings";
+        if (!configOk(e.d)) return "settings";
         const c = parseConfig(d);
         return `settings: ${["teams only", "one timer", "two timers"][c.mode] || "mode " + c.mode}, hold ${(c.holdMs / 1000).toFixed(1)} s`;
       }
       case EV.LINE: { const l = parseLine(e.d, origin); return l.id ? `in line ${lineNo(l.id)}: #${l.index} of ${l.n}` : "not in a line"; }
       case EV.PROPOSE: return `forming a line: proposes line ${lineNo(u16(0))} of ${u8(2)}`;
       case EV.CONFIRM: return `line ${lineNo(u16(0))} confirmed: ${u8(2)} buttons, final`;
+      case EV.PLACE: return `map: ${["free", "locked", "mobile"][u8(0)] || "?"}${u8(1) & 1 ? ` at ${(d.getInt32(2, true) / 1e7).toFixed(6)}, ${(d.getInt32(6, true) / 1e7).toFixed(6)}` : ""}${u8(1) & 2 ? "" : ", doesn't range"}`;
       case EV.STATUS: {
         const s = TL.parseStatus(e.d);
         return `status: battery ${s.batt}%${s.usb ? ", USB" : ""}${s.battLow ? ", low" : ""}${s.dimmed ? ", dimmed" : ""}, ` +
@@ -1050,7 +1393,8 @@ const timeline = {
     const box = document.getElementById("tl-list");
     let count = 0;
     for (const list of this.ev.values()) count += list.length;
-    document.getElementById("tl-count").textContent = count ? `(${count} events)` : "";
+    document.getElementById("tl-count").textContent = (count ? `(${count} events)` : "") + this.histText() +
+      (this.saveErr ? ` not saved on this phone: ${this.saveErr}` : "");
     if (!box || !document.getElementById("tl-d").open || !document.getElementById("tl-list-d").open) return;
     const all = [];
     for (const [o, list] of this.ev) for (const e of list) all.push([o, e]);
@@ -1084,7 +1428,7 @@ const TL = (() => {
       if (cut && !(e.type === EV.SNAP && e.d[0] === 0)) { j = 0; cut = false; }
       at[i] = e.t + j;
       if (cut) { j = 0; cut = false; }
-      if (e.type === EV.JUMP) j += u32(e.d, 0);
+      if (e.type === EV.JUMP) j += jumpMs(e.d);
       if (e.type === EV.BOOT && e.d[0] === 1) cut = true;  // a power-on start (and its snapshot just before)
     }
     return at;
@@ -1129,7 +1473,7 @@ const TL = (() => {
           const stamp = u32(d, 14), age = ((e.t >>> 0) - stamp) | 0;
           s = { at: p, run: !!(d[1] & 1), gp: !!(d[1] & 2), was: !!(d[1] & 4), up: !!(d[1] & 16), line: !!(d[1] & 32),
                 owner: i8(d, 2), winner: i8(d, 3), clk: [i32(d, 4), i32(d, 8)], mode: d[12], power: d[13],
-                owned: stamp && age >= 0 ? age : null };
+                owned: stamp && age >= 0 ? age : null, set: s ? s.set : undefined };  // (set: the mode setting)
           const k = { 2: "reset", 3: "settings", 4: "line", 6: "rewind" }[d[0]];
           if (k) marks.push({ p, k });
           break;
@@ -1159,12 +1503,15 @@ const TL = (() => {
           }
           break;
         case EV.SETTINGS:
-          if (d.length >= CONFIG_LEN && (d[0] === CONFIG_VERSION || d[0] === 4)) {
+          if (configOk(d)) {
             cfg = parseConfig(new DataView(d.buffer, d.byteOffset, d.byteLength));
-            if (s) { s.mode = cfg.mode; s.up = !!cfg.countUp; }
+            // The mode setting, and the mode the game ran in: teams-only in a line (from 2026-12-20 a line leaves the
+            // setting as it is; before, it set it to teams-only, so both read the same).
+            if (s) { s.set = cfg.mode; s.mode = s.line ? MODE_TEAMS : cfg.mode; s.up = !!cfg.countUp; }
           }
           break;
-        case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line }); if (s) s.line = !!line.id; break;
+        case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line });
+          if (s) { s.line = !!line.id; if (s.set !== undefined) s.mode = s.line ? MODE_TEAMS : s.set; } break;
         case EV.STATUS: status = { p, ...parseStatus(d) }; batt.push(status); break;
       }
       if (s) states.push({ p, s: { ...s, clk: s.clk.slice() } });
@@ -1211,6 +1558,178 @@ const reach = {
   },
   has(id) { return this.set.has(id); },
 };
+
+// ---- devices heard (design/trackers.md, design/locating.md) ---------------------------------
+// Every scanning button gives each device it hears an index of its own (0-255) and reports, each period, every
+// device it heard (index, loudest, how many adverts) and how much of the period it was listening; the address and
+// the device's advert interval come in a name record when the index is taken, and now and then after. Reports
+// aren't events: they come in live on the active link and aren't kept. A device is matched across buttons by its
+// address. Each period's report is also kept for the map's locating (takeObs), until it takes them.
+const DEV_KIND = ["", "iTag", "button", "Apple", "Samsung", "Microsoft", "Google", "named"];
+// The entries of a hits item (kind 3, src/scan.h) from p to end: [[index, value]], from a list (index, value) or a
+// bitmap (u8 nb, nb bytes, then a value per index with news, in order).
+function hitsEntries(dv, p, end, bitmap) {
+  const out = [];
+  if (!bitmap) { for (; p + 2 <= end; p += 2) out.push([dv.getUint8(p), dv.getUint8(p + 1)]); return out; }
+  if (p >= end) return out;
+  const nb = dv.getUint8(p);
+  let v = p + 1 + nb;
+  for (let i = 0; i < nb * 8 && v < end; i++) if (dv.getUint8(p + 1 + (i >> 3)) & 1 << (i & 7)) out.push([i, dv.getUint8(v++)]);
+  return out;
+}
+const DEV_GONE_MS = 60000;  // a device none of the buttons has heard for this long is hidden (unless "Show gone")
+const devices = {
+  origins: new Map(),  // origin -> { names: Map(idx -> {key, info, iv (ms, 0: not known)}), vals: Map(idx -> {dbm (null: gone), multi, t}) }
+  askedAt: 0,
+  obs: new Map(),  // "origin/time" -> {node, t, cov (0-1, null: an older button's, not known), period (s), heard: [[key, dbm, count, iv ms, kind]],
+                   //   miss: [[key, adverts missed, iv ms, kind]], explicit (the button says hits and misses: no entry is no news)}
+  // An address as people write it: on the air (and in the records) it's the other way round.
+  key: (b, o) => [5, 4, 3, 2, 1, 0].map(k => b.getUint8(o + k).toString(16).toUpperCase().padStart(2, "0")).join(":"),
+  org(origin) {
+    let r = this.origins.get(origin);
+    if (!r) this.origins.set(origin, r = { names: new Map(), vals: new Map() });
+    return r;
+  },
+  name(r, dv, o, len) {  // a name record: u8 index, u8 info, u8[6] address (and u8 interval, in 9-byte records)
+    const idx = dv.getUint8(o), info = dv.getUint8(o + 1), key = this.key(dv, o + 2), had = r.names.get(idx);
+    if (had && had.key !== key) r.vals.delete(idx);  // the index went to another device
+    const iv = len === 9 ? Locate.ivMs(dv.getUint8(o + 8)) : had && had.key === key ? had.iv : 0;
+    r.names.set(idx, { key, info, iv });
+  },
+  ob(origin, t16, cov) {
+    const k = `${origin}/${t16}`;
+    let o = this.obs.get(k);
+    if (!o) {
+      const b = buttons.get(origin), period = b && b.cfg && b.cfg.reportDs ? b.cfg.reportDs / 10 : 1;
+      this.obs.set(k, o = { node: origin, t: performance.now(), cov, period, heard: [], miss: [], explicit: false });
+    }
+    return o;
+  },
+  // The periods' reports since last asked (an origin's period can come in more than one item: they're merged).
+  takeObs() {
+    const out = [...this.obs.values()];
+    this.obs.clear();
+    return out;
+  },
+  onScan(dv) {
+    const nowDs = net.now() === null ? null : Math.floor(net.now() / 100) & 0xffff, t0 = performance.now();
+    let unknown = false;
+    for (let o = 6; o < dv.byteLength;) {
+      const n = 1 + dv.getUint8(o);
+      if (n < 7 || o + n > dv.byteLength) break;
+      const origin = dv.getUint16(o + 1, true), r = this.org(origin), names = dv.getUint8(o + 6) & 31, kind = dv.getUint8(o + 6) >> 5;
+      let age = nowDs === null ? 0 : ((nowDs - dv.getUint16(o + 4, true)) & 0xffff) * 100;
+      if (age > 60000) age = 0;  // (clocks not agreed yet)
+      if (kind === 1) { map.onRangeItem(origin, dv, o + 7, o + n, age); o += n; continue; }  // FTM ranges (map.js)
+      if (kind !== 0 && kind !== 2 && kind !== 3) { o += n; continue; }
+      const t16 = dv.getUint16(o + 4, true);
+      if (kind === 3) {  // devices with news: heard, or due adverts missed while listening (src/scan.h)
+        if (n < 8) { o += n; continue; }
+        const b7 = dv.getUint8(o + 7), ob = this.ob(origin, t16, Math.min(100, b7 & 127) / 100);
+        ob.explicit = true;
+        let p = o + 8;
+        for (let k = 0; k < names && p + 9 <= o + n; k++, p += 9) this.name(r, dv, p, 9);
+        for (const [idx, v] of hitsEntries(dv, p, o + n, !!(b7 & 128))) {
+          const nm = r.names.get(idx), at = t0 - age;
+          if (v & 128) {
+            const dbm = Locate.binDbm(v & 63);
+            r.vals.set(idx, { dbm, multi: !!(v & 64), t: at });
+            if (nm) ob.heard.push([nm.key, dbm, v & 64 ? 1 : 0, nm.iv, nm.info >> 2]);
+          } else {
+            const had = r.vals.get(idx);
+            r.vals.set(idx, had ? { ...had, missAt: at } : { dbm: null, multi: false, t: at, missAt: at });
+            if (nm) ob.miss.push([nm.key, v & 127, nm.iv, nm.info >> 2]);
+          }
+          if (!nm) unknown = true;
+        }
+        o += n;
+        continue;
+      }
+      if (kind === 2) {  // every device heard this period: u8 listening %, 9-byte names, entries (bin << 2 | count)
+        if (n < 8) { o += n; continue; }
+        const ob = this.ob(origin, t16, Math.min(100, dv.getUint8(o + 7)) / 100);
+        let p = o + 8;
+        for (let k = 0; k < names && p + 9 <= o + n; k++, p += 9) this.name(r, dv, p, 9);
+        for (; p + 2 <= o + n; p += 2) {
+          const idx = dv.getUint8(p), v = dv.getUint8(p + 1), dbm = Locate.binDbm(v >> 2), nm = r.names.get(idx);
+          r.vals.set(idx, { dbm, multi: (v & 3) > 0, t: t0 - age });
+          if (!nm) { unknown = true; continue; }
+          ob.heard.push([nm.key, dbm, v & 3, nm.iv, nm.info >> 2]);
+        }
+        o += n;
+        continue;
+      }
+      // An older button's (before 2026-12-09): only what changed, with no listening time.
+      const ob = this.ob(origin, t16, null);
+      let p = o + 7;
+      for (let k = 0; k < names && p + 8 <= o + n; k++, p += 8) this.name(r, dv, p, 8);
+      for (; p + 2 <= o + n; p += 2) {
+        const idx = dv.getUint8(p), v = dv.getUint8(p + 1), nm = r.names.get(idx);
+        r.vals.set(idx, { dbm: v ? -(v & 127) : null, multi: !!(v & 128), t: t0 - age });
+        if (!nm) { unknown = true; continue; }
+        if (v) ob.heard.push([nm.key, -(v & 127), v & 128 ? 1 : 0, 0, nm.info >> 2]);
+      }
+      o += n;
+    }
+    // Indexes from before this page came: the button it's linked to has the names it's seen (its own, and those in
+    // the others' reports).
+    if (unknown && t0 - this.askedAt > 15000 && net.active) this.askNames(net.active);
+  },
+  onNames(dv, len) {  // F_NAMES (8-byte records, older buttons) or F_NAMES2 (9, with the interval)
+    if (dv.byteLength < 8) return;
+    const r = this.org(dv.getUint16(6, true));
+    for (let o = 8; o + len <= dv.byteLength; o += len) this.name(r, dv, o, len);
+  },
+  askNames(link) {
+    this.askedAt = performance.now();
+    const [f] = frame(F_NAMEREQ, 0);
+    link.write(f).catch(() => {});
+  },
+  // Rows: one per address, with what each button last had of it.
+  rows() {
+    const by = new Map(), now = performance.now();
+    for (const [origin, r] of this.origins) {
+      for (const [idx, v] of r.vals) {
+        const nm = r.names.get(idx), key = nm ? nm.key : `${hex4(origin)}#${idx}`;
+        let row = by.get(key);
+        if (!row) by.set(key, row = { key, info: nm ? nm.info : null, seen: [] });
+        if (nm && row.info === null) row.info = nm.info;
+        row.seen.push({ origin, ...v, age: now - v.t });
+      }
+    }
+    for (const row of by.values()) {
+      row.seen.sort((a, b) => (b.dbm ?? -999) - (a.dbm ?? -999) || a.age - b.age);
+      row.best = row.seen.find(s => s.dbm !== null);
+      row.live = row.seen.some(s => s.dbm !== null && s.age < DEV_GONE_MS);
+    }
+    return [...by.values()];
+  },
+  render() {
+    const rows = this.rows(), live = rows.filter(r => r.live);
+    const kinds = live.reduce((m, r) => (m[r.info >> 2] = (m[r.info >> 2] || 0) + 1, m), {});
+    document.getElementById("dev-count").textContent = rows.length
+      ? `${live.length} now${kinds[1] ? `, ${kinds[1]} iTag${kinds[1] > 1 ? "s" : ""}` : ""}` : "";
+    if (!document.getElementById("dev-d").open) return;
+    const want = document.getElementById("dev-kind").value, gone = document.getElementById("dev-gone").checked;
+    const show = rows.filter(r => (gone || r.live) && (!want || want.split(",").includes(String(r.info === null ? 0 : r.info >> 2))))
+      .sort((a, b) => b.live - a.live || (b.best ? b.best.dbm : -999) - (a.best ? a.best.dbm : -999));
+    const bname = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
+    const ago = ms => ms < 3000 ? "" : ms < 120000 ? ` ${Math.round(ms / 1000)} s` : ` ${Math.round(ms / 60000)} min`;
+    const html = show.slice(0, 300).map(r => {
+      const kind = r.info === null ? "?" : DEV_KIND[r.info >> 2] || "", kb = r.info !== null && r.info >> 2 === 2;
+      // A button's own advert: its node id is the address's last two bytes.
+      const label = kb ? `button ${escHtml(bname(parseInt(r.key.slice(12, 14) + r.key.slice(15), 16)))}` : escHtml(kind);
+      // (A miss after its last reading: "missed", and how long ago.)
+      const seen = r.seen.map(s => `<span class="${s === r.best ? "near" : ""}">${escHtml(bname(s.origin))} ${s.dbm === null ? (s.missAt ? "" : "gone") : s.dbm}${s.multi ? "×" : ""}<span class="note">${ago(s.age)}</span>${s.missAt && s.missAt >= s.t ? `<span class="note"> missed${ago(performance.now() - s.missAt)}</span>` : ""}</span>`).join(" · ");
+      return `<div class="dv${r.live ? "" : " muted"}"><span class="dk">${label}</span> <code>${escHtml(r.key)}</code><br>${seen}</div>`;
+    }).join("") || `<p class="note">${net.up().length ? "Nothing heard yet." : "Not connected."}</p>`;
+    const el = document.getElementById("dev-list");
+    if (el.innerHTML !== html) el.innerHTML = html;
+  },
+};
+setInterval(() => devices.render(), 1000);
+for (const id of ["dev-d", "dev-kind", "dev-gone"])
+  document.getElementById(id).addEventListener(id === "dev-d" ? "toggle" : "change", () => devices.render());
 
 const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
@@ -1286,14 +1805,37 @@ class Link {
     if (dv.getUint8(0) !== FRAME_VERSION) { this.version = dv.getUint8(0); return; }  // (firmware for another page version)
     this.version = 0;
     this.lastRx = performance.now();
+    if (typeof rec !== "undefined") rec.add(this, dv);
     if (this === net.active) net.clock(dv.getUint32(2, true));
     else if (net.off === null) net.clock(dv.getUint32(2, true));
     switch (dv.getUint8(1)) {
       case F_HELLO:
-        if (dv.byteLength >= 10 && dv.getUint8(8) === K_BUTTON) this.nodeId = dv.getUint16(6, true);
+        if (dv.byteLength >= 10 && dv.getUint8(8) === K_BUTTON) {
+          this.nodeId = dv.getUint16(6, true);
+          const serves = !!(dv.getUint8(9) & 2);  // (it serves the older events: timeline.hist)
+          if (serves && !this.servesHist && net.active === this && !timeline.hist) { this.servesHist = true; timeline.histStart(this); }
+          this.servesHist = serves;
+          timeline.changed();
+        }
         break;
       case F_ITEMS:
         if (this === net.active) net.onItems(dv);
+        break;
+      case F_SCAN:
+        if (this === net.active) devices.onScan(dv);
+        break;
+      case F_NAMES:
+      case F_NAMES2:
+        if (this === net.active) devices.onNames(dv, dv.getUint8(1) === F_NAMES2 ? 9 : 8);
+        break;
+      case F_RANGES:
+        if (this === net.active) map.onRanges(dv);
+        break;
+      case F_SLOG:
+        slog.onFrame(this, dv);
+        break;
+      case F_BACKFILL:
+        if (dv.byteLength >= 7) timeline.onBackfill(this, dv.getUint8(6), dv.byteLength >= 8 && dv.getUint8(7) === 1);
         break;
     }
   }
@@ -1400,6 +1942,8 @@ class Btn {
   }
   link() { return [...net.links].find(l => l.nodeId === this.id) || null; }
   label() { return (this.cfg && this.cfg.name) || `Button-${hex4(this.id)}`; }
+  // The mode its game runs in: its mode setting, except in a line, which is teams-only (the setting stays as it is).
+  gameMode() { return this.line && this.line.id ? MODE_TEAMS : this.cfg.mode; }
   // Reachable now (directly, or in a reachable button's links), and its state known.
   live() { return !!(this.state && net.up().length && reach.has(this.id)); }
   // How long ago it last logged anything (ms).
@@ -1434,7 +1978,7 @@ class Btn {
     const p = TL.nowPos(), g = { ...r.states[r.states.length - 1].s }, c = this.cfg;
     g.clk = g.clk.slice();
     TL.run(g, p);
-    if (c && g.up) for (const t of [0, 1]) { const dur = c.dur[c.mode === MODE_ONE ? 0 : t]; if (dur) g.clk[t] = Math.min(g.clk[t], dur); }
+    if (c && g.up) for (const t of [0, 1]) { const dur = c.dur[this.gameMode() === MODE_ONE ? 0 : t]; if (dur) g.clk[t] = Math.min(g.clk[t], dur); }
     const st = r.status || { usb: false, dimmed: false, sparse: false, battLow: false, batt: "?", battMv: 0, vsys: 0, vbus: 0,
                              awakePm: 0, conns: 0, neighbours: [] };
     const h = r.hold && r.hold.b === null ? r.hold : null;
@@ -1487,6 +2031,8 @@ class Btn {
         case "pause": return this.send(OP.PAUSE);
         case "reset": if (confirm(`Reset ${this.label()}?`)) this.send(OP.RESET); return;
         case "identify": return this.send(OP.IDENTIFY, ["u16", 3000]);
+        case "slogdl": return slog.download(this);
+        case "slogerase": return slog.erase(this);
         case "play": return this.send(OP.PLAY_SOUND, ["u8", +$(e, ".sound").value]);
         case "stopsound": return this.send(OP.STOP_SOUND);
         case "save": return this.saveSettings();
@@ -1543,8 +2089,8 @@ class Btn {
   buildClocks() {
     const box = $(this.el, ".clocks"), c = this.cfg;
     // One timer: a single shared clock (the button keeps it in both slots; slot 0 is used here).
-    const teams = c.mode === MODE_TWO ? [0, 1] : c.mode === MODE_ONE ? [0] : [];
-    const key = c.mode + c.colour.join();
+    const m = this.gameMode(), teams = m === MODE_TWO ? [0, 1] : m === MODE_ONE ? [0] : [];
+    const key = m + c.colour.join();
     if (box.dataset.key === key) return;
     box.dataset.key = key;
     box.className = "clocks" + (teams.length === 1 ? " one" : "");
@@ -1580,6 +2126,14 @@ class Btn {
     $(e, ".f-sounds").value = c.soundSet;
     $(e, ".f-led").value = Math.round(c.ledLevel / 2.55);
     $(e, ".f-awake").checked = c.awake;
+    $(e, ".f-scan").checked = !!(c.scan & 1);
+    $(e, ".f-report").checked = !!(c.scan & 2);
+    $(e, ".f-ftm").checked = !!(c.scan & 4);
+    $(e, ".f-stay").checked = !(c.scan & 8);
+    $(e, ".f-pwrhold").checked = !!(c.scan & 16);
+    $(e, ".f-period").value = c.reportDs / 10;
+    $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
+    $(e, ".f-txdbm").value = String(c.txDbm);
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -1608,6 +2162,11 @@ class Btn {
       dur: [d0, d1], colour: [$(e, ".f-col0").value, $(e, ".f-col1").value], name: $(e, ".f-name").value.trim(),
       volume: Math.round(+$(e, ".f-vol").value), ledLevel: Math.round(+$(e, ".f-led").value * 2.55),
       awake: $(e, ".f-awake").checked,
+      scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0) |
+        ($(e, ".f-stay").checked ? 0 : 8) | ($(e, ".f-pwrhold").checked ? 16 : 0),
+      reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
+      ftmOffset: +$(e, ".f-ftmoff").value || 0,
+      txDbm: +$(e, ".f-txdbm").value || 8.5,
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }
@@ -1619,9 +2178,9 @@ class Btn {
     const c = this.readSettings();
     if (!c) return;
     const others = [...buttons.values()].filter(b => b !== this && b.live() && b.cfg);
-    if (!confirm(`Save these settings here and on ${others.length} other button(s)? Names are kept.`)) return;
+    if (!confirm(`Save these settings here and on ${others.length} other button(s)? Names and FTM offsets are kept.`)) return;
     this.write("config", encodeConfig(c));
-    for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name }));
+    for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name, ftmOffset: b.cfg.ftmOffset }));
   }
 
   // Clock value now (the replay runs it on to now; a button not reachable is counted on as a guess, since a
@@ -1643,14 +2202,14 @@ class Btn {
       // One timer, like the button's displays: the shared clock in the owner's box only (both while
       // uncaptured, the box it's going to during a hold); the other box empty.
       const own = live && s.owner === t, going = live && s.held && s.holdStage === 0 && !s.won && s.target === t;
-      const timed = c && (c.mode === MODE_TWO ||
-        (c.mode === MODE_ONE && (s && s.won ? s.winner === t : !s || s.owner < 0 || own || going)));
+      const timed = c && (this.gameMode() === MODE_TWO ||
+        (this.gameMode() === MODE_ONE && (s && s.won ? s.winner === t : !s || s.owner < 0 || own || going)));
       box.style.borderColor = col;
       box.style.background = own ? col : "";
       box.classList.toggle("own", own);
       box.classList.toggle("tick", live && s.running && s.owner === t && !s.won && s.power !== 2);
       box.classList.toggle("won", live && s.won && s.winner === t);
-      let tv = !live ? "--:--" : timed ? fmtMs(this.liveTime(t), !c.countUp) : c.mode === MODE_ONE ? " " : "–";  // (no-break space, keeps the box height)
+      let tv = !live ? "--:--" : timed ? fmtMs(this.liveTime(t), !c.countUp) : this.gameMode() === MODE_ONE ? " " : "–";  // (no-break space, keeps the box height)
       if (live && this.line && this.line.id && !s.won) {
         // A line, as the button's displays: nobody can take it: --:-- in both; a team's count to when it can,
         // in its box;
@@ -1718,8 +2277,8 @@ class Btn {
     e.querySelectorAll(".clock").forEach(el => {
       const t = +el.dataset.team;
       $(el, ".v").textContent = fmtMs(this.liveTime(t), !c.countUp);
-      el.classList.toggle("live", s.running && s.owner >= 0 && (c.mode === MODE_ONE || s.owner === t) && !s.won);
-      if (c.mode === MODE_ONE) el.style.borderColor = s.won ? c.colour[s.winner] : s.owner >= 0 ? c.colour[s.owner] : "";
+      el.classList.toggle("live", s.running && s.owner >= 0 && (this.gameMode() === MODE_ONE || s.owner === t) && !s.won);
+      if (this.gameMode() === MODE_ONE) el.style.borderColor = s.won ? c.colour[s.winner] : s.owner >= 0 ? c.colour[s.owner] : "";
     });
     e.querySelectorAll("[data-owner]").forEach(b => b.classList.toggle("on", +b.dataset.owner === s.owner));
     $(e, ".pw-on").disabled = live && s.power === 0;
@@ -1747,12 +2306,14 @@ function wakeLogText(dv) {
     if (o + 12 > dv.byteLength) break;
     const t = dv.getUint32(o, true), reset = dv.getUint8(o + 4), cause = dv.getUint8(o + 5), pins = dv.getUint8(o + 6);
     const from = dv.getUint8(o + 7), went = dv.getUint8(o + 8), mv10 = dv.getUint8(o + 9), awake = dv.getUint16(o + 10, true);
+    const pc = sz >= 16 && o + 16 <= dv.byteLength ? dv.getUint32(o + 12, true) : 0;  // (a panic's PC, from 2026-12-20)
     const pinList = [...Array(8).keys()].filter(b => pins >> b & 1).map(b => `IO${b}`).join("+");
     const what = reset === 8 ? `wake: ${CAUSE[cause] !== undefined ? CAUSE[cause] : "cause " + cause}${pinList ? " " + pinList : ""}`
       : `reset: ${RESET_REASON[reset] || reset}`;
     const was = (from & 15) < 4 ? `in ${DEEP[from & 15]}` : "not asleep";
     lines.push(`${(ago((now - t) >>> 0) + " ago").padStart(11)}  ${what} · ${was}, choice ${CHOICE[from >> 4] || from >> 4} → ` +
-      `${WENT[went & 127] || went & 127}${went & 128 ? " · radio" : ""} · ${mv10 ? ((2500 + mv10 * 10) / 1000).toFixed(2) + " V" : "no reading"} · ${awake} ms awake`);
+      `${WENT[went & 127] || went & 127}${went & 128 ? " · radio" : ""} · ${mv10 ? ((2500 + mv10 * 10) / 1000).toFixed(2) + " V" : "no reading"} · ${awake} ms awake` +
+      (pc ? ` · PC 0x${pc.toString(16).padStart(8, "0")}` : ""));
   }
   return lines.length ? lines.join("\n") : "(empty)";
 }
@@ -1926,6 +2487,7 @@ function tick() {
   for (const b of all) { b.now(); b.render(); }
 }
 setInterval(tick, 200);
+setInterval(() => timeline.keepComplete(), 10000);
 setInterval(() => net.links.forEach(l => l.readLink()), 5000);  // RSSI changes; PHY and interval settle after connect
 tick();
 // Keep the screen on while the page is in front (on by default; the choice is remembered).
@@ -1980,10 +2542,21 @@ document.querySelector("#install a").addEventListener("click", async e => {
 // The timeline (the demo's network time starts again with each load: it keeps nothing).
 timeline.persist = !new URLSearchParams(location.search).has("demo");
 if (timeline.persist) timeline.load();
+else timeline.loaded = true;
 document.getElementById("tl-d").addEventListener("toggle", () => timeline.render());
 document.getElementById("tl-list-d").addEventListener("toggle", () => timeline.render());
-document.getElementById("tl-hour").addEventListener("click", () => timeline.request(3600 * 1000));
-document.getElementById("tl-all").addEventListener("click", () => timeline.request(0));
+document.getElementById("tl-export").addEventListener("click", () => {
+  if (!timeline.ev.size) return alert("No events kept on this phone.");
+  timeline.exportFile();
+});
+document.getElementById("tl-import").addEventListener("click", () => document.getElementById("tl-import-f").click());
+document.getElementById("tl-import-f").addEventListener("change", async e => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  try { alert(`${await timeline.importFile(f)} events added from ${f.name}.`); }
+  catch (err) { alert(`Couldn't read ${f.name}: ${err.message}`); }
+});
 document.getElementById("tl-clear").addEventListener("click", () => {
   if (confirm("Clear the timeline kept on this phone? The buttons still have theirs.")) timeline.clear();
 });
@@ -1995,5 +2568,35 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 </script>
 <script src="timeline.js"></script>
 <script src="battery.js"></script>
+<script>
+// Help: long notes are hidden, and shown by an ⓘ in their section's heading (cards made later included).
+function helpify(root) {
+  for (const p of root.querySelectorAll("p.note:not(.help)")) {
+    const d = p.closest("details"), s = d && d.querySelector(":scope > summary");
+    if (p.textContent.length < 150 || !s) continue;  // (one with nowhere to put its ⓘ stays shown)
+    p.classList.add("help");
+    p.hidden = true;
+    // At the top of its section, with the ⓘ that shows it (after any help already moved there).
+    let after = s;
+    while (after.nextElementSibling && after.nextElementSibling.classList.contains("help")) after = after.nextElementSibling;
+    after.after(p);
+    if (s.querySelector(":scope > .info")) continue;
+    const b = document.createElement("button");
+    b.className = "info"; b.type = "button"; b.textContent = "ⓘ"; b.title = "Show or hide the help";
+    b.addEventListener("click", e => {
+      e.preventDefault(); e.stopPropagation();
+      const ps = [...d.querySelectorAll("p.help")].filter(x => x.closest("details") === d), show = ps.some(x => x.hidden);
+      ps.forEach(x => x.hidden = !show);
+      if (show) d.open = true;
+    });
+    s.appendChild(b);
+  }
+}
+helpify(document);
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) helpify(n); }).observe(document.body, { childList: true, subtree: true });
+</script>
+<script src="locate.js"></script>
+<script src="map.js"></script>
+<script src="slog.js"></script>
 </body>
 </html>

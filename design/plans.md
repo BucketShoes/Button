@@ -2,10 +2,24 @@
 
 This is a running log of what's planned, what's an idea, and what we've decided. Newest decisions go at the
 top of their section. The detailed designs are in `design/`: `ble-network.md`, `lines-timeline.md`,
-`power-lifecycle.md`, `audio.md` and `wifi.md`.
+`power-lifecycle.md`, `audio.md`, `wifi.md`, `trackers.md` and `map.md`.
 
 ## Done
 
+- **The map, first stage** (`design/map.md`): nodes range each other with Wi-Fi FTM in slots on network time (a
+  window of lockstep round-robin rounds on channels 1/6/11, every pair both ways, then 8 s of BLE device scan: 9 s
+  slots with 4 nodes); a place event per node (free, locked or mobile, x/y in cm from an origin only phones hold);
+  a per-board FTM offset and Calibrate; a Wi-Fi power setting. The page lays the nodes out from the ranges, with
+  locks, turn and flip, GPS and satellite view, and draws the devices heard among them. Tested on the four bench
+  buttons, 2026-12-08 to 12-18 (bench, about 20 m, overnight crash tests).
+- **Devices heard, first stage** (`design/trackers.md`, `design/locating.md`): every button scans 1M continuously
+  (on and auto-off) for BLE devices (iTags, phones, other buttons) and reports each period every device's hits and
+  misses (slot, loudest RSSI, adverts missed while listening; the address once, in a name record); the reports
+  reach every button over one link each (copies muted, unmuted when the way changes); a live "Devices heard" table
+  and device locating on the page; the scan log in flash (`design/logging.md`). Settings per button: scan, send,
+  how often. **Pending (this stage's, postponed until after the merge): tracker enrolment**, the Trackers section
+  of `design/trackers.md` ("Next": enrolled and seen lists, Link, Beep, Break, Beep all). Not yet: firmware use of
+  the reports.
 - **Lines (tug-of-war, forge-a-path):** a team can take a button only next to one it owns or at its end, with
   retake and advance times on the network clock; formed from the page or by holding several buttons to the reset.
   See `design/lines-timeline.md`.
@@ -42,6 +56,8 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Next stages
 
+0. **Tracker enrolment** (pending from the devices-heard stage, postponed until after the map merges): the Trackers
+   section of `design/trackers.md`, "Next".
 1. **Timeline / audit log** (stage 3 of `design/lines-timeline.md`, which replaces the first plan here):
    - every button logs every button's events in a flash ring (6-byte records, with base records carrying the
      full network time), so any one button can give the whole night;
@@ -152,6 +168,11 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Power: still open from the first design
 
+- **Brown-outs at the auto-off flash (2026-12-20, after the map merges):** 059A had 230 brown-out restarts from 12-13 to
+  12-20, nearly all in auto-off on battery, most within about 2 s of the 20 s display flash (PWR_EN up); none on USB
+  (`%USERPROFILE%\button\bench\analysis\restarts`). A test the user suggested: the current with everything off,
+  PWR_EN on against PWR_EN cut. The user suspects the radio being in use as PWR_EN closes (VSYS and VBAT sharing
+  charge, and the 3V3 caps not riding it out under radio load); not checked.
 - **Storage charge on USB:**
   - Charge normally to 4.2 V.
   - After 8 days continuously on charge, stay awake with PWR_EN low, so the cell only gets the body-diode trickle and sits well below the charger. Let it drift down to about 4.0 V.
@@ -248,10 +269,28 @@ rework connection/scanning - more focus on connecting to the legacy endpoint, no
 rework auto-adapting rates to minimize airtime and keep sufficient range. especially 2M for initial sync catchup of network events for timeline.
 
 ## networking
+the C6 allows up to 70 connections (NimBLE is set to 9 now), so: a very slow, passive Coded link to everything as
+well as a fast, active 2M one with a short interval, so a node never drops out just because the 2M link fades and
+can't renegotiate once out of range; always a slot free for an incoming phone (manage connection intervals as
+needed); long and short links: full floods are easier if every link is short (everyone along the way hears it for
+free, the width of one long pipe rather than several), with occasional shortcuts by topology to keep hops low.
+power levels per link and for FTM as settings, eventually, with link quality on the map (RSSI, FTM successes).
 networking scan/forming urgency should be based on how well connected it is - a lonely button should scan more, for longer. options for drop network/slow. e.g. if no line and no admins, lower interval. 
 manage total connections vs max count. reduce duplication to highly connected nodes. 
 allow double-connection to the same node, e.g. a passive s=8 link, plus an active 2M link - so you never fall off the network entirely (adverts might be enough as-is to just re-establish, but an unused s8 with long interval costs little, except max connections, and works instantly to reactivate at next interval; although a long coded scan might work just as well at advert interval rather than connection inteval, but costs establishment time).
 use 2M link on top of normal link to catchup spread - likely when first turned on, they are all nearby, AND also they are most out of date. the rest can just stay coded and just a temporary 7.5ms interval 2M phy for catchup.
+### network formats review (after the map merges)
+a general review of the network frame formats, with an audit of typical airtime: what uses the bytes in practice
+(heartbeats were about 40% of an idle button's sent bytes on 2026-12-18). Ideas so far: the frame version implied
+by the type; some times as u24; the items' stream byte (always 4, events).
+in the same rework, the event-list check sees holes, not just each origin's newest
+(`design/notes/event-gap-2026-12-14.md`): a running CRC per origin over its events since its latest snapshot (full
+64-bit times, so a high-bits mismatch shows too); the heartbeat digest 8 bits of a hash over those, salted by
+the frame's own network time (seconds), so a chance agreement doesn't last; the event summary carries 8 bits per
+origin, so it shows whose events differ, and a summary that agrees by chance is followed 30 s later by another.
+a hole found asks that origin for an early snapshot: one request taken at a time (many buttons will see the
+same hole), let it spread, then another only if still needed.
+
 ### drop network
 admin button for quiet network. spread the intent, then drop all mesh (non browser) connections. keep advertising occasionally but dont make outgoing (stop scans for network, but keep scanning for trackers, if enabled). one button can then connect in and wake, then that spreads a connecting and waking to advert-only buttons
 

@@ -26,7 +26,7 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 |---|---|---|
 | 1 | service | |
 | 2 | state (36 bytes) | read, notify (5 Hz on, 1 Hz off) |
-| 3 | config (46 bytes) | read, write, notify (on change) |
+| 3 | config (51 bytes) | read, write, notify (on change) |
 | 4 | command | write |
 | 5 | link (9 bytes) | read |
 | 6 | network frames | write, write without response, notify |
@@ -34,8 +34,9 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 8 | radio stats (468 bytes) | read |
 | 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, one per line (text) | read |
 | 10 (`5c0b000a-…`) | radio stats details and scan chain log (up to 152 bytes) | read |
+| 11 (`5c0b000b-…`) | USB debug status (32 bytes, see op 26; not used by the page) | read |
 
-The control page uses 5 to 10. Characteristics 2–4 still work for talking to one button directly.
+The control page uses 5 to 10 (11 is for debugging). Characteristics 2–4 still work for talking to one button directly.
 
 ## Radio stats
 
@@ -121,7 +122,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | config version (5); writes with a different version are ignored. A saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
+| 0 | u8 | config version (8); writes with a different version are ignored. A saved version 7 is loaded with the Wi-Fi power at its default; a saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
@@ -135,10 +136,14 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 40 | u16 | idle minutes to 10 % brightness (31) |
 | 42 | u16 | idle minutes to auto-off (61; 11 at most with a low battery) |
 | 44 | u16 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
+| 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on), bit2 range other nodes with Wi-Fi FTM for the map (default on; `design/map.md`), bit3 light sleep allowed while on, peeking or auto-off (clear: stays awake, on a battery too; set by default from 2026-12-18, clear by default before; cleared after a crash with it set), bit4 PWR_EN held on while on or auto-off, as on USB (from 2026-12-20, set by default; 0 before then, when auto-off switched it on for each display flash) |
+| 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
+| 48 | i16 | version 7: this node's own FTM offset in cm (its share of every range it's in; the page takes it off). Set by Calibrate (command 24) or by hand; kept through Defaults, not copied by "copy to all" |
+| 50 | u8 | version 8: Wi-Fi transmit power for FTM ranging, in 0.25 dBm: one of the radio's steps 8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80 (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Other values are taken down to a step |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
 
-Version 4 (the page still reads it, from older logs and buttons not yet updated) had a byte each for count up (3), show numbers (4), owner after reset (5) and first capture (6), then volume (7), hold ms (8), LED brightness (10), debug options (11, bit0 awake LED), durations (12), colours (20), name (26), and a byte each for the idle times (42–45).
+Version 5 was version 6 without bytes 46–47. Version 4 (the page still reads it, from older logs and buttons not yet updated) had a byte each for count up (3), show numbers (4), owner after reset (5) and first capture (6), then volume (7), hold ms (8), LED brightness (10), debug options (11, bit0 awake LED), durations (12), colours (20), name (26), and a byte each for the idle times (42–45).
 
 - **Mode or direction changes:** the game resets.
 - **Other changes:** they take effect at once only if nothing has happened since the last reset.
@@ -163,13 +168,18 @@ The first byte is the opcode.
 | 12 | | restore default settings |
 | 13 | | power off |
 | 14 | | power on |
-| 15 | | reboot (settings kept), after about 1.5 s (so the network passes it on) |
+| 15 | | reboot (settings kept), after about 4.5 s (1 s so the network passes it on). First it is off the USB bus for 3 s (its D+ pull-up off, with no light sleep from the command on), as if unplugged, so a PC that marked its port as failed finds it again |
 | 16 | | game pause: stop the clocks, remembering whether they were running |
 | 17 | | game resume: undo a game pause (runs again only if it was running before) |
 | 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
 | 19 | | (removed: was the awake LED switch, now config byte 3, bit6) |
 | 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long the owner had held it while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
+| 22 | u8 mode, u8 flags, i32 x, i32 y | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 a position given (a lock, or a free node's saved place), bit2 it's x, y in cm east and north of the map's origin (which only the phones hold; without bit2 the position is dropped). Kept, and logged as a place event |
+| 23 | u32 network ms | (no longer used, ignored: was a full FTM round at that time; ranging runs in slots all the time, `design/map.md`) |
+| 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
+| 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
+| 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
 
 Sound ids:
 
@@ -212,13 +222,13 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | frame version (2; a frame of another version is ignored, and the page says to update) |
-| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request (4 was the summary, no longer used) |
+| 1 | u8 | type: 1 hello, 2 items, 3 heartbeat, 5 event summary, 6 log request, 7 scan reports, 8 mute, 9 names request, 10 names, 11 ranges request, 12 ranges, 13 scan log request, 14 scan log, 15 names with intervals, 16 backfill (`design/logging.md`; pages on a direct link only: 13 is u8 0 for the info, or u8 1 and u32 seq for the first sector after it; 14 is u8 0 and the info (u32 epoch, u32 oldest seq, u32 newest seq, u16 sectors, u32 partition bytes), u8 1, u32 seq, u16 offset and a sector's bytes, u8 2, u32 seq, u16 length at its end, or u8 3 for no more) (4 was the summary, no longer used) |
 | 2 | u32 | sender's network time in ms (0 from phones) |
 | 6 | | body, by type |
 
-- **Hello:** u16 node or origin id, u8 kind (1 button, 2 admin), u8 flags (bit0: this admin link is *active*).
+- **Hello:** u16 node or origin id, u8 kind (1 button, 2 admin), u8 flags (bit0: this admin link is *active*; bit1, a button's: it serves a page's backfill, from 2026-12-17). A button's hello (from 2026-12-19) then has u32 the high 32 bits of its network ms, the same reading as the header's low 32, so a button joining moves forward to the whole 64-bit time (older hellos end at the flags, and only the low 32 bits are compared).
   A phone sends one after subscribing, and again to switch between active and passive. The button answers with
-  its own hello, which tells the phone its node id. Button links exchange hellos too.
+  its own hello, which tells the phone its node id. Button links exchange hellos too. A button sends nothing else on a link until its hello has gone (from 2026-12-20): the other end takes no items or time from a link before its hello, so anything sent first would be dropped there.
 - **Items:** any number of `u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len,
   payload`. Events only (below).
 - **Heartbeat:** u32 a hash of the sender's event summary (to phones: 0). Sent once a second on every link, active
@@ -230,7 +240,49 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   whenever it makes a link active, and gets events only after that. From then on each side sends the other whatever
   it has that's newer, oldest first.
 - **Log request** (phones only): u32 network ms. The button sends the log from each origin's latest snapshot at or
-  before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has.
+- **Scan reports:** report items, each starting with its own length, as many as fit: `u8 len` (the bytes after it),
+  `u16 origin, u8 seq, u16 time` (network ms / 100, low 16 bits: the end of the period), `u8` kind and names (bits
+  0–4 the number of names, 5–7 the kind: 3 hits and misses, 1 FTM ranges; 2 and 0 from older buttons).
+  A hits-and-misses item (kind 3, from 2026-12-10) has `u8`: bits 0–6 listening (0–100 % of the period, as far as
+  the button knows: its own scan stops), bit 7 the entries are a bitmap; name records as kind 2's; then either a
+  list of `u8 index, u8 value` to the end, or (bit 7) `u8 nb`, `u8[nb]` bitmap of the indexes with news (bit k of
+  byte j: index 8j + k) and a `u8 value` per set bit in index order, whichever is shorter. A value with bit 7 set
+  is a hit: bits 0–5 the loudest, in the scan log's bins, bit 6 more than once; bit 7 clear is a miss: bits 0–6
+  how many due adverts didn't come while the scan was listening (`design/locating.md`). A device with no entry
+  had no news. A devices-heard item (kind 2, sent 2026-12-09 only) has `u8` listening (0–100 % of the period), that many name
+  records (`u8 index, u8 info` (bits 0–1 the address type, 2–7 the kind: 0 unknown, 1 iTag, 2 button, 3 Apple,
+  4 Samsung, 5 Microsoft, 6 Google, 7 something else with a name), `u8[6] address` as on air, least significant
+  byte first, `u8` advert interval: 0 not known, else 20 ms × 1.03^(code − 1)), then entries to the end:
+  `u8 index, u8 value` (bits 2–7 the period's loudest, in the scan log's bins; bits 0–1 the adverts: 1, 2, 3–4,
+  5+). Every device heard in the period has an entry, and one not heard has none (`design/locating.md`). An older
+  button's kind 0 item has no listening byte, 8-byte names (no interval), and entries `u8 index, u8 value` (bits
+  0–6 −RSSI dBm, the peak over 3 s; bit 7 more than one advert; 0: gone) for what changed only. An item is 100
+  bytes at most. Not events: kept in RAM and passed
+  on live (`design/trackers.md`, "Spreading"). Phones get them on the active link. A ranges item (kind 1) has no
+  names; its entries are `u16 node, u16 cm (0xFFFF: no answer), u8 spread (5 cm units)`, what the origin measured to
+  each node (`design/map.md`). Both kinds share the origin's sequence numbers.
+- **Mute** (buttons only): entries of `u16 origin, u8 seconds`: "don't send me this origin's reports for that long"
+  (0: send them again). A button sends it when a link brings it a report it already has.
+- **Names request** (phones only): the button sends every device name it knows, its own and those from the others'
+  reports, as **names with intervals** frames (15): `u16 origin`, then 9-byte name records (as in a kind 2 item)
+  to the end. (Buttons before 2026-12-09 sent **names** frames (10), with 8-byte records.)
+- **Ranges request** (phones only): the button sends every FTM range it has kept (the latest per pair, its own and from
+  the others' items), as **ranges** frames: entries of `u16 from, u16 to, u16 cm, u8 spread, u16 age in seconds`.
+  before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has. The
+  page's one cursor goes back for it, so live events wait behind it. Pages from before 2026-12-17 send it (Get the
+  last hour, Get everything); from then, "everything" starts at the oldest record held, not the oldest of the few
+  snapshots remembered per origin (which reached only hours back).
+- **Backfill** (phones only, from 2026-12-17): u32 from, u32 to (network ms, low 32 bits; from 1: from the start of
+  the log; from 0: stop). The events in that window, read from each origin's snapshot at or before `from` (the oldest
+  record held when that snapshot isn't among the few remembered per origin) to where the log ended when asked, on a
+  cursor of its own: a frame of it goes only when the live cursor has nothing to send, and while fewer than 3 frames
+  of any kind are in flight on that link (its stream cap is 4, so one is always left for live and the rest; "nothing
+  in flight" ran it at about a third of its speed). Items as live ones (a snapshot carries its whole time,
+  the rest the low 32 bits, placed within 24 days of the last one the page has from that origin), so the two
+  cursors' items can arrive mixed. The button sends back u8 255 and u8 1 when the window is done and it holds
+  something older (0: nothing older), or u8 254 when stopped. Dropped when the link goes or turns passive. Only
+  from a button whose hello has flags bit1. The page asks a window at a time, newest first (`docs/index.html`,
+  `timeline.hist`).
 
 ### Events
 
@@ -255,14 +307,15 @@ it's a whole place to start reading from.
 | 8 | hold result (let go) | u16 ms held (the button's own clock), u8 stage reached (0 build-up, 1 capture point, 2 pause, 3 reset, 4 power off), u8 result: 0 nothing, 1 capture, 2 pause, 3 reset, 4 power off (older firmware: no result byte) |
 | 9 | power | u8 (0 on, 1 peek, 2 off, 3 auto-off) |
 | 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
-| 11 | network time jumped | u32 ms (to take out of a running clock's time) |
+| 11 | network time jumped | ms: u32, or u64 when it doesn't fit (from 2026-12-20; anything added later goes after a full 8 bytes). To take out of a running clock's time, and to place this button's earlier events: from 2026-12-20 it's logged at the time before the jump, ahead of anything else, so it applies to every event before it in the log (before, it was at the new time, after any snapshot that came first) |
 | 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
-| 13 | settings | `config_t` (46 bytes, as characteristic 3) |
+| 13 | settings | `config_t` (51 bytes, as characteristic 3; 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
 | 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most) |
-| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 46 bytes), then the data |
+| 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 51 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
+| 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 a position given, bit1 can range with FTM, bit2 the position is x, y; before 2026-12-09 it was a latitude and longitude in 1e-7 degrees, now ignored), i32 x, i32 y (cm east and north of the map's origin), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.
@@ -310,3 +363,12 @@ frame starts with the anchor, the newest of its events it has seen come back fro
 them only joined on to what it has (or starting at a snapshot): a frame that doesn't join on is left, and the page
 sends it again every 2 s until its events come back, through whichever link is active. So none is lost or carried
 out twice. A page's first event each session, and the first after half an hour, is a snapshot (cause 7).
+
+## USB debug status
+
+Characteristic 11 (op 26), 32 bytes: u8 version (1), u8 mode (op 26 sub 1), u8 the firmware's USB stay-awake lock
+held, u8 USB power (VBUS sense's level), u16 VBUS mV, u32 the USB block's conf0 register (bit 9 the pad, bits 2–6
+pulls and the override; the register is read only while the block's clock is on and it isn't in reset), u8 bus
+clock on, u8 block in reset, u16 SOF frame number, then u16 again 3 ms later (different: the PC is sending frames),
+u8 bus-reset state, u8 IDF's "connected", u32 int_raw, u8 the last sub, u8 its first arg, u16 seconds since it
+(0xFFFF: none), u32 uptime s.
