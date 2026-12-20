@@ -851,24 +851,13 @@ function parseTime(str) {  // "m", "m:ss" or "h:mm:ss" -> ms (null if bad)
   else for (const x of p) s = s * 60 + x;
   return Math.round(s * 1000);
 }
-// Sixteen colours for things that need telling apart (buttons on the battery graph; maybe lines later), for the dark
+// Sixteen colours for things that need telling apart (meant for the lines; not used yet), for the dark
 // page: in hue order round a ring, mostly full colours with a few muted ones and a grey between, so they differ in
 // hue and saturation more than in brightness. light: the same mixed half-way to white (a second series of the same thing).
 const COLOURS16 = ["#ef4444", "#f97316", "#b07a4a", "#facc15", "#a3a33a", "#a3e635", "#22c55e", "#bdbdbd",
                    "#14b8a6", "#22d3ee", "#8296b4", "#3b82f6", "#8b5cf6", "#d946ef", "#f472b6", "#b9789a"];
 const lightOf = hex => "#" + [1, 3, 5].map(k => Math.round(parseInt(hex.slice(k, k + 2), 16) * .45 + 255 * .55)
   .toString(16).padStart(2, "0")).join("");
-// A button's colour and line style, from its address alone (murmur3's finaliser, as src/ftm.c's shuffle): the same
-// on every phone, whatever's connected or shown, and it never changes. 48 looks (16 colours, each solid, dashed or
-// dotted), so two buttons can still look alike (about 1 in 5 with 5 buttons); nothing is stored. dash: an SVG
-// stroke-dasharray, "" for solid.
-const buttonColour = o => {
-  let h = o >>> 0;
-  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
-  const slot = (h >>> 0) % 48, col = COLOURS16[slot % 16];
-  return { slot, col, light: lightOf(col), dash: ["", "7 3", "2 3"][Math.floor(slot / 16)] };
-};
-try { localStorage.removeItem("button-colours"); } catch {}  // (the per-phone record this replaced, briefly)
 const battIcon = s => s.battLow ? "\u{1FAAB}" : "\u{1F50B}";  // low battery / battery emoji
 const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 

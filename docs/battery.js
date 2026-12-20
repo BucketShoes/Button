@@ -9,9 +9,54 @@
   const box = document.getElementById("tl-batt"), det = document.getElementById("tl-batt-d");
   const PLOT_H = 240, TOP = 6, LEFT = 78, RIGHT = 34, AXIS = 18, LANE = 14, USB_H = 4, ROW_GAP = 5;
   const LOW_MV = 3500;  // the firmware's battery-low threshold (BATT_LOW_MV)
-  // A colour and line style per button from its address alone (index.html, buttonColour), so it's the same on every
-  // phone whatever's connected or shown: the battery in the colour, USB in its light shade, both in its style.
-  const colBatt = o => buttonColour(o).col, colUsb = o => buttonColour(o).light, dashOf = o => buttonColour(o).dash;
+  // A colour per button from a hash of its address (murmur3's finaliser, as src/ftm.c's shuffle): a hue, and one of
+  // two chromas and two lightnesses, the same on every phone. Then, among the buttons shown together only:
+  // - near matches push apart a little (at most PUSH_MAX degrees of hue each, so each stays near its own), and
+  // - any still too alike after that get a line style each, solid first: a button keeps solid unless one before it
+  //   (in hash order, so it's a fixed but arbitrary pick) that looks like it already has solid, and so on.
+  // The battery is drawn in the colour, USB in a light shade of it, both in its style.
+  const mix = o => {
+    let h = o >>> 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+    return h >>> 0;
+  };
+  // OKLCH, whose hue is near even to the eye (HSL's isn't: a third of its hues look green). Chroma: full or muted;
+  // lightness: deeper or paler (both readable on the dark page).
+  const SAT = [0.17, 0.09], LIT = [0.68, 0.81];
+  const base = o => { const h = mix(o); return { h, hue: (h % 3600) / 10, s: (h >>> 20) & 1, l: (h >>> 21) & 1 }; };
+  const PUSH_NEAR = 24, PUSH_MAX = 7, ALIKE = 16;  // look-distance: hue degrees, plus LEVEL_D a level differs
+  const LEVEL_D = 20, STYLES = ["", "7 3", "2 3", "9 3 2 3"];
+  const hueGap = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+  const lookGap = (a, b, ha = a.hue, hb = b.hue) => hueGap(ha, hb) + LEVEL_D * (Math.abs(a.s - b.s) + Math.abs(a.l - b.l));
+  const colour = (b, hue, k = 0) => `oklch(${(LIT[b.l] + (1 - LIT[b.l]) * k).toFixed(3)} ${(SAT[b.s] * (1 - k * 0.6)).toFixed(3)} ${hue.toFixed(1)})`;
+  // The looks of the buttons ids shown together: Map id -> {col, light, dash}.
+  function looks(ids) {
+    const bs = ids.map(o => ({ o, ...base(o) }));
+    const hue = bs.map(b => b.hue);
+    for (let it = 0; it < 20; it++) {  // a gentle push: each near pair moves apart by part of what it lacks
+      const move = bs.map(() => 0);
+      for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
+        const g = lookGap(bs[i], bs[j], hue[i], hue[j]);
+        if (g >= PUSH_NEAR) continue;
+        let dir = ((hue[j] - hue[i] + 540) % 360) - 180;  // j's side of i, signed
+        if (dir === 0) dir = bs[i].h < bs[j].h ? 1 : -1;
+        const f = (PUSH_NEAR - g) * 0.1 * Math.sign(dir);
+        move[i] -= f; move[j] += f;
+      }
+      bs.forEach((b, i) => {
+        const off = ((hue[i] + move[i] - b.hue + 540) % 360) - 180;
+        hue[i] = (b.hue + Math.max(-PUSH_MAX, Math.min(PUSH_MAX, off)) + 360) % 360;
+      });
+    }
+    const order = bs.map((b, i) => i).sort((i, j) => bs[i].h - bs[j].h), style = [];
+    for (const i of order) {
+      const taken = new Set(order.filter(j => style[j] !== undefined && lookGap(bs[i], bs[j], hue[i], hue[j]) < ALIKE).map(j => style[j]));
+      let k = 0;
+      while (taken.has(k) && k < STYLES.length - 1) k++;
+      style[i] = k;
+    }
+    return new Map(bs.map((b, i) => [b.o, { col: colour(b, hue[i]), light: colour(b, hue[i], 0.55), dash: STYLES[style[i]] }]));
+  }
   const da = d => d ? ` stroke-dasharray="${d}"` : "";
   // Idle states, awake included (so it isn't taken for "no reports yet"): each its own colour and a label in the lane.
   const LEVELS = [{ name: "awake", short: "on", col: "#e4dfcf", ink: "#0b0b0b" },
@@ -39,9 +84,9 @@
   const USB_TOP_MV = 5600;        // with USB shown, the most it stretches up to (on past 4.2 V the scale is linear in volts)
   const sw = (col, dash) => `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="5" x2="17" y2="5" stroke="${col}" stroke-width="2.5"${da(dash)}/></svg>`;
   // Both shades, battery under USB (USB only while it's shown).
-  const sw2 = o => !view.usb ? sw(colBatt(o), dashOf(o)) : `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="2.5" x2="17" y2="2.5" ` +
-    `stroke="${colUsb(o)}" stroke-width="2.5"${da(dashOf(o))}/><line x1="1" y1="7.5" x2="17" y2="7.5" stroke="${colBatt(o)}" ` +
-    `stroke-width="2.5"${da(dashOf(o))}/></svg>`;
+  const sw2 = x => !view.usb ? sw(x.col, x.dash) : `<svg width="18" height="10" class="tl-lg"><line x1="1" y1="2.5" x2="17" y2="2.5" ` +
+    `stroke="${x.colUsb}" stroke-width="2.5"${da(x.dash)}/><line x1="1" y1="7.5" x2="17" y2="7.5" stroke="${x.col}" ` +
+    `stroke-width="2.5"${da(x.dash)}/></svg>`;
 
   box.innerHTML = `
     <div class="row bt-ctl">${SPANS.map(([l, ms]) => `<button data-span="${ms}">${l}</button>`).join("")}
@@ -93,8 +138,10 @@
       all.push({ o, r, name: b ? b.label() : `Button-${hex4(o)}`, end, lanes: lanes(r, end) });
     }
     all.sort((x, y) => x.name.localeCompare(y.name) || x.o - y.o);
-    for (const x of all) { x.col = colBatt(x.o); x.colUsb = colUsb(x.o); x.dash = dashOf(x.o); }
     const rows = all.filter(x => !view.hidden.has(x.o));
+    // Shown: pushed apart among themselves; hidden (their chips): as each is alone.
+    const lk = looks(rows.map(x => x.o));
+    for (const x of all) { const l = lk.get(x.o) || looks([x.o]).get(x.o); x.col = l.col; x.colUsb = l.light; x.dash = l.dash; }
     const W = Math.max(240, wrap.clientWidth || 600), pw = W - LEFT - RIGHT;
     // Unchanged (no new report or power change, the same minute): left as it is, so a hover stays put.
     const key = [view.span, view.usb, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
@@ -102,7 +149,7 @@
     if (key === view.key) return;
     view.key = key;
     chips.innerHTML = all.length ? all.map(x => `<button class="bt-chip${view.hidden.has(x.o) ? " off" : ""}" data-o="${x.o}">` +
-      `${sw2(x.o)} ${escHtml(x.name)}</button>`).join("") +
+      `${sw2(x)} ${escHtml(x.name)}</button>`).join("") +
       `<button data-all="1">All</button><button data-all="0">None</button>` : "";
     if (!all.length) {
       svg.innerHTML = "";
@@ -231,7 +278,7 @@
       let b = null;
       for (const q of row.r.batt) { if (q.p > p) break; b = q; }
       const l = row.lanes.filter(z => z.a <= p).pop(), lv = l ? LEVELS[l.level] : LEVELS[0];
-      return `<div class="bt-tr">${sw2(row.o)}<span>${escHtml(row.name)}</span>` + (b
+      return `<div class="bt-tr">${sw2(row)}<span>${escHtml(row.name)}</span>` + (b
         ? `<span>${(b.battMv / 1000).toFixed(2)} V · ${pct(b.battMv)} %${b.battLow ? " · low" : ""} · ${lv.name}${b.usb ? " · USB" + (b.vbus > 0 ? ` ${(b.vbus / 1000).toFixed(2)} V` : "") : ""}</span>`
         : `<span class="note">no report yet</span>`) + `</div>`;
     });
