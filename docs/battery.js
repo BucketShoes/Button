@@ -65,10 +65,12 @@
     { name: "auto-off", short: "auto-off", col: "#f0b44c", ink: "#0b0b0b" },
     { name: "off", short: "off", col: "#5d566b", ink: "#ffffff" }];
   const SPANS = [["6 h", 6 * 3600e3], ["1 day", 864e5], ["3 days", 3 * 864e5], ["1 week", 7 * 864e5], ["All", 0]];
-  const HIDE_KEY = "battery-hidden", USB_KEY = "battery-usb";
+  const HIDE_KEY = "battery-hidden", USB_KEY = "battery-usb", CELL_KEY = "battery-cell";
   const view = { span: SPANS[0][1], hidden: new Set(), usb: false };
   try { for (const o of JSON.parse(localStorage.getItem(HIDE_KEY) || "[]")) view.hidden.add(o); } catch {}
   try { view.usb = localStorage.getItem(USB_KEY) === "1"; } catch {}
+  view.cell = true;  // the cell voltage lines (on unless turned off)
+  try { view.cell = localStorage.getItem(CELL_KEY) !== "0"; } catch {}
   // The firmware's batt_percent, worked out from the voltage (not the % in the report: it's this, truncated). Straight
   // between the table's points, and on past both ends along the end segments (below 0 %, above 100 %). pctf is
   // unrounded, for placing things on the scale; pct is what the firmware shows.
@@ -93,6 +95,7 @@
 
   box.innerHTML = `
     <div class="row bt-ctl">${SPANS.map(([l, ms]) => `<button data-span="${ms}">${l}</button>`).join("")}
+      <button class="bt-cellv" title="Each button's cell voltage (the battery lines)">Cell V</button>
       <button class="bt-usbv" title="Each button's USB voltage too, in a light shade of its colour">USB V</button>
       <span class="note grow bt-span"></span></div>
     <div class="bt-chips"></div>
@@ -147,7 +150,7 @@
     for (const x of all) { const l = lk.get(x.o) || looks([x.o]).get(x.o); x.col = l.col; x.colUsb = l.light; x.dash = l.dash; }
     const W = Math.max(240, wrap.clientWidth || 600), pw = W - LEFT - RIGHT;
     // Unchanged (no new report or power change, the same minute): left as it is, so a hover stays put.
-    const key = [view.span, view.usb, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
+    const key = [view.span, view.usb, view.cell, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
                  ...all.map(x => `${x.o}:${x.r.batt.length}:${x.lanes.length}:${x.name}`)].join();
     if (key === view.key) return;
     view.key = key;
@@ -216,7 +219,7 @@
     if (sc(LOW_MV) > lo && sc(LOW_MV) < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
 
     // The lines: from the last report before the window, on to now while it's reachable (flat: nothing changed).
-    for (const row of rows) {
+    if (view.cell) for (const row of rows) {
       const pts = row.r.batt.filter(b => b.battMv > 0);
       let k = pts.findIndex(b => b.p >= t0);
       if (k < 0) k = pts.length;
@@ -316,6 +319,8 @@
   const usbBtn = box.querySelector(".bt-usbv"), usbLegend = box.querySelector(".bt-usbl");
   const showUsb = () => { usbBtn.classList.toggle("on", view.usb); usbLegend.style.display = view.usb ? "" : "none"; };
   showUsb();
+  const cellBtn = box.querySelector(".bt-cellv");
+  cellBtn.classList.toggle("on", view.cell);
   box.querySelector(".bt-ctl").addEventListener("click", e => {
     const b = e.target.closest("button");
     if (!b) return;
@@ -323,6 +328,12 @@
       view.usb = !view.usb;
       try { localStorage.setItem(USB_KEY, view.usb ? "1" : "0"); } catch {}
       showUsb();
+      return render();
+    }
+    if (b === cellBtn) {
+      view.cell = !view.cell;
+      try { localStorage.setItem(CELL_KEY, view.cell ? "1" : "0"); } catch {}
+      cellBtn.classList.toggle("on", view.cell);
       return render();
     }
     view.span = +b.dataset.span;
