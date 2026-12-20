@@ -168,6 +168,11 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Power: still open from the first design
 
+- **Brown-outs at the auto-off flash (2026-12-20, after the map merges):** 059A had 230 brown-out restarts from 12-13 to
+  12-20, nearly all in auto-off on battery, most within about 2 s of the 20 s display flash (PWR_EN up); none on USB
+  (`%USERPROFILE%\button\bench\analysis\restarts`). A test the user suggested: the current with everything off,
+  PWR_EN on against PWR_EN cut. The user suspects the radio being in use as PWR_EN closes (VSYS and VBAT sharing
+  charge, and the 3V3 caps not riding it out under radio load); not checked.
 - **Storage charge on USB:**
   - Charge normally to 4.2 V.
   - After 8 days continuously on charge, stay awake with PWR_EN low, so the cell only gets the body-diode trickle and sits well below the charger. Let it drift down to about 4.0 V.
