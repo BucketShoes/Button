@@ -63,7 +63,7 @@
 #define PIN_FACE3       GPIO_NUM_NC
 #define PIN_LED_DIN     GPIO_NUM_8
 #define LED_COUNT_PHYS  1
-#define LED_PHYS_FIRST  3  // its one WS2812 shows frame LED 3, the top of b43's ring (north): the owner
+#define LED_PHYS_FIRST  3  // its one WS2812 shows frame index 3 (LED4), the top of b43's ring (north): the owner
 
 #else
 #error "No board chosen (menuconfig: Board)"
@@ -134,7 +134,7 @@ static inline bool pin_low(gpio_num_t p) { return p >= 0 && gpio_get_level(p) ==
 void board_init(void);
 
 // The game's LED frame is the same on every board: b43's layout, below. A board drives the first
-// LED_COUNT_PHYS of it from LED_PHYS_FIRST (the DevKit's one WS2812: frame LED 3).
+// LED_COUNT_PHYS of it from LED_PHYS_FIRST (the DevKit's one WS2812: index 3, LED4).
 // WS2812 chain: 0 = LED1 centre (team 1), 1 = LED2 centre (team 2),
 // 2..7 = ring LED3..LED8 (NE, N, NW, SW, S, SE: anticlockwise from above),
 // 8.. = external strip on JLEDX1.

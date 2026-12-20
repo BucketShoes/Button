@@ -191,7 +191,7 @@ compiled only where the board has it. The game LED frame is b43's on every board
 |---|---|---|---|---|
 | `button` | b43 | 8 MB | displays, 8 WS2812 + strip, speaker, red status LED (IO23) | |
 | `xiao_c6` | Seeed XIAO ESP32C6 | 4 MB | user LED, IO15, active low, as the status LED | lid, pedals, PWR_EN, VSYS and VBUS sensing, displays, WS2812s, speaker |
-| `devkitc_c6` | ESP32-C6-DevKitC-1 (WROOM-1) | 8 MB | one WS2812 on IO8, showing frame LED 3 (the ring's top: the owner) | pedals, PWR_EN, sensing, displays, speaker, status LED, BOOT |
+| `devkitc_c6` | ESP32-C6-DevKitC-1 (WROOM-1) | 8 MB | one WS2812 on IO8, showing frame index 3, LED4 (the ring's top: the owner) | pedals, PWR_EN, sensing, displays, speaker, status LED, BOOT |
 | `devkitm_c6` | ESP32-C6-DevKitM-1 (MINI-1) | 4 MB | as DevKitC-1 | as DevKitC-1 |
 
 - **BOOT:** GPIO9 on all of them (Kconfig `BOARD_BOOT_GPIO`): a tact switch to GND. On the XIAO it's BOOT, with
@@ -212,6 +212,6 @@ compiled only where the board has it. The game LED frame is b43's on every board
   where it is.
 - **DevKitC-1 vs DevKitM-1** (Espressif's user guides): the module and the flash size differ, and the M-1 breaks out
   IO14 but not IO10 and IO11. Both have the native USB port and a UART bridge port; the console is on the native one.
-- **Bench tools** (`tools/bench/dumpall.py`, `tools/read_buttons.py`) read b43's 8 MB offsets, so they don't fit the 4 MB
+- **Bench tools** (`tools/bench/dumpall.py`) reads b43's 8 MB offsets, so they don't fit the 4 MB
   layout.
 
