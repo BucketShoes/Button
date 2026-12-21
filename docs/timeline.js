@@ -233,7 +233,15 @@
     view.centre = null;
     spanText();
     renderInfo();
+    seen();
   }
+  // What's on the screen (the scrolled window), for the battery graph under it, which takes it as its own.
+  function shown() {
+    if (!view.built || !view.scale) return null;
+    const a = view.t0 + scroll.scrollLeft / view.scale;
+    return { t0: a, t1: Math.min(view.t1, a + scroll.clientWidth / view.scale) };
+  }
+  const seen = () => { if (window.tlView && tlView.onShown) tlView.onShown(); };
   // How much is shown, and the day in the middle of the screen.
   function spanText() {
     const B = view.built, span = view.span;
@@ -332,6 +340,7 @@
     const B = view.built;
     if (!B) return;
     spanText();
+    seen();
     if (!view.follow && scroll.scrollLeft < scroll.clientWidth && view.t0 > B.first + 1 && !view.more)
       view.more = setTimeout(() => { view.more = 0; render(); }, 50);
   });
@@ -426,5 +435,5 @@
   const listRender = timeline.render.bind(timeline);
   timeline.render = () => { listRender(); render(); };
   setInterval(() => { if (view.follow) render(); }, 5000);
-  window.tlView = { render, stateAt: (o, p) => { const r = view.built && view.built.rows.find(x => x.o === o); return r ? stateAt(r.r, p) : null; } };
+  window.tlView = { render, shown, stateAt: (o, p) => { const r = view.built && view.built.rows.find(x => x.o === o); return r ? stateAt(r.r, p) : null; } };
 })();

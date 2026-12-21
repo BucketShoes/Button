@@ -4,6 +4,8 @@
 // a lane per button for how idle it was (half the LEDs, dimmed, auto-off, off: from the status flags and the power
 // events) and whether USB was in. The % is worked out from the voltage (src/main.c, batt_percent): on hover.
 // With "USB V" on, each button's USB voltage too (the vbus in the same reports), in a light shade of its colour.
+// Time across is the timeline's above it: whatever it's zoomed and scrolled to (timeline.js, shown), so this one
+// has no scrolling of its own and the hover has the whole chart.
 "use strict";
 (() => {
   const box = document.getElementById("tl-batt"), det = document.getElementById("tl-batt-d");
@@ -64,9 +66,8 @@
     { name: "dimmed", short: "dim", col: "#8f7cf0", ink: "#ffffff" },
     { name: "auto-off", short: "auto-off", col: "#f0b44c", ink: "#0b0b0b" },
     { name: "off", short: "off", col: "#5d566b", ink: "#ffffff" }];
-  const SPANS = [["6 h", 6 * 3600e3], ["1 day", 864e5], ["3 days", 3 * 864e5], ["1 week", 7 * 864e5], ["All", 0]];
   const HIDE_KEY = "battery-hidden", USB_KEY = "battery-usb", CELL_KEY = "battery-cell";
-  const view = { span: SPANS[0][1], hidden: new Set(), usb: false };
+  const view = { hidden: new Set(), usb: false };
   try { for (const o of JSON.parse(localStorage.getItem(HIDE_KEY) || "[]")) view.hidden.add(o); } catch {}
   try { view.usb = localStorage.getItem(USB_KEY) === "1"; } catch {}
   view.cell = true;  // the cell voltage lines (on unless turned off)
@@ -94,7 +95,7 @@
     `stroke-width="2.5"${da(x.dash)}/></svg>`;
 
   box.innerHTML = `
-    <div class="row bt-ctl">${SPANS.map(([l, ms]) => `<button data-span="${ms}">${l}</button>`).join("")}
+    <div class="row bt-ctl">
       <button class="bt-cellv" title="Each button's cell voltage (the battery lines)">Cell V</button>
       <button class="bt-usbv" title="Each button's USB voltage too, in a light shade of its colour">USB V</button>
       <span class="note grow bt-span"></span></div>
@@ -109,7 +110,8 @@
     <p class="note">The lines are each button's cell voltage, estimated with no load, from its status events: one when its
       battery moves 2 %, at most once a minute, and when it dims, goes off and so on. Straight between them. Off and
       auto-off come from its power events. Tap a button above to hide or show it. USB V adds each button's USB
-      voltage while it's plugged in (on the same volts; above 4.2 V the scale is even in volts).</p>`;
+      voltage while it's plugged in (on the same volts; above 4.2 V the scale is even in volts). Time across is the
+      timeline's above: zoom and scroll that to move this.</p>`;
   const chips = box.querySelector(".bt-chips"), svg = box.querySelector(".bt-svg"), tip = box.querySelector(".bt-tip");
   const wrap = box.querySelector(".bt-wrap");
 
@@ -149,8 +151,14 @@
     const lk = looks(rows.map(x => x.o));
     for (const x of all) { const l = lk.get(x.o) || looks([x.o]).get(x.o); x.col = l.col; x.colUsb = l.light; x.dash = l.dash; }
     const W = Math.max(240, wrap.clientWidth || 600), pw = W - LEFT - RIGHT;
-    // Unchanged (no new report or power change, the same minute): left as it is, so a hover stays put.
-    const key = [view.span, view.usb, view.cell, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
+    // The timeline's window (to the pixel here); with nothing on it, all of the reports up to now.
+    const first = all.length ? Math.min(...all.map(x => x.r.batt[0].p)) : nowPos;
+    const win = window.tlView && tlView.shown();
+    let t0 = win ? win.t0 : first, t1 = win ? win.t1 : nowPos;
+    if (t1 - t0 < 60e3) t1 = t0 + 60e3;
+    const px1 = (t1 - t0) / pw;
+    // Unchanged (no new report or power change, the same minute, the same window): left as it is, so a hover stays put.
+    const key = [Math.round(t0 / px1), Math.round(t1 / px1), view.usb, view.cell, W, Math.floor(nowPos / 60e3), [...view.hidden].join("/"),
                  ...all.map(x => `${x.o}:${x.r.batt.length}:${x.lanes.length}:${x.name}`)].join();
     if (key === view.key) return;
     view.key = key;
@@ -164,19 +172,18 @@
       view.rows = null;
       return;
     }
-    const first = Math.min(...all.map(x => x.r.batt[0].p));
-    const t1 = nowPos, t0 = view.span ? Math.max(first, t1 - view.span) : first, span = Math.max(t1 - t0, 60e3);
+    const span = t1 - t0;
     // The scale (sc: the %, tighter in volts above 4.2 V), volts on the left where they
     // fall. 0..100 % at least, out to what's shown, 2.7..4.4 V at most (beyond that, drawn at the edge).
     let lo = 0, hi = 100;
-    for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.battMv > 0) { lo = Math.min(lo, sc(b.battMv)); hi = Math.max(hi, sc(b.battMv)); }
+    for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.p <= t1 && b.battMv > 0) { lo = Math.min(lo, sc(b.battMv)); hi = Math.max(hi, sc(b.battMv)); }
     lo = Math.max(sc(SCALE_MV[0]), Math.floor(lo / 10) * 10); hi = Math.min(sc(SCALE_MV[1]), Math.ceil(hi / 10) * 10);
     // USB: up over its readings while it was in. The battery's % labels stop where the battery's scale does,
     // and the plot grows taller with it so the battery keeps its room.
     const pctHi = Math.min(hi, 100);  // (% labels only up to 100: above 4.2 V the scale isn't the % any more)
     if (view.usb) {
       let uh = 0;
-      for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.usb && b.vbus > 0) uh = Math.max(uh, Math.min(b.vbus, USB_TOP_MV));
+      for (const x of rows) for (const b of x.r.batt) if (b.p >= t0 && b.p <= t1 && b.usb && b.vbus > 0) uh = Math.max(uh, Math.min(b.vbus, USB_TOP_MV));
       if (uh) hi = Math.max(hi, Math.ceil(sc(uh) / 10) * 10);
     }
     const plotH = Math.round(PLOT_H * Math.max(1, (hi - lo) / 120));
@@ -218,7 +225,9 @@
     }
     if (sc(LOW_MV) > lo && sc(LOW_MV) < hi) out.push(`<line x1="${LEFT}" y1="${y(LOW_MV)}" x2="${W - RIGHT}" y2="${y(LOW_MV)}" stroke="var(--warn)" stroke-dasharray="3 2"/>`);
 
-    // The lines: from the last report before the window, on to now while it's reachable (flat: nothing changed).
+    // The lines: from the last report before the window, on to now while it's reachable (flat: nothing changed),
+    // cut at the window's ends.
+    out.push(`<clipPath id="bt-clip"><rect x="${LEFT}" y="0" width="${pw}" height="${TOP + plotH + 1}"/></clipPath><g clip-path="url(#bt-clip)">`);
     if (view.cell) for (const row of rows) {
       const pts = row.r.batt.filter(b => b.battMv > 0);
       let k = pts.findIndex(b => b.p >= t0);
@@ -246,6 +255,7 @@
         `fill="none" stroke="${row.colUsb}" stroke-width="0.75" stroke-linejoin="round"${da(row.dash)}/>`);
     }
 
+    out.push(`</g>`);
     // A lane per button: its idle states (labelled where there's room), and USB as a strip under it.
     rows.forEach((row, i) => {
       const ly = lanesTop + i * rowH;
@@ -254,7 +264,7 @@
         `<line x1="${LEFT - 6}" y1="${ly + 1}" x2="${LEFT - 6}" y2="${ly + LANE + USB_H}" stroke="${row.col}" stroke-width="3"${da(row.dash)}/>`);
       out.push(`<rect x="${LEFT}" y="${ly}" width="${pw}" height="${LANE}" fill="var(--bg)"/>`);
       for (const l of row.lanes) {
-        if (l.b < t0) continue;
+        if (l.b < t0 || l.a > t1) continue;
         const xa = x(Math.max(l.a, t0)), w = Math.max(.5, x(Math.min(l.b, t1)) - xa), lv = LEVELS[l.level];
         if (lv) {
           out.push(`<rect x="${xa}" y="${ly}" width="${w}" height="${LANE}" fill="${lv.col}"/>`);
@@ -268,12 +278,14 @@
     svg.setAttribute("height", H);
     svg.innerHTML = out.join("");
     Object.assign(view, { rows, t0, span, pw, wall, lanesTop, rowH });
+    if (!tip.hidden && view.ev) hover(view.ev);  // (drawn again under a hover: the hover with it)
     box.querySelector(".bt-span").textContent = `${span >= 864e5 ? (span / 864e5).toFixed(1) + " days"
       : span >= 36e5 ? (span / 36e5).toFixed(1) + " h" : Math.round(span / 6e4) + " min"} shown`;
   }
 
   // Hover (or touch): every shown button's latest report at that moment.
   function hover(e) {
+    view.ev = e;
     if (!view.rows || !view.rows.length) return unhover();
     const rect = svg.getBoundingClientRect(), px = e.clientX - rect.left;
     if (px < LEFT || px > rect.width - RIGHT) return unhover();
@@ -336,15 +348,13 @@
       cellBtn.classList.toggle("on", view.cell);
       return render();
     }
-    view.span = +b.dataset.span;
-    box.querySelectorAll(".bt-ctl button[data-span]").forEach(x => x.classList.toggle("on", x === b));
-    render();
   });
-  box.querySelector(`.bt-ctl button[data-span="${view.span}"]`).classList.add("on");
   det.addEventListener("toggle", render);
   document.getElementById("tl-d").addEventListener("toggle", render);
   window.addEventListener("resize", () => { if (det.open) render(); });
   // Drawn with the timeline (it re-renders as events come in).
   const before = timeline.render.bind(timeline);
   timeline.render = () => { before(); render(); };
+  // And whenever the timeline's window moves (zoomed, scrolled, or following now).
+  if (window.tlView) tlView.onShown = render;
 })();
