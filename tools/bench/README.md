@@ -11,6 +11,7 @@ never by a guessed COM port.
 | script | what it does | built for |
 |---|---|---|
 | `dumpall.py [usb serials...]` | everything off each USB-connected button (no arguments: every Espressif port), in parallel, into `dumps/<id>-<date>-<time>/` in the current folder: LP RAM first (the diag record, survives esptool's reset), the whole flash, and cut from it by its own partition table (any board) nvs, scan log, watchdog dump, core dump, timeline, with `diag.txt` and `timeline.txt`. Read-only; resets each button twice | catching start-up and brown-out faults before the rings wrapped |
+| `dumpall.bat [usb serials...]` | `dumpall.py` from a double-click, into `%USERPROFILE%\button\bench\dumps` (the repo's `dumps\` if that folder doesn't exist); pauses at the end | the same |
 | `tl.py <flash700.bin>`, `tl.py --part <timeline.bin>` | the timeline partition as text (`dumpall.py` runs it on `timeline.bin`) | the same |
 | `bleslog.py <name> <out dir> [last N sectors]` | downloads the scan log over BLE, as the page's Download does, into `<out dir>/scanlog.bin` laid out like the flash partition | trackers on the map, without USB |
 | `state.py names...` | the state characteristic: uptime, restarts, reset reason, power, USB | checking for crash restarts |
