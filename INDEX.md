@@ -23,6 +23,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Start-up fault investigation | [design/notes/startup-fault-investigation-notes.md](design/notes/startup-fault-investigation-notes.md) |
 | Sound synthesis and output | [design/audio.md](design/audio.md) |
 | Lines and the event timeline | [design/lines-timeline.md](design/lines-timeline.md) |
+| Game mechanics nodes could run (ideas) | [design/mechanics.md](design/mechanics.md) |
 | All state as events (built) | [design/event-sync.md](design/event-sync.md) |
 | Wi-Fi and remote-access options | [design/wifi.md](design/wifi.md) |
 | This index | [INDEX.md](INDEX.md) |
@@ -99,6 +100,11 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **Kind:** design for lines (tug-of-war, forge-a-path) and the event timeline.
 - **Holds:** build stages; the time base; line rules; forming lines without the page; the page; the timeline log.
 - **New notes:** time rules in *Time*; line rules in *Lines*; forming in its section; page controls in *Page*; logged events in *Timeline*.
+
+### design/mechanics.md
+- **Kind:** ideas, not decisions: game mechanics mapped to what nodes can sense, judge and show.
+- **Holds:** principles (sliding scale, degrading gracefully, no wrong blocks); judges; inputs and outputs; the built mechanics and what the map adds; the whistle; the likely first mechanics; further ones; measuring; setting them up.
+- **New notes:** a mechanic in *The likely first mechanics* or the *Further mechanics* table; a rule of thumb in *Principles*. A mechanic once built goes in `design/user-guide.md`, with its design in its own file.
 
 ### design/event-sync.md
 - **Kind:** design for how the network moves state: all of it as events (no latest-wins streams), built 2026-12-05.
