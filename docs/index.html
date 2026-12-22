@@ -432,6 +432,7 @@
           <option value="0">Teams only (no clock)</option>
           <option value="1">One timer (shared clock: whoever owns it at the end wins)</option>
           <option value="2">Two timers (chess clock)</option>
+          <option value="3" title="Captures as teams only. The displays show this button's own FTM distances (12:34 is 12.34 m, 1234 is 1234 m, --:-- none) from its latest session to each: in a line, the previous and next buttons in it; otherwise the two nearest. The team LED by each display: how many of that session's 8 readings were valid (off, red, orange, yellow, green, cyan, blue, violet, white for 0 to 8). The displays go dark briefly after each ranging window.">Distance (teams only; displays show FTM distances)</option>
         </select>
         <label class="mt">Direction</label>
         <select class="f-dir mt"><option value="0">Count down (win at 0)</option><option value="1">Count up (win at duration, 0 = no limit)</option></select>
@@ -520,7 +521,10 @@ const SOUNDS = ["Team 1 capture", "Team 2 capture", "Win fanfare", "Pause", "Res
                 "Countdown blip", "Whistle", "Horn", "Battery chirp", "Startup", "Diagnostic", "Music clip",
                 "Capture build-up (3 s hold)", "Capture build-up (8 s hold)", "Capture build-up (20 s hold)", "Stop build-up", "Let go early (medieval)",
                 "Line: opened by a neighbour", "Line: count ran out", "Drum", "Snare roll", "Timpani", "Bell", "Natural horn", "Trumpet"];
-const MODE_TEAMS = 0, MODE_ONE = 1, MODE_TWO = 2;
+const MODE_TEAMS = 0, MODE_ONE = 1, MODE_TWO = 2, MODE_DIST = 3;
+const MODE_NAMES = ["teams only", "one timer", "two timers", "distance"];
+// The game a mode setting runs: distance is teams only (only the button's displays and team LEDs differ).
+const modeGame = m => m === MODE_DIST ? MODE_TEAMS : m;
 const IDLE_MAX_MIN = 24 * 24 * 60;  // idle times: 24 days at most (the button counts idle ms in a signed 32 bits)
 
 function parseState(dv) {
@@ -1370,7 +1374,7 @@ const timeline = {
       case EV.SETTINGS: {
         if (!configOk(e.d)) return "settings";
         const c = parseConfig(d);
-        return `settings: ${["teams only", "one timer", "two timers"][c.mode] || "mode " + c.mode}, hold ${(c.holdMs / 1000).toFixed(1)} s`;
+        return `settings: ${MODE_NAMES[c.mode] || "mode " + c.mode}, hold ${(c.holdMs / 1000).toFixed(1)} s`;
       }
       case EV.LINE: { const l = parseLine(e.d, origin); return l.id ? `in line ${lineNo(l.id)}: #${l.index} of ${l.n}` : "not in a line"; }
       case EV.PROPOSE: return `forming a line: proposes line ${lineNo(u16(0))} of ${u8(2)}`;
@@ -1510,11 +1514,11 @@ const TL = (() => {
             cfg = parseConfig(new DataView(d.buffer, d.byteOffset, d.byteLength));
             // The mode setting, and the mode the game ran in: teams-only in a line (from 2026-12-20 a line leaves the
             // setting as it is; before, it set it to teams-only, so both read the same).
-            if (s) { s.set = cfg.mode; s.mode = s.line ? MODE_TEAMS : cfg.mode; s.up = !!cfg.countUp; }
+            if (s) { s.set = cfg.mode; s.mode = s.line ? MODE_TEAMS : modeGame(cfg.mode); s.up = !!cfg.countUp; }
           }
           break;
         case EV.LINE: line = parseLine(d, me); lineHist.push({ p, line });
-          if (s) { s.line = !!line.id; if (s.set !== undefined) s.mode = s.line ? MODE_TEAMS : s.set; } break;
+          if (s) { s.line = !!line.id; if (s.set !== undefined) s.mode = s.line ? MODE_TEAMS : modeGame(s.set); } break;
         case EV.STATUS: status = { p, ...parseStatus(d) }; batt.push(status); break;
       }
       if (s) states.push({ p, s: { ...s, clk: s.clk.slice() } });
@@ -1946,7 +1950,7 @@ class Btn {
   link() { return [...net.links].find(l => l.nodeId === this.id) || null; }
   label() { return (this.cfg && this.cfg.name) || `Button-${hex4(this.id)}`; }
   // The mode its game runs in: its mode setting, except in a line, which is teams-only (the setting stays as it is).
-  gameMode() { return this.line && this.line.id ? MODE_TEAMS : this.cfg.mode; }
+  gameMode() { return this.line && this.line.id ? MODE_TEAMS : modeGame(this.cfg.mode); }
   // Reachable now (directly, or in a reachable button's links), and its state known.
   live() { return !!(this.state && net.up().length && reach.has(this.id)); }
   // How long ago it last logged anything (ms).
@@ -2150,7 +2154,7 @@ class Btn {
   }
   settingsVisibility() {
     const e = this.el, mode = +$(e, ".f-mode").value;
-    e.querySelectorAll(".mt").forEach(x => x.style.display = mode === MODE_TEAMS ? "none" : "");
+    e.querySelectorAll(".mt").forEach(x => x.style.display = modeGame(mode) === MODE_TEAMS ? "none" : "");
     if (mode === MODE_ONE) e.querySelectorAll(".d1").forEach(x => x.style.display = "none");
     $(e, ".l-dur0").textContent = mode === MODE_ONE ? "Duration" : "Team 1 duration";
   }

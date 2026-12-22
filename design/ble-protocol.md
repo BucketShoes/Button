@@ -123,7 +123,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | config version (8); writes with a different version are ignored. A saved version 7 is loaded with the Wi-Fi power at its default; a saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
-| 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers |
+| 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers, 3 distance (from 2026-12-22: the game runs as teams only, and state snapshots record it as 0; a build before then takes 3 as two timers) |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
 | 4 | u8 | volume, percent: 0 mute, 1..100 = -40..0 dB, up to 125 = +10 dB, 0.4 dB a step (default 100, 0 dB, from 2026-12-05; 80 before; a brown-out reset caps it at 85 until changed). Version 3 was 0..255 for 0..100 % |

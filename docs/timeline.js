@@ -375,7 +375,7 @@
     }
     if (blocked.length) return alert("Can't rewind to then:\n\n" + blocked.join("\n"));
     if (!plan.length) return alert("No button's state is known at that moment.");
-    const MODES = ["teams only", "one timer", "two timers"];
+    const MODES = MODE_NAMES;
     const text = plan.map(({ r, s, then, lineChange, modeChange, setMode }) => {
       const st = s.winner >= 0 ? `${teamName(s.winner)} won` : s.owner < 0 ? "uncaptured" : `${teamName(s.owner)}${s.run ? "" : ", stopped"}`;
       const clk = s.mode === MODE_TEAMS ? "" : s.mode === MODE_ONE ? " " + fmtMs(s.clk[0], true) : ` ${fmtMs(s.clk[0], true)} / ${fmtMs(s.clk[1], true)}`;

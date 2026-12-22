@@ -69,6 +69,7 @@ typedef struct {
     uint8_t mode, flags, mac[6];
     uint8_t nn;
     uint16_t nb[NB_MAX];  // its working links, from its latest status
+    int16_t off_cm;       // its FTM offset, from its latest settings (config_t.ftm_offset_cm)
 } peer_t;
 static peer_t s_peer[MAX_NODES];
 
@@ -121,6 +122,10 @@ typedef struct {
     uint32_t at;
 } range_t;
 static range_t s_rng[RANGES];
+
+// This node's own latest session to each node it calls (as initiator): for the distance mode's displays (main.c).
+static ftm_own_t s_own[MAX_NODES];
+static uint32_t s_win_ended;  // local ms the last window ended (0: none yet)
 
 static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -222,6 +227,12 @@ void ftm_peer_power(uint16_t id, bool on)
 
 void ftm_self_mode(uint8_t mode) { s_self_mode = mode; }
 
+void ftm_peer_offset(uint16_t id, int16_t cm)
+{
+    peer_t *p = peer_get(id, true);
+    if (p) p->off_cm = cm;
+}
+
 void ftm_peer_links(uint16_t id, const uint16_t *ids, int n)
 {
     peer_t *p = peer_get(id, true);
@@ -252,6 +263,31 @@ void ftm_config(bool on)
 }
 
 bool ftm_enabled(void) { return s_on; }
+
+// ---- this node's own sessions ----------------------------------------------------------
+
+static void own_put(uint16_t id, uint16_t cm, uint8_t valid)
+{
+    ftm_own_t *o = NULL, *old = &s_own[0];
+    for (int k = 0; k < MAX_NODES && !o; k++) {
+        if (s_own[k].id == id) o = &s_own[k];
+        else if (!s_own[k].id || (old->id && (int32_t)(s_own[k].at - old->at) < 0)) old = &s_own[k];
+    }
+    if (!o) o = old;
+    const peer_t *p = peer_get(id, false);
+    o->id = id, o->cm = cm, o->valid = valid, o->at = ms_now() | 1;
+    o->off_cm = p ? p->off_cm : 0;
+}
+
+int ftm_own(ftm_own_t *out, int max)
+{
+    int n = 0;
+    for (int k = 0; k < MAX_NODES && n < max; k++)
+        if (s_own[k].id) out[n++] = s_own[k];
+    return n;
+}
+
+uint32_t ftm_window_ended(void) { return s_win_ended; }
 
 // ---- ranges kept ----------------------------------------------------------------------
 
@@ -526,6 +562,7 @@ static void win_end(void)
              (long)since_w0(ms_now()));
     s_win = 0;
     s_sess = SESS_NONE;
+    s_win_ended = ms_now() | 1;
 }
 
 // Its call time has come (and the station has started).
@@ -564,6 +601,7 @@ static void call(void)
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
     s_call_at = since_w0(ms_now());
     s_tried++;
+    own_put(s_resp, 0xFFFF, 0);  // (a failure until its report says otherwise: ended, cut off or not started too)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "range to %04X: start: %s", s_resp, esp_err_to_name(err));
         sess_done();
@@ -638,6 +676,7 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
             else ESP_LOGI(TAG, "range to %04X: %u cm (spread %u cm), %u of %u readings valid, RSSI %d dBm", peer, cm,
                           r.spread * 5u, r.valid, r.frames, r.rssi);
             range_put(s_me, peer, cm, r.spread);
+            own_put(peer, cm, cm == 0xFFFF ? 0 : r.valid);
             wr16(b + n, peer);
             wr16(b + n + 2, cm);
             b[n + 4] = r.spread;

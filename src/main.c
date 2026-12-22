@@ -6,6 +6,8 @@
 //   one timer    - one shared clock that runs while either team owns it; whoever
 //                  owns it when it runs out wins. Shown only on the owner's display.
 //   two timers   - reverse chess clock: the owner's clock runs.
+//   distance     - teams only, with this node's FTM distances to the nodes beside it on the displays
+//                  ("distance mode", by render_displays).
 // Clocks count down (win at 0:00) or up (win at the duration, 0 = no limit).
 // "Own" is the team in control; "hold" is someone pressing the lid.
 //
@@ -373,10 +375,13 @@ static uint32_t hold_reset_ms(void) { return hold_count_ms() + RESET_EXTRA_MS; }
 static uint32_t hold_off_ms(void) { return hold_count_ms() + OFF_EXTRA_MS; }
 static uint32_t hold_off_warn_ms(void) { return hold_reset_ms() + OFF_WARN_DELAY; }
 // The mode the game runs in: the button's own setting (s_cfg.mode), except in a line, which is teams-only (a line
-// tracks position along it, not time). The setting itself stays as it is while in a line.
+// tracks position along it, not time). The setting itself stays as it is while in a line. The distance mode's game
+// is teams-only too (only its displays and team LEDs differ: render_displays, render_leds).
 static bool in_line(void);
 static void game_reset(uint32_t now);
-static uint8_t game_mode(void) { return in_line() ? MODE_TEAMS : s_cfg.mode; }
+static uint8_t mode_game(uint8_t m) { return m == MODE_DISTANCE ? MODE_TEAMS : m; }
+static uint8_t game_mode(void) { return in_line() ? MODE_TEAMS : mode_game(s_cfg.mode); }
+static bool distance_mode(void) { return s_cfg.mode == MODE_DISTANCE; }  // (in a line too)
 static bool has_clock(int t)
 {
     (void)t;
@@ -655,7 +660,7 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
     config_blob_save("line2", &s_line, sizeof s_line);
     // Teams-only from now (game_mode), the mode setting kept: a change of how the game runs resets it, as a mode
     // change in the settings would.
-    if (!was && s_cfg.mode != MODE_TEAMS) game_reset(now);
+    if (!was && mode_game(s_cfg.mode) != MODE_TEAMS) game_reset(now);
     int was_owner = s_owner;
     if (owner == 2) {
         s_owner = -1;
@@ -682,7 +687,7 @@ static void line_leave(uint32_t now)
     if (!in_line()) return;
     memset(&s_line, 0, sizeof s_line);
     config_blob_save("line2", &s_line, sizeof s_line);
-    if (s_cfg.mode != MODE_TEAMS) game_reset(now);  // (back to its own mode, which the line never changed)
+    if (mode_game(s_cfg.mode) != MODE_TEAMS) game_reset(now);  // (back to its own mode, which the line never changed)
     s_line_show_until = now + LINE_TAP_SHOW_MS;
     tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "left the line");
@@ -1371,7 +1376,8 @@ static void apply_config(const config_t *in, uint32_t now)
     config_sanitise(&s_cfg);
     config_save(&s_cfg);
     // (In a line the game is teams-only whatever the mode setting: changing it there changes nothing yet.)
-    bool structural = (!in_line() && old.mode != s_cfg.mode) || old.count_up != s_cfg.count_up;
+    // (Teams only and distance run the same game: between them, nothing to reset.)
+    bool structural = (!in_line() && mode_game(old.mode) != mode_game(s_cfg.mode)) || old.count_up != s_cfg.count_up;
     // Before anything has happened, new durations / initial owner apply at
     // once; mid-game they wait for the next reset (or use set time).
     if (structural || s_fresh) game_reset(now);
@@ -3017,6 +3023,10 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     case EV_PLACE:
         if (n >= 16) ftm_peer_place(origin, pl[0], pl[1], pl + 10);
         break;
+    case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode)
+        if (n >= offsetof(config_t, ftm_offset_cm) + 2 && pl[0] >= 7)
+            ftm_peer_offset(origin, (int16_t)rd_u16(pl + offsetof(config_t, ftm_offset_cm)));
+        break;
     case EV_POWER:
         if (n >= 1) ftm_peer_power(origin, pl[0] == 0 || pl[0] == 3);  // (on, or auto-off: still in the network)
         break;
@@ -3655,8 +3665,81 @@ static bool line_display(int t, uint8_t seg[4], int *bright)
     }
     return false;
 }
+// ---- distance mode (MODE_DISTANCE): the game is teams-only; each display shows this node's own FTM distance to a
+// node beside it, from its latest session to it: in a line, the previous (DISP1) and next (DISP2) members, wrapping
+// at the ends; otherwise the nearest (DISP1) and second nearest (DISP2) of those with a valid distance. The team LED
+// next to each display shows how many of that session's 8 readings were valid (DIST_COLOUR). The displays go dark for
+// DIST_BLANK_MS after each ranging window ends, to show when they happen.
+#define DIST_STALE_MS 30000  // a session older than this is no distance (about 3 slots: a node gone, or not ranging)
+#define DIST_BLANK_MS 80
+// By valid readings, 0..8: off, red, orange, yellow, green, cyan, blue, violet, white (LED values, after gamma).
+static const rgb_t DIST_COLOUR[9] = {{0, 0, 0},     {255, 0, 0},   {255, 40, 0},  {255, 130, 0}, {0, 255, 0},
+                                     {0, 200, 255}, {0, 0, 255},   {180, 0, 255}, {255, 255, 255}};
+typedef struct {
+    bool ok;        // a distance
+    int32_t cm;     // less both offsets (this node's and the other's), at least 0
+    uint8_t valid;  // of 8 (0: failed, or nothing)
+} dist_t;
+static dist_t dist_of(const ftm_own_t *o, uint32_t now)
+{
+    dist_t d = {0};
+    if (!o || now - o->at > DIST_STALE_MS) return d;
+    d.valid = o->valid > 8 ? 8 : o->valid;
+    if (o->cm == 0xFFFF) return d;
+    d.ok = true;
+    d.cm = (int32_t)o->cm - s_cfg.ftm_offset_cm - o->off_cm;
+    if (d.cm < 0) d.cm = 0;
+    return d;
+}
+static void distances(dist_t out[2], uint32_t now)
+{
+    ftm_own_t own[32];
+    int n = ftm_own(own, 32);
+    out[0] = out[1] = (dist_t){0};
+    if (in_line()) {
+        if (s_line.n < 2) return;
+        int i = s_line.index - 1;
+        uint16_t nb[2] = {s_line.members[(i + s_line.n - 1) % s_line.n], s_line.members[(i + 1) % s_line.n]};
+        for (int t = 0; t < 2; t++)
+            for (int k = 0; k < n; k++)
+                if (own[k].id == nb[t]) out[t] = dist_of(&own[k], now);
+        return;
+    }
+    for (int k = 0; k < n; k++) {
+        dist_t d = dist_of(&own[k], now);
+        if (!d.ok) continue;
+        if (!out[0].ok || d.cm < out[0].cm) out[1] = out[0], out[0] = d;
+        else if (!out[1].ok || d.cm < out[1].cm) out[1] = d;
+    }
+}
+// "12:34" 12.34 m; "1234" 1234 m from 100 m; "--:--" none.
+static void render_distance(uint8_t seg[4], const dist_t *d)
+{
+    if (!d->ok) {
+        for (int i = 0; i < 4; i++) seg[i] = display_char('-');
+        display_colon(seg, true);
+    } else if (d->cm < 10000) {
+        int v = (int)d->cm;
+        seg[0] = v >= 1000 ? display_digit(v / 1000) : 0;
+        seg[1] = display_digit(v / 100 % 10);
+        seg[2] = display_digit(v / 10 % 10);
+        seg[3] = display_digit(v % 10);
+        display_colon(seg, true);
+    } else {
+        int m = (int)((d->cm + 50) / 100);
+        display_number(seg, m > 9999 ? 9999 : m);
+    }
+}
+static bool dist_blank(uint32_t now)
+{
+    uint32_t e = ftm_window_ended();
+    return distance_mode() && s_pwr == PWR_ON && e && now - e < DIST_BLANK_MS;
+}
+
 static void render_displays(uint32_t now)
 {
+    dist_t dist[2];
+    if (distance_mode()) distances(dist, now);
     for (int t = 0; t < 2; t++) {
         uint8_t seg[4] = {0};
         int bright = 0;
@@ -3699,6 +3782,15 @@ static void render_displays(uint32_t now)
             else if (s_need >= 1) display_number(seg, s_need);
             else display_text(seg, "  --");
             bright = DISP_FULL;
+        } else if (distance_mode()) {
+            // Distance: on both, lit as teams only's (the owner, or the team a hold goes to; uncaptured, neither);
+            // the colon is the decimal point, so it doesn't blink.
+            bool holding = s_face.state && s_hold_stage == HS_BUILD && !s_hold_gp && !s_denied;
+            render_distance(seg, &dist[t]);
+            bright = holding ? (t == s_hold_target ? DISP_FULL : DISP_DIM)
+                   : s_owner >= 0 ? (t == s_owner ? DISP_FULL : DISP_DIM)
+                                  : DISP_IDLE;
+            if (dist_blank(now)) bright = 0;
         } else if (in_line() && s_winner < 0 && !(s_face.state && s_hold_stage == HS_BUILD && !s_denied && !s_hold_gp) &&
                    line_display(t, seg, &bright)) {
             // (a line: "--:--" on both while nobody can take it; the time until a team can, on its display,
@@ -3810,6 +3902,12 @@ static void render_leds(uint32_t now)
     int centre = capture_building() ? 255 : CENTRE_LEVEL;
     frame[LED_IDX_TEAM1] = rgb_scale(team_colour(0), centre);
     frame[LED_IDX_TEAM2] = rgb_scale(team_colour(1), centre);
+    if (distance_mode()) {  // (each by its display: how many of the readings it shows were valid)
+        dist_t d[2];
+        distances(d, now);
+        frame[LED_IDX_TEAM1] = rgb_scale(DIST_COLOUR[d[0].valid], centre);
+        frame[LED_IDX_TEAM2] = rgb_scale(DIST_COLOUR[d[1].valid], centre);
+    }
 
     // Base: owner colour.
     if (s_winner >= 0) {
@@ -4752,6 +4850,11 @@ void app_main(void)
             if (ident_now != ident_was) {
                 ident_was = ident_now;
                 next_disp = next_led = now;
+            }
+            static bool blank_was;  // (the distance mode's dark after a ranging window: on its edges too)
+            if (dist_blank(now) != blank_was) {
+                blank_was = !blank_was;
+                next_disp = now;
             }
             if ((int32_t)(now - next_disp) >= 0) {
                 next_disp = now + 50;

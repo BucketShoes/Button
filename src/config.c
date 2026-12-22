@@ -81,7 +81,7 @@ void config_defaults(config_t *c)
 void config_sanitise(config_t *c)
 {
     c->version = CONFIG_VERSION;
-    if (c->mode > MODE_TWO_TIMERS) c->mode = MODE_TWO_TIMERS;
+    if (c->mode > MODE_DISTANCE) c->mode = MODE_TWO_TIMERS;
     if (c->sound_set >= SOUNDS_COUNT) c->sound_set = SOUNDS_SCIFI;
     if (c->volume > CONFIG_VOLUME_MAX) c->volume = CONFIG_VOLUME_MAX;
     if (c->initial_owner > 2) c->initial_owner = 0;

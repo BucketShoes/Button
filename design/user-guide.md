@@ -36,7 +36,7 @@ press **Connect a button**. You can connect several buttons. With no hardware, a
 - **Sounds:** play any of the button's sounds, or stop them.
 - **Clocks:** live clocks (one shared clock in one-timer mode), −1 min / −10 s, +1 min / +10 s, or set an exact time (m:ss), even while running.
 - **Settings (saved on the button):**
-  - name and mode (teams only / one timer / two timers);
+  - name and mode (teams only / one timer / two timers / distance);
   - count down or up, and whether the numbers show on the displays;
   - durations (one in one-timer mode), the owner after reset, the first capture (random / team 1 / team 2), the hold time, the team colours, the volume and the LED brightness;
   - scanning for devices, sending them to the network and how often, ranging for the map, the Wi-Fi power (8.5 dBm by default), this board's FTM offset (kept through Defaults and not copied), "Power rails held on" (on by default from 2026-12-20: the rails stay on while on or auto-off, as on USB, instead of switching on for each auto-off display flash; costs a little current. A workaround for an intermittent inrush glitch, worse when the radio draws more at once, and expected to be temporary: see `design/plans.md`, "Power: still open"), and "Stay awake while on" (off by default: keeps it out of light sleep on a battery too, a workaround from a light-sleep hang during development; a crash with it off turns it on);
@@ -64,6 +64,7 @@ The protocol is in [ble-protocol.md](ble-protocol.md).
   - **Teams only:** the ring shows who owns the button. There are no clocks: the owner's display shows dashes ("--:--") with the same colon, highlight and hold cues as a clock, and the other display is blank.
   - **One timer:** one shared clock, which runs whichever team owns the button. Whoever owns it when the clock runs out wins. It shows only on the owner's display, and the other display is blank, so it reads as one clock that belongs to them. While uncaptured it shows on one display only, neither lit: the team the next press goes for (the first display when that's random).
   - **Two timers:** a reverse chess clock; the owner's clock runs.
+  - **Distance:** for checking FTM ranging. Captures, the ring and the display highlights are as teams only, in a line too, but both displays show this button's own FTM distances from its latest session to each node (it the initiator, less both nodes' FTM offsets): "12:34" is 12.34 m, "1234" is 1234 m from 100 m, "--:--" no valid distance (the session failed, or none in the last 30 s). In a line: the previous button on display 1 and the next on display 2, wrapping at the ends. Otherwise the nearest on display 1 and the second nearest on display 2. The team LED by each display shows how many of that session's 8 readings were valid: off (0), red, orange, yellow, green, cyan, blue, violet, white (8). After each ranging window both displays go dark for 80 ms, to show when it happened.
   - **"Own" and "hold":** a team *owns* the button (it's in their control); a player *holds* the lid (pressing it).
 - **Clocks:** count down (win at 0:00) or up (win at the duration; a duration of 0 means no limit). Default: two timers counting down from 10:00.
 - **Face press:** any of the three switches counts (an OR). The lid counts as pressed until 50 ms after the last contact.

@@ -10,12 +10,14 @@
 // Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
 #define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 
-enum { MODE_TEAMS = 0, MODE_ONE_TIMER = 1, MODE_TWO_TIMERS = 2 };
+// MODE_DISTANCE (from 2026-12-22): the game runs as teams only, and the displays show FTM distances to the nodes
+// beside it (main.c, "distance mode"), the team LEDs how many readings were valid.
+enum { MODE_TEAMS = 0, MODE_ONE_TIMER = 1, MODE_TWO_TIMERS = 2, MODE_DISTANCE = 3 };
 #include "sounds.h"  // SOUNDS_*: the sound set (byte 2)
 
 typedef struct __attribute__((packed)) {
     uint8_t version;              //  0 CONFIG_VERSION
-    uint8_t mode;                 //  1 MODE_*
+    uint8_t mode;                 //  1 MODE_* (a build before 2026-12-22 takes 3, distance, as two timers)
     uint8_t sound_set;            //  2 SOUNDS_*: the capture build-up, captures, countdown and win
     // Byte 3, bit fields from bit 0 (GCC allocates them from the least significant bit on these little-endian chips).
     uint8_t count_up : 1;         //  3 bit0: 0 = count down to 0, 1 = count up (to duration, 0 = no limit)

@@ -29,6 +29,7 @@ void ftm_peer_place(uint16_t id, uint8_t mode, uint8_t flags, const uint8_t mac[
 void ftm_peer_power(uint16_t id, bool on);
 void ftm_peer_links(uint16_t id, const uint16_t *ids, int n);  // its latest status's links
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
+void ftm_peer_offset(uint16_t id, int16_t cm);  // its FTM offset (config_t.ftm_offset_cm), from its settings event
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
 // How long until ranging next needs ftm_tick (ms; -1: nothing planned): the game loop wakes then, so the windows keep
 // time in auto-off too (which otherwise waits up to a second between passes). A result coming in, or the station
@@ -40,3 +41,14 @@ void ftm_take(const uint8_t *item, uint8_t n);
 // The ranges kept, from *pos on: up to max entries of 9 bytes (u16 from, u16 to, u16 cm, u8 spread, u16 age s).
 // Returns the count; *pos past the end when done.
 int ftm_ranges(int *pos, uint8_t *out, int max);
+// This node's own latest session to each node it has called (it the initiator), for the distance mode (main.c): the
+// raw distance (cm, 0xFFFF: failed, or no report), how many of its FRM_COUNT (8) readings were valid (0 when failed),
+// the target's FTM offset as known when it came in, and when (local ms). Returns the count.
+typedef struct {
+    uint16_t id, cm;
+    uint8_t valid;
+    int16_t off_cm;
+    uint32_t at;
+} ftm_own_t;
+int ftm_own(ftm_own_t *out, int max);
+uint32_t ftm_window_ended(void);  // local ms (esp_timer) the last ranging window ended; 0: none yet

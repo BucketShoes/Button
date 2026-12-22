@@ -53,7 +53,7 @@
     const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, x: 0, y: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
     const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
-    const gm = () => line.id ? MODE_TEAMS : cfg.mode;  // the mode the game runs in (a line: teams-only; the setting stays)
+    const gm = () => line.id ? MODE_TEAMS : modeGame(cfg.mode);  // the mode the game runs in (a line: teams-only; the setting stays)
     const timed = () => gm() !== MODE_TEAMS;
     const share = t => { if (gm() === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
     log.set(d.id, []);
@@ -134,7 +134,7 @@
     // An admin action for this button (or every button), as the firmware's on_mesh_ev and handle_op.
     sim.act = (kind, v, admin) => {
       if (sim.asleep) return;
-      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (cfg.mode !== was && !line.id) reset(); snapshot(3, admin); return; }
+      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (modeGame(cfg.mode) !== modeGame(was) && !line.id) reset(); snapshot(3, admin); return; }
       const op = v.getUint8(0);
       switch (op) {
         case OP.START: s.running = s.winner < 0; s.gamePaused = false; break;
@@ -169,12 +169,12 @@
             if (!line.id) line.prevMode = cfg.mode;
             Object.assign(line, { id, type: v.getUint8(3), ends: v.getUint8(4), retake: v.getUint16(5, true),
               advance: v.getUint16(7, true), members, start: owner === 2 ? 0 : owner >= 0 ? owner + 1 : line.start });
-            if (!was && cfg.mode !== MODE_TEAMS) reset();  // (teams-only from now: the game resets, the setting stays)
+            if (!was && modeGame(cfg.mode) !== MODE_TEAMS) reset();  // (teams-only from now: the game resets, the setting stays)
             if (owner === 2) { s.owner = -1; s.running = false; }
             else if (owner >= 0) { s.owner = owner; s.running = true; }
           } else if (line.id && (!id || line.id === id)) {
             line.id = 0; line.members = [];
-            if (cfg.mode !== MODE_TEAMS) reset();  // (back to its own mode, which the line never changed)
+            if (modeGame(cfg.mode) !== MODE_TEAMS) reset();  // (back to its own mode, which the line never changed)
           } else break;
           snapshot(4, admin);
           break;
