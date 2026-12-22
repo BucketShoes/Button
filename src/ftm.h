@@ -1,7 +1,7 @@
 // Ranging between nodes with Wi-Fi FTM (fine timing measurement), for the map (design/map.md).
 // Nodes range each other in slots back to back on network time (ftm.c): each slot starts with a Wi-Fi window in
 // which every node is an FTM responder and initiator at once, and they range each other in lockstep rounds, every
-// pair both ways; then 8 s of BLE device scanning with Wi-Fi stopped. Wi-Fi runs only in the windows, and the BLE
+// pair both ways; then BLE device scanning with Wi-Fi stopped (SLOT_LISTEN_MS, ftm.c). Wi-Fi runs only in the windows, and the BLE
 // device scan is held for all of each window.
 // Results go out as range items (scan.h, SCAN_KIND_RANGES) through the same spreading as scan reports.
 // Everything but the Wi-Fi event handler runs on the game loop (ftm_tick).

@@ -28,10 +28,10 @@ network time and a list of nodes every node works out the same way.
 - **The list:** every node whose place event says it can range (setting on, with its SoftAP MAC), that isn't known to
   be off (its power events), and that another node lists among its links in its latest status. The last rule leaves
   out buttons from an old log that nobody's linked to any more. In node-id order.
-- **Slots:** back to back on network time from 0, each a Wi-Fi window then 8 s (`SLOT_LISTEN_MS`) of BLE device
-  scanning with Wi-Fi stopped: a tracker advertising every 3.5 s is heard twice between windows. A window is 60 ms,
+- **Slots:** back to back on network time from 0, each a Wi-Fi window then 1 s (`SLOT_LISTEN_MS`; 8 s until 2026-12-22) of BLE device
+  scanning with Wi-Fi stopped (at 8 s a tracker advertising every 3.5 s was heard twice between windows; at 1 s only in some gaps). A window is 60 ms,
   the rounds (below) and 100 ms, in whole scan-log seconds (`SLOG_SEC_MS`, 1 s): 1 s with 2-4 nodes, 2 s with 5-10,
-  so a slot is 9 s with up to 4. The window's start ("zero") is a multiple of the slot on network time, so it's also
+  so a slot is 2 s with up to 4 (9 s at the old 8 s). The window's start ("zero") is a multiple of the slot on network time, so it's also
   a scan-log second's start: every node in it holds its BLE device scan from zero to the window's end, and the scan
   log's seconds are each all scanning or all not. A node that comes to a window more than 100 ms after zero (woken
   late, or the clock jumped) sits it out.

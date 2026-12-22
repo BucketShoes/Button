@@ -9,6 +9,9 @@
 // Record types (u8 type, u8 len, then len bytes). 0xFF is erased flash: the end of a sector's records.
 enum {
     SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SEC record's start
+    // SLOG_SEC: a span of scanning, not necessarily a second: SLOG_SEC_MS (1000 now, to change), and the first after a
+    // TIME is part of one; the spans may become uneven (windows of different kinds). Readers that add 1000 ms per
+    // record (docs/slog.js, bench scripts) assume today's value.
     SLOG_SEC = 2,    // a second of scanning (SLOG_SEC_MS after the previous TIME or SEC): u8 listening % (0..100),
                      // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts

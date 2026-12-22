@@ -39,7 +39,10 @@ static const char *TAG = "ftm";
 //    map), when even a normal session (NORMAL_MS) started now couldn't be done by the time its target has its next
 //    round's session (the next round's call time), or, in the window's last round, by the window's end: that call
 //    isn't made (a session never started, not one ended). The fresh order each window spreads which pairs that hits.
-#define SLOT_LISTEN_MS 8000   // the BLE device scan between windows: 8000 hears a tracker advertising every 3500 ms twice
+// The BLE device scan between windows. 2026-12-22: 1000 for now (with 2-4 nodes a 1 s window, so a session to each
+// node every 2 s), as in the fast tests; a setting for it next. 8000 (before then) heard a tracker advertising every
+// 3500 ms twice; 1000 hears it in some gaps only.
+#define SLOT_LISTEN_MS 1000
 #define FIRST_MS 60           // the first round, after zero
 #define ROUND_MS 100
 #define CALL_MS 5             // a call, after its round's start
