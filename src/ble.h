@@ -65,6 +65,10 @@ void ble_set_notify_task(void *task);
 void ble_set_scan(bool on);
 // Held (FTM ranging, ftm.c): the device scan stops, and no Coded scan starts, until released.
 void ble_scan_hold(bool hold);
+// The radio schedule (ftm.c) has a Coded scan slot: start the scan for other buttons now. While on (this node is in a
+// schedule), the scan's own timer starts none itself after the first minute; it still does for the first minute.
+void ble_coded_scan_now(void);
+void ble_coded_by_schedule(bool on);
 // Looking for buttons or connecting to one (the Coded scan, or a connect attempt, is under way).
 bool ble_finding(void);
 // The device scan is listening on 1M (its own scan, or the Coded scan, which takes 1M adverts too while it's on).

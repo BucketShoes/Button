@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CONFIG_VERSION 8
+#define CONFIG_VERSION 9
 // Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
 #define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 
@@ -52,7 +52,18 @@ typedef struct __attribute__((packed)) {
     // Version 8: Wi-Fi transmit power (FTM ranging), in 0.25 dBm (IDF's unit): one of IDF's steps, CONFIG_TX_STEPS
     // (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Anything else is taken down to a step.
     uint8_t wifi_tx_qdbm;         // 50
-} config_t;                       // 51 bytes
+    // Version 9 (2026-12-23): the radio schedule (ftm.c, design/map.md "Radio schedule"). One for the whole network:
+    // every node keeps the newest (sched_ds, then sched_by) it has heard, from any node's settings, and the schedule
+    // follows it from 15 s after sched_ds. A settings write changes these only when it carries this node's own
+    // sched_ds and sched_by (the page's copy is up to date); then this node stamps it.
+    uint8_t ftm_dir;              // 51 ranging per window: 0 auto (both ways if that window is 1600 ms or less), 1 one
+                                  //    way (the two ways in turn, window by window), 2 both ways
+    uint8_t scan_spans;           // 52 BLE device scan between windows, in SLOG_SPAN_MS spans (1..60; default 1)
+    uint8_t coded_every;          // 53 a Coded scan for other buttons after every this many windows (0 auto: as many
+                                  //    as fit in 15 s, at least 1)
+    uint32_t sched_ds;            // 54 network time of the last change to the three above, 100 ms (0: never changed)
+    uint16_t sched_by;            // 58 the node that changed them
+} config_t;                       // 60 bytes
 
 #define CONFIG_SCAN 1
 #define CONFIG_REPORT 2
@@ -62,10 +73,12 @@ typedef struct __attribute__((packed)) {
 #define CONFIG_V5_LEN 46
 #define CONFIG_V6_LEN 48
 #define CONFIG_V7_LEN 50
+#define CONFIG_V8_LEN 51
+#define CONFIG_SPANS_MAX 60
 #define CONFIG_TX_STEPS {8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80}  // IDF esp_wifi_set_max_tx_power's, 0.25 dBm
 #define CONFIG_TX_DEFAULT 34  // 8.5 dBm
 
-_Static_assert(sizeof(config_t) == 51, "config_t layout is part of the BLE protocol");
+_Static_assert(sizeof(config_t) == 60, "config_t layout is part of the BLE protocol");
 _Static_assert(__builtin_offsetof(config_t, volume) == 4, "the flags must share byte 3");
 _Static_assert(__builtin_offsetof(config_t, sparse_min) == 38, "config_t layout is part of the BLE protocol");
 #define CONFIG_VOLUME_MAX 125

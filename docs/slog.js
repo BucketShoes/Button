@@ -137,7 +137,7 @@ const slog = (() => {
         if (type === 1 && n >= 12) {  // TIME
           t = Number(dv.getBigInt64(r, true));
           ev.push(`${iso(t)},${t},time,uptime ${dv.getUint32(r + 8, true)} ms`);
-        } else if (type === 2 && t !== null) {  // SEC
+        } else if (type === 2 && t !== null) {  // SPAN (SEC until 2026-12-23): counted as 1000 ms, src/slog.h
           t += 1000;
           const pct = u[r], nb = u[r + 1];
           let v = r + 2 + nb;
@@ -146,7 +146,7 @@ const slog = (() => {
             const x = u[v++], [hi, lo] = bin(x >> 2), d = slots.get(i) || {};
             rd.push(`${iso(t - 1000)},${t - 1000},${i},${d.addr || ""},${d.kind || ""},${d.company || ""},${d.name || ""},${hi},${lo},${COUNT[x & 3]},${pct}`);
           }
-          if (!nb) ev.push(`${iso(t - 1000)},${t - 1000},quiet second,listening ${pct}%`);
+          if (!nb) ev.push(`${iso(t - 1000)},${t - 1000},quiet span,listening ${pct}%`);
         } else if (type === 3 && n >= 11) {  // SLOT
           const addr = [...u.subarray(r + 2, r + 8)].reverse().map(x => x.toString(16).padStart(2, "0")).join(":");
           const c = dv.getUint16(r + 8, true), nm = new TextDecoder().decode(u.subarray(r + 11, r + 11 + u[r + 10])).replace(/[",\n\r]/g, " ");

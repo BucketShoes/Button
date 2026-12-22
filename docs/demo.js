@@ -524,7 +524,7 @@
     const namesQ = [];
     let demoLog = null;
     // Sectors as the firmware writes them (src/slog.c): header, TIME, SLOT records (with the advert interval), then
-    // SEC records: what this button hears of the made-up ten minutes (makeWorld).
+    // SPAN records: what this button hears of the made-up ten minutes (makeWorld).
     function makeLog(id) {
       if (!world) world = makeWorld();
       const out = [], devs = [...world.tags, ...world.btns.filter(f => f.id !== id)], [bx, by] = POS[id];

@@ -8,11 +8,13 @@
 
 // Record types (u8 type, u8 len, then len bytes). 0xFF is erased flash: the end of a sector's records.
 enum {
-    SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SEC record's start
-    // SLOG_SEC: a span of scanning, not necessarily a second: SLOG_SEC_MS (1000 now, to change), and the first after a
-    // TIME is part of one; the spans may become uneven (windows of different kinds). Readers that add 1000 ms per
-    // record (docs/slog.js, bench scripts) assume today's value.
-    SLOG_SEC = 2,    // a second of scanning (SLOG_SEC_MS after the previous TIME or SEC): u8 listening % (0..100),
+    SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SPAN record's start
+    // SLOG_SPAN (called SEC until 2026-12-23): a span of scanning. Not always whole seconds nor evenly spaced: spans
+    // follow the radio schedule (ftm.c, ftm_span_end), SLOG_SPAN_MS each between ranging windows, but the one after a
+    // start, a schedule change or a coded scan slot can be shorter (a coded slot's is 600 ms). A record starts
+    // SLOG_SPAN_MS after the previous one's start unless a TIME record comes first; readers count SLOG_SPAN_MS per
+    // record (docs/slog.js, bench scripts), so only a short span's own length is read wrong.
+    SLOG_SPAN = 2,   // a span of scanning (SLOG_SPAN_MS after the previous TIME or SPAN): u8 listening % (0..100),
                      // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
                      // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average). From 2026-12-15
@@ -54,15 +56,17 @@ typedef struct __attribute__((packed)) {
     uint8_t test;
     // From 2026-12-18 (21 bytes, from 16): the responder's channel (0: not known) and the window's slot number,
     // low 32 bits (its time: slot x the slot length, on network time), so the log has times without its seconds.
+    // From scan-log version 2 (2026-12-23, the sector header's version byte): the window's zero on network time in
+    // 100 ms, low 32 bits (slots are no longer of one length from network time 0).
     uint8_t ch;
     uint32_t slot;
 } slog_ftm_t;
 
-// A SEC record's span: from a multiple of this on network time (so ranging's windows, ftm.c, fill whole ones).
-#define SLOG_SEC_MS 1000
+// A SPAN record's usual length (see SLOG_SPAN): the BLE device scan between ranging windows is a whole number of these.
+#define SLOG_SPAN_MS 1000
 
 void slog_init(void);
-// Every game-loop pass: a SEC record each second while scanning; LINKS each minute. allowed: on or auto-off
+// Every game-loop pass: a SPAN record each span while scanning; LINKS each minute. allowed: on or auto-off
 // (what's buffered is written when it stops); battery_ok: not dead or overdischarged (otherwise nothing more is
 // written at all, and what's buffered is dropped).
 void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok);

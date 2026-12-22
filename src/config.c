@@ -76,12 +76,18 @@ void config_defaults(config_t *c)
     c->scan_flags = CONFIG_SCAN | CONFIG_REPORT | CONFIG_FTM | CONFIG_SLEEP_ON | CONFIG_PWR_HOLD;  // (light sleep allowed: the default from 2026-12-18)
     c->report_ds = 10;
     c->wifi_tx_qdbm = CONFIG_TX_DEFAULT;
+    c->ftm_dir = 0;  // auto
+    c->scan_spans = 1;  // (as the fast tests: a session to each node about every 2 s with up to 8 nodes)
+    c->coded_every = 0;  // auto
 }
 
 void config_sanitise(config_t *c)
 {
     c->version = CONFIG_VERSION;
     if (c->mode > MODE_DISTANCE) c->mode = MODE_TWO_TIMERS;
+    if (c->ftm_dir > 2) c->ftm_dir = 0;
+    if (c->scan_spans < 1) c->scan_spans = 1;
+    if (c->scan_spans > CONFIG_SPANS_MAX) c->scan_spans = CONFIG_SPANS_MAX;
     if (c->sound_set >= SOUNDS_COUNT) c->sound_set = SOUNDS_SCIFI;
     if (c->volume > CONFIG_VOLUME_MAX) c->volume = CONFIG_VOLUME_MAX;
     if (c->initial_owner > 2) c->initial_owner = 0;
@@ -140,6 +146,10 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
+    } else if (ver == 8 && len == CONFIG_V8_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V8_LEN);  // version 9 added the radio schedule at the end: defaults, never changed
+        config_sanitise(c);
+        ESP_LOGI(TAG, "loaded saved settings (version 8, radio schedule defaulted)");
     } else if (ver == 7 && len == CONFIG_V7_LEN) {
         memcpy(c, &tmp.now, CONFIG_V7_LEN);  // version 8 added the Wi-Fi power at the end: its default
         config_sanitise(c);

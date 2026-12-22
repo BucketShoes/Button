@@ -86,7 +86,7 @@ bool scan_heard_node(uint16_t id, uint32_t within_ms);
 // RSSI bins: 2 dB from -10 to -49 (0-19: -10/-11 .. -48/-49), 1 dB from -50 to -86 (20-56), 2 dB from -87 to -100
 // (57-63); stronger than -10 is bin 0, weaker than -100 bin 63.
 uint8_t scan_rssi_bin(int rssi);
-int scan_log_second(uint8_t *out, int max, uint32_t next_cut);  // the second before the cut; next_cut: local ms
+int scan_log_span(uint8_t *out, int max, uint32_t next_cut);  // the span before the cut; next_cut: local ms
 void scan_log_cut(uint32_t cut);
 // Debug trace over USB (serial "a1"/"a0"): lines "A <local us> <address> <type> <rssi>" for every advert,
 // "S <local us> <kind 0 none 1 Coded 2 device> <device scan wanted> <held> <listening>" at every scan state change,

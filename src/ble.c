@@ -126,6 +126,8 @@ static uint32_t s_synced_at;
 static conn_t s_conn[MAX_CONN];
 static struct ble_npl_event s_restart_ev;
 static struct ble_npl_callout s_scan_co;
+static struct ble_npl_event s_coded_ev;  // (ble_coded_scan_now: scan_start, from the schedule)
+static volatile bool s_sched_coded;
 static struct ble_npl_callout s_adv_co;  // advertising retry, after a failure to configure or start
 static struct ble_npl_callout s_param_co;
 
@@ -722,6 +724,13 @@ void ble_scan_hold(bool hold)
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
+void ble_coded_scan_now(void)
+{
+    if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_coded_ev);
+}
+
+void ble_coded_by_schedule(bool on) { s_sched_coded = on; }
+
 void ble_set_scan(bool on)
 {
     if (on == s_track) return;
@@ -734,6 +743,12 @@ void ble_set_scan(bool on)
 static void scan_start(struct ble_npl_event *ev)
 {
     if (!s_synced) return;
+    // In a radio schedule its Coded slots start the scans (ev: s_coded_ev); the timer's own only in the first minute.
+    uint32_t up = (uint32_t)(ble_npl_time_ticks_to_ms32(ble_npl_time_get()) - s_synced_at);
+    if (s_sched_coded && ev != &s_coded_ev && up >= SCAN_EARLY_FOR_MS) {
+        scan_later(scan_gap_ms());
+        return;
+    }
     int skip = s_slow ? SKIP_SLOW
                : s_connecting ? SKIP_CONNECTING
                : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
@@ -1307,6 +1322,7 @@ void ble_init(const char *name)
     ble_npl_event_init(&s_restart_ev, restart_ev_fn, NULL);
     ble_npl_event_init(&s_track_ev, track_ev_fn, NULL);
     ble_npl_callout_init(&s_scan_co, nimble_port_get_dflt_eventq(), scan_start, NULL);
+    ble_npl_event_init(&s_coded_ev, scan_start, NULL);
     ble_npl_callout_init(&s_adv_co, nimble_port_get_dflt_eventq(), adv_retry_fn, NULL);
     ble_npl_callout_init(&s_param_co, nimble_port_get_dflt_eventq(), param_check, NULL);
     nimble_port_freertos_init(host_task);

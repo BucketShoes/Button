@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "mesh.h"
 #include "scan.h"
+#include "ftm.h"
 
 static const char *TAG = "slog";
 
@@ -17,7 +18,7 @@ static const char *TAG = "slog";
 #define MAX_SECTORS 1024
 #define MAGIC 0x31474C53u   // "SLG1"
 #define HDR_LEN 16          // u32 magic, u32 seq, u32 epoch, u16 node, u8 version, u8 0
-#define VERSION 1
+#define VERSION 2  // (2 from 2026-12-23: slog_ftm_t.slot is the window's zero, slog.h)
 #define BUF 256             // records gathered in RAM, written when this full (or every FLUSH_MS)
 #define FLUSH_MS 5000
 #define LINKS_MS 60000
@@ -33,8 +34,8 @@ static uint8_t s_buf[BUF];
 static int s_buf_n;
 static uint32_t s_flush_at, s_links_at;
 static uint32_t s_from_l, s_bound_l;    // local ms (esp_timer) of the second going now's start and end
-static int64_t s_t_next;                // network ms the next SEC record stands for the end of (0: write a TIME first)
-static int64_t s_bound;                 // the network ms the scan-log second going now ends at (a multiple of SLOG_SEC_MS)
+static int64_t s_t_next;                // network ms a reader takes the next SPAN record to start at (0: write a TIME first)
+static int64_t s_from, s_bound;         // network ms the scan-log span going now started and ends at (ftm_span_end)
 static bool s_on;
 
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -95,7 +96,7 @@ static void put_time(int64_t net_ms)
     wr32(b + 4, (uint32_t)((uint64_t)net_ms >> 32));
     wr32(b + 8, (uint32_t)(esp_timer_get_time() / 1000));
     put(SLOG_TIME, b, sizeof b);
-    s_t_next = net_ms + SLOG_SEC_MS;
+    s_t_next = net_ms;
 }
 
 void slog_init(void)
@@ -156,22 +157,25 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         s_t_next = 0;
         s_links_at = now;
     }
-    // Each SEC record is a span between multiples of SLOG_SEC_MS on network time (the first one, from starting, part
-    // of one), so ranging's windows (ftm.c), which start and end on them, fill whole ones. What's in it is booked by
+    // Each SPAN record is a span of the radio schedule (ftm_span_end: SLOG_SPAN_MS each between ranging windows, a
+    // window or a coded scan slot as one; with no schedule, between multiples of SLOG_SPAN_MS on network time). The
+    // first one, from starting, is part of one. A window has no record (nothing heard, the scan held). What's in it is booked by
     // when it happened, not by this pass: the adverts by when they came (scan.c, against the cut: the span's end on
     // the local clock), the listening from the scan's own starts and stops (ble.c). The record is written at the
     // first pass after its end.
     uint32_t tl = (uint32_t)(esp_timer_get_time() / 1000);
     if (!s_bound) {
-        s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;
+        s_from = net_ms;
+        s_bound = ftm_span_end(net_ms);
         s_from_l = tl;
         s_bound_l = tl + (uint32_t)(s_bound - net_ms);
         scan_log_cut(s_bound_l);
     }
     if (net_ms >= s_bound) {
-        int64_t start = s_bound - SLOG_SEC_MS;
+        int64_t start = s_from;
         uint32_t from = s_from_l, to = s_bound_l;
-        s_bound = (net_ms / SLOG_SEC_MS + 1) * SLOG_SEC_MS;  // (seconds missed, waking late: the next record has them all)
+        s_from = s_bound;
+        s_bound = ftm_span_end(net_ms);  // (spans missed, waking late: the next record has them all)
         s_from_l = to;
         s_bound_l = tl + (uint32_t)(s_bound - net_ms);
         uint32_t span = to - from;
@@ -184,12 +188,12 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         }
         int pct = (int)(ble_listen_ms(from, to, NULL) * 100 / (span ? span : 1));
         b[0] = (uint8_t)(pct > 100 ? 100 : pct);  // (never 0xFF: a byte that isn't erased flash)
-        int n = scan_log_second(b + 1, (int)sizeof b - 1, s_bound_l);
+        int n = scan_log_span(b + 1, (int)sizeof b - 1, s_bound_l);
         if (b[0] || n > 1) {
             // Its time: straight after the last one, or a TIME record first (a gap, or the network clock jumped).
-            if (s_t_next != start + SLOG_SEC_MS) put_time(start);
-            put(SLOG_SEC, b, 1 + n);
-            s_t_next += SLOG_SEC_MS;
+            if (s_t_next != start) put_time(start);
+            put(SLOG_SPAN, b, 1 + n);
+            s_t_next = start + SLOG_SPAN_MS;
         }
     }
     if (now - s_links_at >= LINKS_MS) {

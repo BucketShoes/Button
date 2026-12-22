@@ -1,7 +1,7 @@
 // Ranging between nodes with Wi-Fi FTM (fine timing measurement), for the map (design/map.md).
-// Nodes range each other in slots back to back on network time (ftm.c): each slot starts with a Wi-Fi window in
-// which every node is an FTM responder and initiator at once, and they range each other in lockstep rounds, every
-// pair both ways; then BLE device scanning with Wi-Fi stopped (SLOT_LISTEN_MS, ftm.c). Wi-Fi runs only in the windows, and the BLE
+// Nodes range each other on a radio schedule on network time (ftm.c, sched_make): Wi-Fi windows in which every node
+// is an FTM responder and initiator at once, ranging each other in lockstep rounds (one way or both), each followed by
+// BLE device scanning with Wi-Fi stopped, and a Coded scan for other buttons every few windows. Wi-Fi runs only in the windows, and the BLE
 // device scan is held for all of each window.
 // Results go out as range items (scan.h, SCAN_KIND_RANGES) through the same spreading as scan reports.
 // Everything but the Wi-Fi event handler runs on the game loop (ftm_tick).
@@ -24,10 +24,17 @@ void ftm_config(bool on);
 void ftm_tx_power(uint8_t qdbm);  // Wi-Fi transmit power, 0.25 dBm (config_t.wifi_tx_qdbm): from the next start
 bool ftm_enabled(void);  // ranging switched on in the settings (CONFIG_FTM)
 void ftm_softap_mac(uint8_t mac[6]);
-// What the node knows of the others (and itself), from their events.
-void ftm_peer_place(uint16_t id, uint8_t mode, uint8_t flags, const uint8_t mac[6]);
-void ftm_peer_power(uint16_t id, bool on);
-void ftm_peer_links(uint16_t id, const uint16_t *ids, int n);  // its latest status's links
+// What the node knows of the others (and itself), from their events, with each event's network time (at): the
+// schedule takes them as of 15 s ago by those times, so every node changes together.
+void ftm_peer_place(uint16_t id, int64_t at, uint8_t mode, uint8_t flags, const uint8_t mac[6]);
+void ftm_peer_power(uint16_t id, int64_t at, bool on);
+void ftm_peer_links(uint16_t id, int64_t at, const uint16_t *ids, int n);  // a status's links
+// A node's radio schedule settings (config_t.ftm_dir, scan_spans, coded_every, sched_ds, sched_by), from its
+// settings event or this node's own: the newest is the network's, from 15 s after sched_ds.
+void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded);
+// The end of the scan log's span that net is in (network ms): the schedule's (slog.c); with none, the next multiple
+// of SLOG_SPAN_MS.
+int64_t ftm_span_end(int64_t net);
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
 void ftm_peer_offset(uint16_t id, int16_t cm);  // its FTM offset (config_t.ftm_offset_cm), from its settings event
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);

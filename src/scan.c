@@ -49,8 +49,8 @@ typedef struct {
     uint32_t due;
     uint8_t n_miss, miss_win, loud_miss;
     int8_t last_rssi;
-    // For the scan log (slog.c): this second's loudest and count, and the next one's (adverts at or after the cut,
-    // s_cut: the next scan-log second has begun but its record isn't written yet), and the slot's device record.
+    // For the scan log (slog.c): this span's loudest and count, and the next one's (adverts at or after the cut,
+    // s_cut: the next scan-log span has begun but its record isn't written yet), and the slot's device record.
     int8_t sec_peak, nxt_peak;
     uint8_t sec_n, nxt_n;  // adverts (0: not heard; stops at 255)
     bool log_due;       // its device record is to be written (new, or its kind or name learnt)
@@ -65,7 +65,7 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_scanning, s_report;
 static uint32_t s_period = 1000;
 static uint32_t s_win_at, s_rep_t, s_eval_at;
-static volatile uint32_t s_cut;  // local ms the scan log's next second starts (0: none; scan_log_second)
+static volatile uint32_t s_cut;  // local ms the scan log's next span starts (0: none; scan_log_span)
 static uint8_t s_seq;
 static bool s_seq_set;
 static int s_rr;
@@ -284,7 +284,7 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
         d->n_miss = d->loud_miss = 0;
     }
     if (!same || rssi > d->last_rssi) d->last_rssi = rssi;
-    if (s_cut && (int32_t)(now - s_cut) >= 0) {  // (the scan log's next second: booked by when it came)
+    if (s_cut && (int32_t)(now - s_cut) >= 0) {  // (the scan log's next span: booked by when it came)
         if (!d->nxt_n || rssi > d->nxt_peak) d->nxt_peak = rssi;
         if (!same && d->nxt_n < 255) d->nxt_n++;
     } else {
@@ -638,10 +638,10 @@ uint8_t scan_rssi_bin(int rssi)
     return (uint8_t)(57 + (r - 87) / 2);              // 57..63: -87/-88 .. -99/-100
 }
 
-int scan_log_second(uint8_t *out, int max, uint32_t next_cut)
+int scan_log_span(uint8_t *out, int max, uint32_t next_cut)
 {
-    // nb, the bitmap, then a byte per slot heard; values that don't fit (over ~200 devices in a second) are left out.
-    // The adverts before the cut; then those since it are this second's, and next_cut is the next one's start.
+    // nb, the bitmap, then a byte per slot heard; values that don't fit (over ~200 devices in a span) are left out.
+    // The adverts before the cut; then those since it are this span's, and next_cut is the next one's start.
     uint8_t bm[DEVS / 8] = {0}, val[DEVS];
     int nv = 0, top = -1, room = max - 1 - DEVS / 8;
     taskENTER_CRITICAL(&s_mux);
@@ -671,7 +671,7 @@ int scan_log_second(uint8_t *out, int max, uint32_t next_cut)
 void scan_log_cut(uint32_t cut)
 {
     taskENTER_CRITICAL(&s_mux);
-    if (!cut)  // (no second going: what came after the old cut joins this one)
+    if (!cut)  // (no span going: what came after the old cut joins this one)
         for (int i = 0; i < DEVS; i++) {
             dev_t *d = &s_dev[i];
             if (d->nxt_n && (!d->sec_n || d->nxt_peak > d->sec_peak)) d->sec_peak = d->nxt_peak;

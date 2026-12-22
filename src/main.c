@@ -1366,14 +1366,47 @@ static void scan_apply(void)
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
     ftm_tx_power(s_cfg.wifi_tx_qdbm);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
+    ftm_sched_put(s_cfg.sched_ds, s_cfg.sched_by, s_cfg.ftm_dir, s_cfg.scan_spans, s_cfg.coded_every);
     if (s_radio) ble_set_scan(on);
 }
+
+// ---- the radio schedule's settings: the network's, the newest any node has (config_t version 9; ftm.c)
+static bool sched_newer(uint32_t ds, uint16_t by, uint32_t ds0, uint16_t by0) { return ds > ds0 || (ds == ds0 && by > by0); }
+static bool sched_same(const config_t *a, const config_t *b)
+{
+    return a->ftm_dir == b->ftm_dir && a->scan_spans == b->scan_spans && a->coded_every == b->coded_every;
+}
+static void sched_copy(config_t *to, const config_t *from)
+{
+    to->ftm_dir = from->ftm_dir, to->scan_spans = from->scan_spans, to->coded_every = from->coded_every;
+    to->sched_ds = from->sched_ds, to->sched_by = from->sched_by;
+}
+// A settings write (page, or an admin action): its schedule settings count only as an edit of this node's own (its
+// own stamp: the page's copy was up to date), then stamped now; or as they are when stamped newer; otherwise this
+// node's are kept (a page's stale copy doesn't put an older schedule back).
+static void sched_from_write(config_t *c, const config_t *old)
+{
+    if (c->sched_ds == old->sched_ds && c->sched_by == old->sched_by) {
+        if (sched_same(c, old)) return;
+        int64_t net = mesh_net_ms64();
+        uint32_t ds = net > 0 ? (uint32_t)(net / 100) : 1;
+        c->sched_ds = ds > old->sched_ds ? ds : old->sched_ds + 1;
+        c->sched_by = mesh_id();
+        ESP_LOGI(TAG, "radio schedule set here: %s, %u spans, Coded every %u", (const char *[]){"auto", "one way", "both ways"}[c->ftm_dir],
+                 c->scan_spans, c->coded_every);
+    } else if (!sched_newer(c->sched_ds, c->sched_by, old->sched_ds, old->sched_by)) {
+        sched_copy(c, old);
+    }
+}
+static config_t s_sched_heard;   // a newer schedule from another node's settings, to adopt (s_sched_adopt)
+static bool s_sched_adopt;
 
 static void apply_config(const config_t *in, uint32_t now)
 {
     config_t old = s_cfg;
     s_cfg = *in;
     config_sanitise(&s_cfg);
+    sched_from_write(&s_cfg, &old);
     config_save(&s_cfg);
     // (In a line the game is teams-only whatever the mode setting: changing it there changes nothing yet.)
     // (Teams only and distance run the same game: between them, nothing to reset.)
@@ -2550,6 +2583,7 @@ static void factory_reset(uint32_t now)
     config_t d;
     config_defaults(&d);
     d.ftm_offset_cm = s_cfg.ftm_offset_cm;  // (a measurement of this board, not a setting to restore)
+    sched_copy(&d, &s_cfg);  // (the network's radio schedule, not this button's)
     memset(&s_line, 0, sizeof s_line);  // out of any line too (apply_config publishes that with the defaults)
     config_blob_save("line2", &s_line, sizeof s_line);
     apply_config(&d, now);
@@ -2935,7 +2969,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         }
         if (!(pl[1] & 32)) p->line_id = 0;
         // (and its power, as a POWER event would: a missed one is put right at the next snapshot)
-        ftm_peer_power(origin, pl[13] == PWR_ON || pl[13] == PWR_AUTO);
+        ftm_peer_power(origin, t, pl[13] == PWR_ON || pl[13] == PWR_AUTO);
         break;
     case EV_CAPTURE:
         if (n < 1) break;
@@ -3021,21 +3055,31 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         p->admin = true;
         break;
     case EV_PLACE:
-        if (n >= 16) ftm_peer_place(origin, pl[0], pl[1], pl + 10);
+        if (n >= 16) ftm_peer_place(origin, t, pl[0], pl[1], pl + 10);
         break;
-    case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode)
+    case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode; the radio schedule from 9)
         if (n >= offsetof(config_t, ftm_offset_cm) + 2 && pl[0] >= 7)
             ftm_peer_offset(origin, (int16_t)rd_u16(pl + offsetof(config_t, ftm_offset_cm)));
+        if (n >= sizeof(config_t) && pl[0] >= 9) {
+            config_t c;
+            memcpy(&c, pl, sizeof c);
+            ftm_sched_put(c.sched_ds, c.sched_by, c.ftm_dir, c.scan_spans, c.coded_every);
+            const config_t *best = s_sched_adopt ? &s_sched_heard : &s_cfg;
+            if (origin != mesh_id() && sched_newer(c.sched_ds, c.sched_by, best->sched_ds, best->sched_by)) {
+                s_sched_heard = c;
+                s_sched_adopt = true;  // (taken on in the game loop: not from inside a timeline replay)
+            }
+        }
         break;
     case EV_POWER:
-        if (n >= 1) ftm_peer_power(origin, pl[0] == 0 || pl[0] == 3);  // (on, or auto-off: still in the network)
+        if (n >= 1) ftm_peer_power(origin, t, pl[0] == 0 || pl[0] == 3);  // (on, or auto-off: still in the network)
         break;
     case EV_STATUS:
         if (n >= 12) {
             uint16_t ids[MESH_MAX_NEIGHBOURS];
             int k = 0;
             for (; k < pl[11] && k < MESH_MAX_NEIGHBOURS && 12 + 4 * k + 4 <= n; k++) ids[k] = rd_u16(pl + 12 + 4 * k);
-            ftm_peer_links(origin, ids, k);
+            ftm_peer_links(origin, t, ids, k);
         }
         break;
     default:
@@ -4825,6 +4869,18 @@ void app_main(void)
         else if (s_pwr == PWR_AUTO) power_tick_auto(now);
         else power_tick_on(now);
 
+        if (s_sched_adopt) {  // (a newer radio schedule in another node's settings: this node's too, and logged)
+            s_sched_adopt = false;
+            if (sched_newer(s_sched_heard.sched_ds, s_sched_heard.sched_by, s_cfg.sched_ds, s_cfg.sched_by)) {
+                sched_copy(&s_cfg, &s_sched_heard);
+                config_sanitise(&s_cfg);
+                config_save(&s_cfg);
+                ble_publish_config(&s_cfg, sizeof s_cfg);
+                tl_settings();
+                ESP_LOGI(TAG, "radio schedule from %04X: %s, %u spans, Coded every %u", s_cfg.sched_by,
+                         (const char *[]){"auto", "one way", "both ways"}[s_cfg.ftm_dir], s_cfg.scan_spans, s_cfg.coded_every);
+            }
+        }
         if ((int32_t)(now - next_ble) >= 0) {
             next_ble = now + (s_pwr == PWR_OFF || s_pwr == PWR_AUTO ? 1000 : STATE_PUBLISH_MS);
             publish_state(now);
