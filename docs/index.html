@@ -247,6 +247,23 @@
         out of the game pause into a regular pause. Commands go out once and the buttons pass them on to each other, so they
         reach buttons you aren't connected to as well. To copy settings, use "Copy to all" in a button's settings.</p>
     </details>
+    <details id="sched-d">
+      <summary>Radio schedule <span class="note">(the whole network)</span></summary>
+      <div class="grid">
+        <label title="Ranging in each Wi-Fi window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">Ranging</label>
+        <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
+        <label title="A span of the BLE device scan (trackers, phones): what's heard is put down in the scan log once a span. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Device scan span</label>
+        <span class="unit"><input type="number" id="s-span" class="num" min="0.1" max="60" step="0.01"> s</span>
+        <label title="How many device scan spans between Wi-Fi windows. More: trackers heard for longer, ranges less often.">Spans per window</label>
+        <span class="unit"><input type="number" id="s-spans" class="num" min="1" max="60" step="1"></span>
+        <label title="A 0.6 s Coded scan for other buttons after every this many windows. Blank: as many as fit in 15 s, the Coded scan included.">Button scan every</label>
+        <span class="unit"><input type="number" id="s-coded" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
+      </div>
+      <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
+      <p class="note">One schedule for every button: a Wi-Fi window (160 ms and 100 ms a round), then the device scan, and
+        after every few of those the Coded scan for other buttons. A change is saved on one button, reaches the others by
+        itself, and every button switches 15 s after it was made, the newest change made on any of them winning.</p>
+    </details>
     <details id="lines-d">
       <summary>Lines <span id="lines-count" class="note"></span></summary>
       <div id="lines" class="lines"></div>
@@ -462,10 +479,6 @@
         <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
         <label title="Wi-Fi transmit power for ranging (default 8.5 dBm). These are the radio's only steps. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><select class="f-txdbm"><option value="2">2</option><option value="5">5</option><option value="7">7</option><option value="8.5">8.5</option><option value="11">11</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16.5">16.5</option><option value="18">18</option><option value="20">20</option></select> dBm</span>
         <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
-        <label title="Settings for the whole network's radio schedule: every button follows the newest change made on any of them, 15 s after it was made (the timeline's settings events show which). Saved on one button, they reach the others by themselves.">Radio schedule</label><span class="note">for the whole network</span>
-        <label title="Ranging in each Wi-Fi window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">Ranging</label><select class="f-ftmdir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
-        <label title="How long the BLE device scan (trackers, phones) runs between Wi-Fi windows, in 1 s spans. More: trackers heard more often, ranges less often.">Device scan</label><span class="unit"><input type="number" class="f-spans num" min="1" max="60" step="1"> s between windows</span>
-        <label title="A 0.6 s Coded scan for other buttons after every this many windows. Blank: as many as fit in 15 s.">Button scan every</label><span class="unit"><input type="number" class="f-coded num" min="1" max="255" step="1" placeholder="auto"> windows</span>
       </div>
       <p class="note">After a capture its call plays out first (about 0.6 to 1.5 s); then pause is 4 s later, reset at 9 s, power off at 14 s. On an uncaptured button, each press
         that doesn't capture flips the team for the next press. Durations take effect at
@@ -514,7 +527,7 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 9, CONFIG_LEN = 60, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 10, CONFIG_LEN = 62, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
              GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25 };
@@ -786,9 +799,9 @@ const lines = {
     this.render();
   },
 };
-// Version 9 (8 with the radio schedule on the end; 8 is 7 with the Wi-Fi power; 7 is 6 with the FTM offset; 6 is 5
-// with the scan settings); 4 to 8 (still in older logs, and from buttons not yet updated) are read too.
-const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, 7: 50, 8: 51, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
+// Version 10 (9 with the span length on the end; 9 is 8 with the radio schedule; 8 is 7 with the Wi-Fi power; 7 is 6 with the FTM offset; 6 is 5
+// with the scan settings); 4 to 9 (still in older logs, and from buttons not yet updated) are read too.
+const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, 7: 50, 8: 51, 9: 60, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
 function parseConfig(dv) {
   const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
@@ -818,11 +831,14 @@ function parseConfig(dv) {
     ftmDir: dv.getUint8(0) >= 9 ? dv.getUint8(51) : 0, scanSpans: dv.getUint8(0) >= 9 ? dv.getUint8(52) : 1,
     codedEvery: dv.getUint8(0) >= 9 ? dv.getUint8(53) : 0,
     schedDs: dv.getUint8(0) >= 9 ? dv.getUint32(54, true) : 0, schedBy: dv.getUint8(0) >= 9 ? dv.getUint16(58, true) : 0,
+    spanMs: dv.getUint8(0) >= 10 ? dv.getUint16(60, true) : 1000,  // (version 9's spans were 1000 ms)
   };
 }
 // The Wi-Fi power steps the radio has (dBm): a value is taken down to one, as the button does.
 const TX_STEPS = [2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20];
 const txStep = d => TX_STEPS.filter(s => s <= d).pop() ?? TX_STEPS[0];
+// A config's radio schedule fields (the network's; version 9-10), to carry over unchanged.
+const schedOf = c => ({ ftmDir: c.ftmDir, scanSpans: c.scanSpans, codedEvery: c.codedEvery, spanMs: c.spanMs, schedDs: c.schedDs, schedBy: c.schedBy });
 function encodeConfig(c) {
   const b = new ArrayBuffer(CONFIG_LEN), dv = new DataView(b);
   dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet);
@@ -838,6 +854,7 @@ function encodeConfig(c) {
   dv.setUint8(50, Math.round(txStep(c.txDbm ?? 8.5) * 4));
   dv.setUint8(51, c.ftmDir ?? 0); dv.setUint8(52, c.scanSpans || 1); dv.setUint8(53, c.codedEvery || 0);
   dv.setUint32(54, c.schedDs || 0, true); dv.setUint16(58, c.schedBy || 0, true);  // (the copy's stamp: see config.h)
+  dv.setUint16(60, c.spanMs || 1000, true);
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -2152,9 +2169,6 @@ class Btn {
     $(e, ".f-period").value = c.reportDs / 10;
     $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
     $(e, ".f-txdbm").value = String(c.txDbm);
-    $(e, ".f-ftmdir").value = String(c.ftmDir ?? 0);
-    $(e, ".f-spans").value = c.scanSpans || 1;
-    $(e, ".f-coded").value = c.codedEvery ? c.codedEvery : "";
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
     $(e, ".name").textContent = this.label();
     this.settingsVisibility();
@@ -2188,10 +2202,8 @@ class Btn {
       reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
       ftmOffset: +$(e, ".f-ftmoff").value || 0,
       txDbm: +$(e, ".f-txdbm").value || 8.5,
-      // (the stamp of this page's copy: the button takes the schedule as an edit only if it's its own)
-      ftmDir: +$(e, ".f-ftmdir").value || 0, scanSpans: Math.round(Math.min(60, Math.max(1, +$(e, ".f-spans").value || 1))),
-      codedEvery: Math.round(Math.min(255, Math.max(0, +$(e, ".f-coded").value || 0))),
-      schedDs: this.cfg ? this.cfg.schedDs : 0, schedBy: this.cfg ? this.cfg.schedBy : 0,
+      // (the radio schedule as the button has it: it's set in Radio schedule, not here)
+      ...schedOf(this.cfg || {}),
       idle: [0, 1, 2, 3].map(i => Math.round(Math.min(IDLE_MAX_MIN, Math.max(0, +$(e, ".f-idle" + i).value || 0)))),
     };
   }
@@ -2206,8 +2218,7 @@ class Btn {
     if (!confirm(`Save these settings here and on ${others.length} other button(s)? Names, FTM offsets and the radio schedule (the network's) are kept.`)) return;
     this.write("config", encodeConfig(c));
     // (each keeps its radio schedule: that's the network's, and an edit here reaches the others by itself)
-    const sched = x => ({ ftmDir: x.ftmDir, scanSpans: x.scanSpans, codedEvery: x.codedEvery, schedDs: x.schedDs, schedBy: x.schedBy });
-    for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name, ftmOffset: b.cfg.ftmOffset, ...sched(b.cfg) }));
+    for (const b of others) b.write("config", encodeConfig({ ...c, name: b.cfg.name, ftmOffset: b.cfg.ftmOffset, ...schedOf(b.cfg) }));
   }
 
   // Clock value now (the replay runs it on to now; a button not reachable is counted on as a guess, since a
@@ -2477,6 +2488,50 @@ document.getElementById("game").addEventListener("click", ev => {
   }
   net.command(ALL, CMD_KIND_OP, data);  // one command; every button passes it on and acts on it
 });
+
+// ---- the radio schedule (one for the network: config_t version 9-10, design/map.md "Radio schedule") ----------------
+// Every button keeps the newest change any of them has made (by schedDs, then schedBy). Shown from the newest copy the
+// page has; saved on the button that has it, with its own stamp, so it takes it as an edit and stamps it now.
+const schedNewest = () => [...buttons.values()].filter(b => b.cfg)
+  .reduce((m, b) => !m || (b.cfg.schedDs || 0) > (m.cfg.schedDs || 0) || ((b.cfg.schedDs || 0) === (m.cfg.schedDs || 0)
+    && (b.cfg.schedBy || 0) > (m.cfg.schedBy || 0)) ? b : m, null);
+let schedEdited = false;
+["s-dir", "s-span", "s-spans", "s-coded"].forEach(id => document.getElementById(id).addEventListener("input", () => { schedEdited = true; }));
+// A window, a cycle and the Coded scan's place for n nodes, as ftm.c's sched_make.
+function schedTimes(c, n) {
+  const m = n + (n & 1), rounds = n >= 2 ? m - 1 : 0, both = 160 + 2 * rounds * 100;
+  const passes = c.ftmDir === 1 ? 1 : c.ftmDir === 2 ? 2 : both <= 1600 ? 2 : 1;
+  const w = 160 + passes * rounds * 100, l = (c.scanSpans || 1) * (c.spanMs || 1000);
+  const k = c.codedEvery || Math.max(1, Math.floor((15000 - 600) / (w + l)));
+  return { passes, w, l, k, p: k * (w + l) + 600 };
+}
+function schedFill() {
+  const b = schedNewest(), info = document.getElementById("s-info");
+  if (!b) { info.textContent = "no button heard yet"; return; }
+  const c = b.cfg, n = [...buttons.values()].filter(x => x.cfg && x.cfg.scan & 4).length;
+  if (!schedEdited) {
+    document.getElementById("s-dir").value = String(c.ftmDir ?? 0);
+    document.getElementById("s-span").value = ((c.spanMs || 1000) / 1000).toString();
+    document.getElementById("s-spans").value = c.scanSpans || 1;
+    document.getElementById("s-coded").value = c.codedEvery ? c.codedEvery : "";
+  }
+  const t = schedTimes(c, n), who = c.schedDs ? `changed by ${hex4(c.schedBy)}` : "the defaults";
+  info.textContent = `${who}. With ${n} ranging: windows of ${t.w} ms (${t.passes === 2 ? "both ways" : "one way"}), ` +
+    `then ${t.l} ms of device scan; a button scan after every ${t.k}, so cycles of ${(t.p / 1000).toFixed(2)} s`;
+}
+document.getElementById("s-save").addEventListener("click", () => {
+  const b = schedNewest(), live = b && b.live() ? b : [...buttons.values()].find(x => x.live() && x.cfg);
+  if (!live) { alert("No button reachable to save it on."); return; }
+  const span = +document.getElementById("s-span").value;
+  if (!(span >= 0.1 && span <= 60)) { alert("Device scan span: 0.1 to 60 s"); return; }
+  live.write("config", encodeConfig({
+    ...live.cfg, ftmDir: +document.getElementById("s-dir").value || 0, spanMs: Math.round(span * 1000),
+    scanSpans: Math.round(Math.min(60, Math.max(1, +document.getElementById("s-spans").value || 1))),
+    codedEvery: Math.round(Math.min(255, Math.max(0, +document.getElementById("s-coded").value || 0))),
+  }));  // (live.cfg's own schedDs and schedBy: an edit of its copy)
+  schedEdited = false;
+});
+setInterval(schedFill, 1000);
 
 function renderLinks() {
   const ls = [...net.links], el = document.getElementById("links");

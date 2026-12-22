@@ -33,7 +33,7 @@ static uint32_t s_seq, s_epoch;
 static uint8_t s_buf[BUF];
 static int s_buf_n;
 static uint32_t s_flush_at, s_links_at;
-static uint32_t s_from_l, s_bound_l;    // local ms (esp_timer) of the second going now's start and end
+static uint32_t s_from_l, s_bound_l;    // local ms (esp_timer) of the span going now's start and end
 static int64_t s_t_next;                // network ms a reader takes the next SPAN record to start at (0: write a TIME first)
 static int64_t s_from, s_bound;         // network ms the scan-log span going now started and ends at (ftm_span_end)
 static bool s_on;
@@ -89,14 +89,17 @@ static void put(uint8_t type, const uint8_t *pl, int n)
     s_buf_n += n;
 }
 
-static void put_time(int64_t net_ms)
+static uint16_t s_t_len;  // the span length the last TIME record gave
+static void put_time(int64_t net_ms, uint16_t len)
 {
-    uint8_t b[12];
+    uint8_t b[14];
     wr32(b, (uint32_t)net_ms);
     wr32(b + 4, (uint32_t)((uint64_t)net_ms >> 32));
     wr32(b + 8, (uint32_t)(esp_timer_get_time() / 1000));
+    b[12] = (uint8_t)len, b[13] = (uint8_t)(len >> 8);
     put(SLOG_TIME, b, sizeof b);
     s_t_next = net_ms;
+    s_t_len = len;
 }
 
 void slog_init(void)
@@ -157,9 +160,10 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         s_t_next = 0;
         s_links_at = now;
     }
-    // Each SPAN record is a span of the radio schedule (ftm_span_end: SLOG_SPAN_MS each between ranging windows, a
-    // window or a coded scan slot as one; with no schedule, between multiples of SLOG_SPAN_MS on network time). The
-    // first one, from starting, is part of one. A window has no record (nothing heard, the scan held). What's in it is booked by
+    // Each SPAN record is a span of the radio schedule (ftm_span_end: config_t.span_ms each between ranging windows,
+    // a window or a Coded scan slot as one; with no schedule, between multiples of span_ms on network time). The
+    // first one, from starting, is part of one. A TIME record gives the start and the length of the spans after it,
+    // so one comes first whenever a span doesn't start where the last ended or is of another length. A window has no record (nothing heard, the scan held). What's in it is booked by
     // when it happened, not by this pass: the adverts by when they came (scan.c, against the cut: the span's end on
     // the local clock), the listening from the scan's own starts and stops (ble.c). The record is written at the
     // first pass after its end.
@@ -191,9 +195,11 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         int n = scan_log_span(b + 1, (int)sizeof b - 1, s_bound_l);
         if (b[0] || n > 1) {
             // Its time: straight after the last one, or a TIME record first (a gap, or the network clock jumped).
-            if (s_t_next != start) put_time(start);
+            int64_t len = s_from - start;  // (s_from: this span's end now)
+            uint16_t l16 = (uint16_t)(len > 65535 ? 65535 : len < 1 ? 1 : len);
+            if (s_t_next != start || s_t_len != l16) put_time(start, l16);
             put(SLOG_SPAN, b, 1 + n);
-            s_t_next = start + SLOG_SPAN_MS;
+            s_t_next = start + l16;
         }
     }
     if (now - s_links_at >= LINKS_MS) {

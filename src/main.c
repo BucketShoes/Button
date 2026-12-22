@@ -1366,7 +1366,7 @@ static void scan_apply(void)
     scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
     ftm_tx_power(s_cfg.wifi_tx_qdbm);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
-    ftm_sched_put(s_cfg.sched_ds, s_cfg.sched_by, s_cfg.ftm_dir, s_cfg.scan_spans, s_cfg.coded_every);
+    ftm_sched_put(s_cfg.sched_ds, s_cfg.sched_by, s_cfg.ftm_dir, s_cfg.scan_spans, s_cfg.coded_every, s_cfg.span_ms);
     if (s_radio) ble_set_scan(on);
 }
 
@@ -1374,11 +1374,13 @@ static void scan_apply(void)
 static bool sched_newer(uint32_t ds, uint16_t by, uint32_t ds0, uint16_t by0) { return ds > ds0 || (ds == ds0 && by > by0); }
 static bool sched_same(const config_t *a, const config_t *b)
 {
-    return a->ftm_dir == b->ftm_dir && a->scan_spans == b->scan_spans && a->coded_every == b->coded_every;
+    return a->ftm_dir == b->ftm_dir && a->scan_spans == b->scan_spans && a->coded_every == b->coded_every &&
+           a->span_ms == b->span_ms;
 }
 static void sched_copy(config_t *to, const config_t *from)
 {
     to->ftm_dir = from->ftm_dir, to->scan_spans = from->scan_spans, to->coded_every = from->coded_every;
+    to->span_ms = from->span_ms;
     to->sched_ds = from->sched_ds, to->sched_by = from->sched_by;
 }
 // A settings write (page, or an admin action): its schedule settings count only as an edit of this node's own (its
@@ -1392,8 +1394,8 @@ static void sched_from_write(config_t *c, const config_t *old)
         uint32_t ds = net > 0 ? (uint32_t)(net / 100) : 1;
         c->sched_ds = ds > old->sched_ds ? ds : old->sched_ds + 1;
         c->sched_by = mesh_id();
-        ESP_LOGI(TAG, "radio schedule set here: %s, %u spans, Coded every %u", (const char *[]){"auto", "one way", "both ways"}[c->ftm_dir],
-                 c->scan_spans, c->coded_every);
+        ESP_LOGI(TAG, "radio schedule set here: %s, %u spans of %u ms, Coded every %u",
+                 (const char *[]){"auto", "one way", "both ways"}[c->ftm_dir], c->scan_spans, c->span_ms, c->coded_every);
     } else if (!sched_newer(c->sched_ds, c->sched_by, old->sched_ds, old->sched_by)) {
         sched_copy(c, old);
     }
@@ -3060,10 +3062,12 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode; the radio schedule from 9)
         if (n >= offsetof(config_t, ftm_offset_cm) + 2 && pl[0] >= 7)
             ftm_peer_offset(origin, (int16_t)rd_u16(pl + offsetof(config_t, ftm_offset_cm)));
-        if (n >= sizeof(config_t) && pl[0] >= 9) {
+        if ((pl[0] == 9 && n >= CONFIG_V9_LEN) || (pl[0] >= 10 && n >= sizeof(config_t))) {
             config_t c;
-            memcpy(&c, pl, sizeof c);
-            ftm_sched_put(c.sched_ds, c.sched_by, c.ftm_dir, c.scan_spans, c.coded_every);
+            memset(&c, 0, sizeof c);
+            memcpy(&c, pl, pl[0] == 9 ? CONFIG_V9_LEN : sizeof c);
+            if (pl[0] == 9) c.span_ms = 1000;  // (version 9's spans)
+            ftm_sched_put(c.sched_ds, c.sched_by, c.ftm_dir, c.scan_spans, c.coded_every, c.span_ms);
             const config_t *best = s_sched_adopt ? &s_sched_heard : &s_cfg;
             if (origin != mesh_id() && sched_newer(c.sched_ds, c.sched_by, best->sched_ds, best->sched_by)) {
                 s_sched_heard = c;
@@ -4877,8 +4881,9 @@ void app_main(void)
                 config_save(&s_cfg);
                 ble_publish_config(&s_cfg, sizeof s_cfg);
                 tl_settings();
-                ESP_LOGI(TAG, "radio schedule from %04X: %s, %u spans, Coded every %u", s_cfg.sched_by,
-                         (const char *[]){"auto", "one way", "both ways"}[s_cfg.ftm_dir], s_cfg.scan_spans, s_cfg.coded_every);
+                ESP_LOGI(TAG, "radio schedule from %04X: %s, %u spans of %u ms, Coded every %u", s_cfg.sched_by,
+                         (const char *[]){"auto", "one way", "both ways"}[s_cfg.ftm_dir], s_cfg.scan_spans, s_cfg.span_ms,
+                         s_cfg.coded_every);
             }
         }
         if ((int32_t)(now - next_ble) >= 0) {

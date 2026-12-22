@@ -1,4 +1,4 @@
-// The scan log (design/logging.md): what this button hears, second by second, and its FTM ranges and links, in a
+// The scan log (design/logging.md): what this button hears, span by span (SLOG_SPAN), and its FTM ranges and links, in a
 // flash ring of its own ("scanlog" partition), for tuning after a game. Raw-ish on purpose: a debug log.
 // Kept apart from the timeline (tlog.c), which is the game's events; nothing in here is read back by the firmware.
 // Everything runs on the game loop.
@@ -8,20 +8,22 @@
 
 // Record types (u8 type, u8 len, then len bytes). 0xFF is erased flash: the end of a sector's records.
 enum {
-    SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SPAN record's start
-    // SLOG_SPAN (called SEC until 2026-12-23): a span of scanning. Not always whole seconds nor evenly spaced: spans
-    // follow the radio schedule (ftm.c, ftm_span_end), SLOG_SPAN_MS each between ranging windows, but the one after a
-    // start, a schedule change or a coded scan slot can be shorter (a coded slot's is 600 ms). A record starts
-    // SLOG_SPAN_MS after the previous one's start unless a TIME record comes first; readers count SLOG_SPAN_MS per
-    // record (docs/slog.js, bench scripts), so only a short span's own length is read wrong.
-    SLOG_SPAN = 2,   // a span of scanning (SLOG_SPAN_MS after the previous TIME or SPAN): u8 listening % (0..100),
+    SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SPAN record's start; from 2026-12-23 (14
+                     // bytes, from 12) u16 ms: the length of each SPAN record after it, until the next TIME (12
+                     // bytes: 1000 ms)
+    // SLOG_SPAN (called SEC until 2026-12-23; then always 1000 ms): a span of scanning, of any length and not evenly
+    // spaced: spans follow the radio schedule (ftm.c, ftm_span_end), the setting's span (config_t.span_ms) each
+    // between ranging windows, a window or a Coded scan slot (600 ms) as one, and the first after starting part of
+    // one. Each starts where the one before it ended and is the length its TIME record gives; a TIME record comes
+    // first whenever that isn't so.
+    SLOG_SPAN = 2,   // a span of scanning (from the previous TIME, or the end of the previous SPAN): u8 listening % (0..100),
                      // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
                      // (0: 1, 1: 2, 2: 3-4, 3: 5 or more, i.e. faster than 200 ms on average). From 2026-12-15
                      // both are booked by when they happened (adverts by their arrival, listening from the scan's
                      // own starts and stops); before, by the game loop's passes (in auto-off about once a second:
-                     // what came between the last pass before a second's end and its first pass after went in the
-                     // wrong second, and listening was the state at each pass)
+                     // what came between the last pass before a span's end and its first pass after went in the
+                     // wrong span, and listening was the state at each pass)
     SLOG_SLOT = 3,   // a slot's device: u8 slot, u8 info (bits 0-1 address type, 2-7 kind), u8[6] address,
                      // u16 company id (0: none), u8 name length, name (up to 8), u8 advert interval (scan_iv_code;
                      // from 2026-12-09). When it's taken, when its kind or name is learnt, and again every 10
@@ -55,14 +57,14 @@ typedef struct __attribute__((packed)) {
     // 0x12 with one on the adjacent channel; bits 5-7 its place.
     uint8_t test;
     // From 2026-12-18 (21 bytes, from 16): the responder's channel (0: not known) and the window's slot number,
-    // low 32 bits (its time: slot x the slot length, on network time), so the log has times without its seconds.
+    // low 32 bits (its time: slot x the slot length, on network time), so the log has times without its spans.
     // From scan-log version 2 (2026-12-23, the sector header's version byte): the window's zero on network time in
     // 100 ms, low 32 bits (slots are no longer of one length from network time 0).
     uint8_t ch;
     uint32_t slot;
 } slog_ftm_t;
 
-// A SPAN record's usual length (see SLOG_SPAN): the BLE device scan between ranging windows is a whole number of these.
+// A span's length before there's any schedule setting (ftm.c): config_t.span_ms's default.
 #define SLOG_SPAN_MS 1000
 
 void slog_init(void);

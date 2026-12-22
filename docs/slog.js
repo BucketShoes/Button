@@ -115,7 +115,7 @@ const slog = (() => {
     const u = new Uint8Array(buf), dv = new DataView(buf);
     if (String.fromCharCode(...u.subarray(0, 8)) !== "SLOGFILE") throw new Error("not a scan log file");
     const node = hex4(dv.getUint16(8, true)), wall = dv.getFloat64(10, true), net32 = dv.getUint32(18, true);
-    const rd = ["time,net_ms,slot,address,kind,company,name,rssi_hi,rssi_lo,adverts,listening_pct"], ev = ["time,net_ms,type,details"];
+    const rd = ["time,net_ms,span_ms,slot,address,kind,company,name,rssi_hi,rssi_lo,adverts,listening_pct"], ev = ["time,net_ms,type,details"];
     const slots = new Map();
     // Local wall-clock time, from the offset the page had at the download (blank if it had none).
     // (Through the low 32 bits: the page keeps network time as u32. A log spans hours, well inside that.)
@@ -129,24 +129,26 @@ const slog = (() => {
       const len = dv.getUint16(p, true), s = p + 2, end = s + len;
       p = end;
       if (len < SECTOR_HDR) continue;
-      let q = s + SECTOR_HDR, t = null;
+      let q = s + SECTOR_HDR, t = null, span = 1000;
       while (q + 2 <= end && u[q] !== 0xff) {
         const type = u[q], n = u[q + 1], r = q + 2;
         q = r + n;
         if (q > end) break;
-        if (type === 1 && n >= 12) {  // TIME
+        if (type === 1 && n >= 12) {  // TIME: the next span's start, and from 2026-12-23 the spans' length (src/slog.h)
           t = Number(dv.getBigInt64(r, true));
-          ev.push(`${iso(t)},${t},time,uptime ${dv.getUint32(r + 8, true)} ms`);
-        } else if (type === 2 && t !== null) {  // SPAN (SEC until 2026-12-23): counted as 1000 ms, src/slog.h
-          t += 1000;
+          span = n >= 14 ? dv.getUint16(r + 12, true) : 1000;
+          ev.push(`${iso(t)},${t},time,uptime ${dv.getUint32(r + 8, true)} ms, spans ${span} ms`);
+        } else if (type === 2 && t !== null) {  // SPAN (called SEC until 2026-12-23): the length the TIME gave
+          const t0 = t;
+          t += span;
           const pct = u[r], nb = u[r + 1];
           let v = r + 2 + nb;
           for (let i = 0; i < nb * 8; i++) {
             if (!(u[r + 2 + (i >> 3)] & 1 << (i & 7))) continue;
             const x = u[v++], [hi, lo] = bin(x >> 2), d = slots.get(i) || {};
-            rd.push(`${iso(t - 1000)},${t - 1000},${i},${d.addr || ""},${d.kind || ""},${d.company || ""},${d.name || ""},${hi},${lo},${COUNT[x & 3]},${pct}`);
+            rd.push(`${iso(t0)},${t0},${span},${i},${d.addr || ""},${d.kind || ""},${d.company || ""},${d.name || ""},${hi},${lo},${COUNT[x & 3]},${pct}`);
           }
-          if (!nb) ev.push(`${iso(t - 1000)},${t - 1000},quiet span,listening ${pct}%`);
+          if (!nb) ev.push(`${iso(t0)},${t0},quiet span,${span} ms listening ${pct}%`);
         } else if (type === 3 && n >= 11) {  // SLOT
           const addr = [...u.subarray(r + 2, r + 8)].reverse().map(x => x.toString(16).padStart(2, "0")).join(":");
           const c = dv.getUint16(r + 8, true), nm = new TextDecoder().decode(u.subarray(r + 11, r + 11 + u[r + 10])).replace(/[",\n\r]/g, " ");
@@ -170,7 +172,7 @@ const slog = (() => {
     }
     return { node, readings: rd.join("\n"), events: ev.join("\n") };
   }
-  // For replaying (map.js): what a scan log's button heard, second by second, as the map's locating takes reports:
+  // For replaying (map.js): what a scan log's button heard, span by span, as the map's locating takes reports:
   // [{node, t (network ms), cov (0-1), period (s), heard: [[key, dbm, count code, interval ms, kind]]}].
   const keyOf = (u, o) => [5, 4, 3, 2, 1, 0].map(k => u[o + k].toString(16).toUpperCase().padStart(2, "0")).join(":");
   function readLog(buf) {
@@ -181,15 +183,15 @@ const slog = (() => {
       const len = dv.getUint16(p, true), s0 = p + 2, end = s0 + len;
       p = end;
       if (len < SECTOR_HDR) continue;
-      let q = s0 + SECTOR_HDR, t = null;
+      let q = s0 + SECTOR_HDR, t = null, span = 1000;
       while (q + 2 <= end && u[q] !== 0xff) {
         const type = u[q], n = u[q + 1], r = q + 2;
         q = r + n;
         if (q > end) break;
-        if (type === 1 && n >= 12) t = Number(dv.getBigInt64(r, true));
+        if (type === 1 && n >= 12) { t = Number(dv.getBigInt64(r, true)); span = n >= 14 ? dv.getUint16(r + 12, true) : 1000; }
         else if (type === 3 && n >= 11) slots.set(u[r], { key: keyOf(u, r + 2), kind: u[r + 1] >> 2, iv: n > 11 + u[r + 10] ? Locate.ivMs(u[r + 11 + u[r + 10]]) : 0 });
-        else if (type === 2 && t !== null) {
-          t += 1000;
+        else if (type === 2 && t !== null) {  // (each the length its TIME gave: src/slog.h)
+          t += span;
           const nb = u[r + 1], heard = [];
           let v = r + 2 + nb;
           for (let i = 0; i < nb * 8; i++) {
@@ -197,7 +199,7 @@ const slog = (() => {
             const x = u[v++], d = slots.get(i);
             if (d) heard.push([d.key, Locate.binDbm(x >> 2), x & 3, d.iv, d.kind]);
           }
-          out.push({ node, t: t - 1000, cov: u[r] / 100, period: 1, heard });
+          out.push({ node, t: t - span, cov: u[r] / 100, period: span / 1000, heard });
         }
       }
     }

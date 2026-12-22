@@ -125,6 +125,12 @@
       s.time = gm() === MODE_ONE ? [cfg.dur[0], cfg.dur[0]] : cfg.dur.slice();
       s.target = s.owner >= 0 ? 1 - s.owner : Math.round(Math.random());
     }
+    // Another button's newer radio schedule: taken on and logged as a settings event (main.c, s_sched_adopt).
+    sim.adoptSched = c => {
+      if ((c.schedDs || 0) < (cfg.schedDs || 0) || (c.schedDs === cfg.schedDs && (c.schedBy || 0) <= (cfg.schedBy || 0))) return;
+      Object.assign(cfg, schedOf(c));
+      putEv(EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
+    };
     function setMode(m) {
       if (m === cfg.mode) return;
       cfg.mode = m;
@@ -134,7 +140,20 @@
     // An admin action for this button (or every button), as the firmware's on_mesh_ev and handle_op.
     sim.act = (kind, v, admin) => {
       if (sim.asleep) return;
-      if (kind === CMD_KIND_CONFIG) { const was = cfg.mode; Object.assign(cfg, parseConfig(v)); if (modeGame(cfg.mode) !== modeGame(was) && !line.id) reset(); snapshot(3, admin); return; }
+      if (kind === CMD_KIND_CONFIG) {
+        const was = cfg.mode, old = schedOf(cfg), nc = parseConfig(v);
+        Object.assign(cfg, nc);
+        // The radio schedule, as the firmware's sched_from_write: an edit only on its own stamp (then stamped now), a
+        // newer stamp as it is, otherwise its own kept; then the others take on the newest (their settings events).
+        const same = ["ftmDir", "scanSpans", "codedEvery", "spanMs"].every(k => (nc[k] || 0) === (old[k] || 0));
+        if ((nc.schedDs || 0) === (old.schedDs || 0) && (nc.schedBy || 0) === (old.schedBy || 0)) {
+          if (!same) { cfg.schedDs = Math.max(Math.floor(netMs() / 100), (old.schedDs || 0) + 1); cfg.schedBy = d.id; }
+        } else if (!((nc.schedDs || 0) > (old.schedDs || 0) || (nc.schedDs === old.schedDs && nc.schedBy > old.schedBy))) Object.assign(cfg, old);
+        if (modeGame(cfg.mode) !== modeGame(was) && !line.id) reset();
+        snapshot(3, admin);
+        if (cfg.schedDs !== old.schedDs || cfg.schedBy !== old.schedBy) setTimeout(() => sims.forEach(x => x !== sim && x.adoptSched(cfg)), 500);
+        return;
+      }
       const op = v.getUint8(0);
       switch (op) {
         case OP.START: s.running = s.winner < 0; s.gamePaused = false; break;

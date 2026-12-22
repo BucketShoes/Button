@@ -29,11 +29,11 @@ void ftm_softap_mac(uint8_t mac[6]);
 void ftm_peer_place(uint16_t id, int64_t at, uint8_t mode, uint8_t flags, const uint8_t mac[6]);
 void ftm_peer_power(uint16_t id, int64_t at, bool on);
 void ftm_peer_links(uint16_t id, int64_t at, const uint16_t *ids, int n);  // a status's links
-// A node's radio schedule settings (config_t.ftm_dir, scan_spans, coded_every, sched_ds, sched_by), from its
-// settings event or this node's own: the newest is the network's, from 15 s after sched_ds.
-void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded);
+// A node's radio schedule settings (config_t.ftm_dir, scan_spans, coded_every, span_ms, sched_ds, sched_by), from
+// its settings event or this node's own: the newest is the network's, from 15 s after sched_ds.
+void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded, uint16_t span_ms);
 // The end of the scan log's span that net is in (network ms): the schedule's (slog.c); with none, the next multiple
-// of SLOG_SPAN_MS.
+// of the setting's span (config_t.span_ms) on network time.
 int64_t ftm_span_end(int64_t net);
 void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
 void ftm_peer_offset(uint16_t id, int16_t cm);  // its FTM offset (config_t.ftm_offset_cm), from its settings event

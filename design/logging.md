@@ -11,9 +11,13 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
   node id, a version), then records: `u8 type, u8 length, payload`. An erased byte where a type would be is the end
   of a sector's records. After a start, writing carries on in a new sector.
 - **What, per button (its own data only):**
-  - **TIME** (1): i64 network ms, u32 uptime ms. Each sector starts with one, and one goes in wherever the seconds
-    don't follow on (a gap, the network clock moving).
-  - **SEC** (2), each second the button is on or in auto-off: how much of that second the scanner was listening
+  - **TIME** (1): i64 network ms, u32 uptime ms, and from 2026-12-23 u16 ms: the length of each SPAN record after it
+    (12 bytes, before then: 1000 ms). Each sector starts with one, and one goes in wherever a span doesn't start
+    where the last one ended (a gap, a ranging window, the network clock moving) or is of another length.
+  - **SPAN** (2; called SEC until 2026-12-23, when spans were always 1000 ms), each span while the button is on or
+    in auto-off. Spans follow the radio schedule (`design/map.md`, "Radio schedule"): each of the device scan's
+    spans between ranging windows (its setting, e.g. 3.55 s), a window, or a Coded scan slot, so they aren't whole
+    seconds or evenly spaced; with no schedule, the setting's span on network time. How much of that span the scanner was listening
     (0–100 %: the Coded scan, connects and FTM pause it; so "not heard" can be told from "not listening"), a bitmap
     of the slots heard, and a byte per slot heard: the loudest RSSI as a 6-bit bin (2 dB from −10 to −49, 1 dB from
     −50 to −86, 2 dB from −87 to −100, clamped at the ends) and a 2-bit count of adverts (1, 2, 3–4, 5 or more: 5
@@ -26,8 +30,8 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
     long it took from asking.
   - **LINKS** (5), every minute: each button link's peer, RSSI and PHY. (Battery, settings and the network's events
     are in the timeline already.)
-- **Size:** about 75 B/s with ~100 devices about and ~60 heard each second: 2 MB is about 7 hours; with 80 devices
-  in range, well over 4.
+- **Size:** at 1 s spans, about 75 B/s with ~100 devices about and ~60 heard in each: 2 MB is about 7 hours; with 80
+  devices in range, well over 4. Longer spans write less (a device is put down once a span).
 - **Writes:** gathered in RAM and written every 5 s or 256 bytes (a reset loses that much at most), and before deep
   sleep and a reboot. Nothing is written at dead or in overdischarge (what's buffered is dropped). A sector is
   erased about once a minute; each is reused every several hours.
@@ -38,7 +42,8 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
   `SLOGFILE`, u16 node, f64 the page's wall-clock ms at the download, u32 the network ms then (so times can be
   turned into local times), then each sector as u16 length and its bytes.
 - **CSV:** the page's Logs section turns such a file into two CSV files: readings (a row per device per second:
-  local time, network ms, slot, address, kind, company, name, the RSSI bin's range, the advert count, listening %)
+  local time, network ms, the span's length, slot, address, kind, company, name, the RSSI bin's range, the advert
+  count, listening %)
   and the rest (times, slots, FTM sessions, links).
 
 ## The page's recording (docs/slog.js)

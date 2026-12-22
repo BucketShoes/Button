@@ -96,6 +96,7 @@ static void *s_notify;  // the game loop's task: woken when a result comes in or
 // The window this node is in (s_win 0: none). Times after zero are on this node's clock (esp_timer).
 enum { SESS_NONE, SESS_WAIT, SESS_RUNNING };
 static int64_t s_win, s_win_end, s_last_win;  // its zero and end (network ms); the last one started or sat out
+static uint16_t s_win_sum;  // the schedule (s_list_sum) the last window started on
 static int64_t s_last_end, s_last_coded;  // the last window's end, the last Coded slot's start (network ms)
 static uint64_t s_slot;   // the scan log's record of the window: its zero, 100 ms (slog_ftm_t.slot)
 static uint32_t s_w0;     // local ms at zero
@@ -434,7 +435,7 @@ static bool is_mobile(uint16_t id)
 // ---- the radio schedule (design/map.md, "Radio schedule") ------------------------------------------------------
 // One for the whole network, from its settings (config_t.ftm_dir, scan_spans, coded_every: the newest set any node
 // has, in effect DELAY_MS after it was made) and the node list. A cycle is k slots, each a window then the BLE device
-// scan (scan_spans x SLOG_SPAN_MS), then a Coded scan slot; cycles back to back from network time 0. A window is
+// scan (scan_spans x span_ms), then a Coded scan slot; cycles back to back from network time 0. A window is
 // FIRST_MS, its rounds (circle method: n - 1, n odd as n + 1; one or both ways) and TAIL_MS. A change (settings or the
 // node list) moves everything at once, DELAY_MS after the event: a window under way is finished, and a window less
 // than GAP_MS after the last one's end is sat out (no session started that would have to be cut off).
@@ -444,7 +445,7 @@ static bool is_mobile(uint16_t id)
 #define GAP_MS 1000           // the least from one window's end to the next one's start
 typedef struct {
     uint32_t ds;
-    uint16_t by;
+    uint16_t by, span;
     uint8_t dir, spans, coded;
 } sched_set_t;
 #define SETS 4
@@ -452,9 +453,10 @@ static sched_set_t s_sets[SETS];  // the newest settings heard, oldest first by 
 static int s_nsets;
 static bool set_newer(const sched_set_t *a, const sched_set_t *b) { return a->ds > b->ds || (a->ds == b->ds && a->by > b->by); }
 
-void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded)
+void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded, uint16_t span_ms)
 {
-    sched_set_t q = {.ds = ds, .by = by, .dir = dir > 2 ? 0 : dir, .spans = spans < 1 ? 1 : spans > 60 ? 60 : spans, .coded = coded};
+    sched_set_t q = {.ds = ds, .by = by, .dir = dir > 2 ? 0 : dir, .spans = spans < 1 ? 1 : spans > 60 ? 60 : spans,
+                     .coded = coded, .span = span_ms < 100 ? 1000 : span_ms > 60000 ? 60000 : span_ms};
     int i = s_nsets;
     while (i > 0 && set_newer(&s_sets[i - 1], &q)) i--;
     if (i > 0 && s_sets[i - 1].ds == ds && s_sets[i - 1].by == by) return;  // (heard already)
@@ -476,7 +478,7 @@ static sched_set_t set_at(int64_t cut)
 {
     for (int i = s_nsets - 1; i >= 0; i--)
         if ((int64_t)s_sets[i].ds * 100 <= cut) return s_sets[i];
-    return (sched_set_t){.dir = 0, .spans = 1, .coded = 0};  // (config_defaults)
+    return (sched_set_t){.dir = 0, .spans = 1, .coded = 0, .span = 1000};  // (config_defaults)
 }
 
 typedef struct {
@@ -485,6 +487,7 @@ typedef struct {
     uint16_t ids[MAX_NODES];
     int rounds, passes; // rounds per pass, and 1 (one way) or 2 (both ways)
     int k;              // slots per cycle
+    int64_t span;       // a span of the BLE scan
     int64_t w, l, c, p; // a window, the BLE scan after it, the Coded slot, a cycle
 } sched_t;
 static sched_t s_sc;
@@ -502,10 +505,11 @@ static void sched_make(int64_t net, sched_t *s)
     int64_t both = FIRST_MS + 2 * s->rounds * ROUND_MS + TAIL_MS;
     s->passes = q.dir == 1 ? 1 : q.dir == 2 ? 2 : both <= BOTH_MAX_MS ? 2 : 1;
     s->w = FIRST_MS + (int64_t)s->passes * s->rounds * ROUND_MS + TAIL_MS;
-    s->l = (int64_t)q.spans * SLOG_SPAN_MS;
-    s->k = q.coded ? q.coded : (int)(AUTO_CYCLE_MS / (s->w + s->l));
-    if (s->k < 1) s->k = 1;
+    s->span = q.span;
+    s->l = (int64_t)q.spans * q.span;
     s->c = CODED_SLOT_MS;
+    s->k = q.coded ? q.coded : (int)((AUTO_CYCLE_MS - s->c) / (s->w + s->l));  // (the cycle, Coded slot too, in 15 s)
+    if (s->k < 1) s->k = 1;
     s->p = s->k * (s->w + s->l) + s->c;
 }
 
@@ -522,14 +526,17 @@ static void sched_pos(const sched_t *s, int64_t net, int64_t *cyc, int *j, int64
 
 int64_t ftm_span_end(int64_t net)
 {
-    if (!s_sc.ok || net < 0) return (net / SLOG_SPAN_MS + 1) * SLOG_SPAN_MS;
+    if (!s_sc.ok || net < 0) {
+        int64_t sp = set_at(net - DELAY_MS).span;  // (the setting's, also with no schedule)
+        return (net / sp + 1) * sp;
+    }
     int64_t cyc, off;
     int j;
     sched_pos(&s_sc, net, &cyc, &j, &off);
     int64_t z = cyc + (int64_t)j * (s_sc.w + s_sc.l);
     if (j == s_sc.k) return z + s_sc.c;    // (the Coded slot: one span)
     if (off < s_sc.w) return z + s_sc.w;   // (the window)
-    int64_t e = z + s_sc.w + ((off - s_sc.w) / SLOG_SPAN_MS + 1) * SLOG_SPAN_MS;
+    int64_t e = z + s_sc.w + ((off - s_sc.w) / s_sc.span + 1) * s_sc.span;
     return e > z + s_sc.w + s_sc.l ? z + s_sc.w + s_sc.l : e;
 }
 
@@ -931,16 +938,16 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         s_last_end = net_ms;
     }
     sched_make(net_ms, &s_sc);
-    uint16_t sum = (uint16_t)(s_sc.n ^ s_sc.w << 3 ^ s_sc.l << 5 ^ s_sc.k << 9 ^ s_sc.ok << 15);
+    uint16_t sum = (uint16_t)(s_sc.n ^ s_sc.w << 3 ^ s_sc.l << 5 ^ s_sc.span << 7 ^ s_sc.k << 9 ^ s_sc.ok << 15);
     for (int k = 0; k < s_sc.n; k++) sum = (uint16_t)(sum * 31 + s_sc.ids[k]);
     if (sum != s_list_sum) {
         s_list_sum = sum;
         char who[MAX_NODES * 5 + 1] = "";
         for (int k = 0; k < s_sc.n && k < MAX_NODES; k++) snprintf(who + 5 * k, 6, " %04X", s_sc.ids[k]);
-        ESP_LOGI(TAG, "schedule from net %lld: nodes %d (%s)%s; windows of %lld ms (%s), BLE scan %lld ms, a Coded scan "
-                 "after every %d, cycles of %lld ms", (long long)net_ms, s_sc.n, s_sc.n ? who + 1 : "none",
+        ESP_LOGI(TAG, "schedule from net %lld: nodes %d (%s)%s; windows of %lld ms (%s), BLE scan %lld ms (spans of %lld), "
+                 "a Coded scan after every %d, cycles of %lld ms", (long long)net_ms, s_sc.n, s_sc.n ? who + 1 : "none",
                  s_sc.ok ? "" : ", this node not in it", (long long)s_sc.w, s_sc.passes == 2 ? "both ways" : "one way",
-                 (long long)s_sc.l, s_sc.k, (long long)s_sc.p);
+                 (long long)s_sc.l, (long long)s_sc.span, s_sc.k, (long long)s_sc.p);
     }
     ble_coded_by_schedule(s_sc.ok);
     if (!s_win && s_sc.ok) {
@@ -960,12 +967,13 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
                 ESP_LOGW(TAG, "window %llu at net %lld: sat out, %lld ms late (last pass at %lld ms, the loop last asked at "
                          "%lld ms and was told %lld ms; all from zero)", (unsigned long long)num, (long long)z, (long long)off,
                          (long long)(s_ticked_at - z), (long long)(s_asked_at - z), (long long)(s_asked_for - z));
-            } else if (s_last_end && z - s_last_end < GAP_MS) {
+            } else if (s_last_end && sum != s_win_sum && z - s_last_end < GAP_MS) {  // (only at a change)
                 s_last_win = z;
                 ESP_LOGI(TAG, "window %llu at net %lld: sat out, %lld ms after the last one's end (the schedule changed)",
                          (unsigned long long)num, (long long)z, (long long)(z - s_last_end));
             } else {
                 win_start(z, net_ms, num);
+                s_win_sum = sum;
             }
         }
     }
