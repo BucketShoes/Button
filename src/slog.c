@@ -17,8 +17,9 @@ static const char *TAG = "slog";
 #define SECTOR 4096
 #define MAX_SECTORS 1024
 #define MAGIC 0x31474C53u   // "SLG1"
-#define HDR_LEN 16          // u32 magic, u32 seq, u32 epoch, u16 node, u8 version, u8 0
-#define VERSION 2  // (2 from 2026-12-23: slog_ftm_t.slot is the window's zero, slog.h)
+#define HDR_LEN 24          // u32 magic, u32 seq, u32 epoch, u16 node, u8 version, u8 0, i64 network ms (-1: none)
+                            // at its start (version 3 on; 16 bytes before)
+#define VERSION 3  // (3 from 2026-12-24: the header's time, SYNC for TIME, slog_ftm_t without its time: slog.h)
 #define BUF 256             // records gathered in RAM, written when this full (or every FLUSH_MS)
 #define FLUSH_MS 5000
 #define LINKS_MS 60000
@@ -34,8 +35,9 @@ static uint8_t s_buf[BUF];
 static int s_buf_n;
 static uint32_t s_flush_at, s_links_at;
 static uint32_t s_from_l, s_bound_l;    // local ms (esp_timer) of the span going now's start and end
-static int64_t s_t_next;                // network ms a reader takes the next SPAN record to start at (0: write a TIME first)
-static int64_t s_from, s_bound;         // network ms the scan-log span going now started and ends at (ftm_span_end)
+static int64_t s_t_next;                // network ms a reader takes the next SPAN record to start at (0: a SYNC first)
+static uint16_t s_sync_sum;             // the schedule (ftm_sched_sum) the last SYNC gave
+static int64_t s_from, s_bound;         // network ms the scan-log span going now started and ends at (ftm_span)
 static bool s_on;
 
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -67,12 +69,15 @@ static bool new_sector(void)
     wr32(h + 8, s_epoch);
     wr16(h + 12, mesh_id());
     h[14] = VERSION;
+    int64_t net = mesh_net_ms64();
+    wr32(h + 16, (uint32_t)net);
+    wr32(h + 20, (uint32_t)((uint64_t)net >> 32));
     err = esp_partition_write(s_part, (size_t)next * SECTOR, h, HDR_LEN);
     if (err != ESP_OK) ESP_LOGW(TAG, "header: %s", esp_err_to_name(err));
     s_cur = next;
     s_off = HDR_LEN;
     s_seq_of[next] = s_seq;
-    s_t_next = 0;  // (each sector starts with a TIME record, so it can be read on its own)
+    s_t_next = 0;  // (the sector's first span record has a SYNC before it, so it can be read on its own)
     return true;
 }
 
@@ -89,17 +94,13 @@ static void put(uint8_t type, const uint8_t *pl, int n)
     s_buf_n += n;
 }
 
-static uint16_t s_t_len;  // the span length the last TIME record gave
-static void put_time(int64_t net_ms, uint16_t len)
+static void put_sync(int64_t net_ms)
 {
-    uint8_t b[14];
+    uint8_t b[12];
     wr32(b, (uint32_t)net_ms);
-    wr32(b + 4, (uint32_t)((uint64_t)net_ms >> 32));
-    wr32(b + 8, (uint32_t)(esp_timer_get_time() / 1000));
-    b[12] = (uint8_t)len, b[13] = (uint8_t)(len >> 8);
-    put(SLOG_TIME, b, sizeof b);
-    s_t_next = net_ms;
-    s_t_len = len;
+    ftm_sync(b + 4);
+    put(SLOG_SYNC, b, sizeof b);
+    s_sync_sum = ftm_sched_sum();
 }
 
 void slog_init(void)
@@ -160,28 +161,29 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         s_t_next = 0;
         s_links_at = now;
     }
-    // Each SPAN record is a span of the radio schedule (ftm_span_end: config_t.span_ms each between ranging windows,
-    // a window or a Coded scan slot as one; with no schedule, between multiples of span_ms on network time). The
-    // first one, from starting, is part of one. A TIME record gives the start and the length of the spans after it,
-    // so one comes first whenever a span doesn't start where the last ended or is of another length. A window has no record (nothing heard, the scan held). What's in it is booked by
-    // when it happened, not by this pass: the adverts by when they came (scan.c, against the cut: the span's end on
-    // the local clock), the listening from the scan's own starts and stops (ble.c). The record is written at the
-    // first pass after its end.
+    // Each SPAN record is a span of the radio schedule (ftm_span: a tracker period, or the mesh scan when it has time
+    // of its own; windows are gaps), the first after starting part of one. A reader works out where each is from
+    // the SYNC before it and the schedule: a SYNC comes first whenever a record isn't the schedule's next span after
+    // the last one (one skipped, a start, the schedule or the clock changed). What's in it is booked by when it
+    // happened, not by this pass: the adverts by when they came (scan.c, against the cut: the span's end on the
+    // local clock), the listening from the scan's own starts and stops (ble.c). The record is written at the first
+    // pass after its end.
     uint32_t tl = (uint32_t)(esp_timer_get_time() / 1000);
     if (!s_bound) {
-        s_from = net_ms;
-        s_bound = ftm_span_end(net_ms);
-        s_from_l = tl;
+        int64_t a;
+        s_bound = ftm_span(net_ms, &a);
+        s_from = a > net_ms ? a : net_ms;
+        s_from_l = tl + (uint32_t)(s_from - net_ms);
         s_bound_l = tl + (uint32_t)(s_bound - net_ms);
         scan_log_cut(s_bound_l);
     }
-    if (net_ms >= s_bound) {
-        int64_t start = s_from;
+    for (int it = 0; it < 4 && net_ms >= s_bound; it++) {
+        int64_t start = s_from, a;
         uint32_t from = s_from_l, to = s_bound_l;
-        s_from = s_bound;
-        s_bound = ftm_span_end(net_ms);  // (spans missed, waking late: the next record has them all)
-        s_from_l = to;
-        s_bound_l = tl + (uint32_t)(s_bound - net_ms);
+        int64_t e = ftm_span(s_bound, &a);  // (the schedule's next span: after a window, later)
+        s_from = a, s_bound = e;
+        s_from_l = tl + (uint32_t)(a - net_ms);
+        s_bound_l = tl + (uint32_t)(e - net_ms);
         uint32_t span = to - from;
         // A slot's device first, so a reader knows it before its readings.
         uint8_t b[256];
@@ -194,12 +196,9 @@ void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
         b[0] = (uint8_t)(pct > 100 ? 100 : pct);  // (never 0xFF: a byte that isn't erased flash)
         int n = scan_log_span(b + 1, (int)sizeof b - 1, s_bound_l);
         if (b[0] || n > 1) {
-            // Its time: straight after the last one, or a TIME record first (a gap, or the network clock jumped).
-            int64_t len = s_from - start;  // (s_from: this span's end now)
-            uint16_t l16 = (uint16_t)(len > 65535 ? 65535 : len < 1 ? 1 : len);
-            if (s_t_next != start || s_t_len != l16) put_time(start, l16);
+            if (s_t_next != start || s_sync_sum != ftm_sched_sum()) put_sync(start);
             put(SLOG_SPAN, b, 1 + n);
-            s_t_next = start + l16;
+            s_t_next = a;
         }
     }
     if (now - s_links_at >= LINKS_MS) {

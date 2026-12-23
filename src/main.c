@@ -1363,40 +1363,45 @@ static bool s_radio;  // BLE and the network started (see radio_start)
 static void scan_apply(void)
 {
     bool on = s_cfg.scan_flags & CONFIG_SCAN;
-    scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.report_ds * 100u);
+    scan_config(on, s_cfg.scan_flags & CONFIG_REPORT, s_cfg.period_ms);  // (the network's period, from version 11)
     ftm_tx_power(s_cfg.wifi_tx_qdbm);
     ftm_config(s_cfg.scan_flags & CONFIG_FTM);
-    ftm_sched_put(s_cfg.sched_ds, s_cfg.sched_by, s_cfg.ftm_dir, s_cfg.scan_spans, s_cfg.coded_every, s_cfg.span_ms);
+    ftm_sched_put(s_cfg.sched_ms, s_cfg.sched_by, s_cfg.ftm_dir, s_cfg.mesh_phase, s_cfg.period_ms, s_cfg.tracker_periods,
+                  s_cfg.mesh_every);
     if (s_radio) ble_set_scan(on);
 }
 
-// ---- the radio schedule's settings: the network's, the newest any node has (config_t version 9; ftm.c)
-static bool sched_newer(uint32_t ds, uint16_t by, uint32_t ds0, uint16_t by0) { return ds > ds0 || (ds == ds0 && by > by0); }
+// ---- the radio schedule's settings: the network's, the newest any node has (config_t version 11; ftm.c)
+static bool sched_newer(int64_t ms, uint16_t by, int64_t ms0, uint16_t by0) { return ms > ms0 || (ms == ms0 && by > by0); }
 static bool sched_same(const config_t *a, const config_t *b)
 {
-    return a->ftm_dir == b->ftm_dir && a->scan_spans == b->scan_spans && a->coded_every == b->coded_every &&
-           a->span_ms == b->span_ms;
+    return a->ftm_dir == b->ftm_dir && a->mesh_phase == b->mesh_phase && a->tracker_periods == b->tracker_periods &&
+           a->mesh_every == b->mesh_every && a->period_ms == b->period_ms;
 }
 static void sched_copy(config_t *to, const config_t *from)
 {
-    to->ftm_dir = from->ftm_dir, to->scan_spans = from->scan_spans, to->coded_every = from->coded_every;
-    to->span_ms = from->span_ms;
-    to->sched_ds = from->sched_ds, to->sched_by = from->sched_by;
+    to->ftm_dir = from->ftm_dir, to->mesh_phase = from->mesh_phase, to->tracker_periods = from->tracker_periods;
+    to->mesh_every = from->mesh_every, to->period_ms = from->period_ms;
+    to->sched_ms = from->sched_ms, to->sched_by = from->sched_by;
+}
+static void sched_log(const char *how, const config_t *c)
+{
+    ESP_LOGI(TAG, "radio schedule %s: FTM %s, %u x %u ms tracker periods, mesh scan every %u (%s)", how,
+             (const char *[]){"auto", "one way", "both ways"}[c->ftm_dir], c->tracker_periods, c->period_ms, c->mesh_every,
+             (const char *[]){"inserted", "in place of FTM", "during the tracker scan"}[c->mesh_phase]);
 }
 // A settings write (page, or an admin action): its schedule settings count only as an edit of this node's own (its
 // own stamp: the page's copy was up to date), then stamped now; or as they are when stamped newer; otherwise this
 // node's are kept (a page's stale copy doesn't put an older schedule back).
 static void sched_from_write(config_t *c, const config_t *old)
 {
-    if (c->sched_ds == old->sched_ds && c->sched_by == old->sched_by) {
+    if (c->sched_ms == old->sched_ms && c->sched_by == old->sched_by) {
         if (sched_same(c, old)) return;
         int64_t net = mesh_net_ms64();
-        uint32_t ds = net > 0 ? (uint32_t)(net / 100) : 1;
-        c->sched_ds = ds > old->sched_ds ? ds : old->sched_ds + 1;
+        c->sched_ms = net > old->sched_ms ? net : old->sched_ms + 1;
         c->sched_by = mesh_id();
-        ESP_LOGI(TAG, "radio schedule set here: %s, %u spans of %u ms, Coded every %u",
-                 (const char *[]){"auto", "one way", "both ways"}[c->ftm_dir], c->scan_spans, c->span_ms, c->coded_every);
-    } else if (!sched_newer(c->sched_ds, c->sched_by, old->sched_ds, old->sched_by)) {
+        sched_log("set here", c);
+    } else if (!sched_newer(c->sched_ms, c->sched_by, old->sched_ms, old->sched_by)) {
         sched_copy(c, old);
     }
 }
@@ -2684,8 +2689,13 @@ static struct {
     int pct, temp;
     uint16_t nb[MESH_MAX_NEIGHBOURS];
     uint32_t batt_at, temp_at;
+    int64_t net_at;  // network ms it was logged at
     bool done;
 } s_tl_st;  // the status as logged
+// A status at least this often (network time), so the radio schedule's network never lets a node here expire (it
+// counts statuses no older than 30 min: ftm.c): 30 s to spare for it to spread. After a jump of the network clock
+// (either way) one goes at once.
+#define TL_STATUS_EVERY_MS (29 * 60 * 1000 + 30 * 1000)
 
 static void wr16le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
 static void wr32le(uint8_t *p, uint32_t v) { wr16le(p, v), wr16le(p + 2, v >> 16); }
@@ -2797,7 +2807,11 @@ static void tl_status(bool force)
     int8_t rssi[MESH_MAX_NEIGHBOURS];
     uint8_t phy[MESH_MAX_NEIGHBOURS];
     int n = mesh_neighbours(ids, rssi, phy);
-    uint8_t flags = (uint8_t)((on_usb() ? 1 : 0) | (s_dim ? 2 : 0) | (s_sparse ? 4 : 0) | (batt_level() >= BATT_LOW ? 8 : 0));
+    // Bits 4-5, from 2026-12-24: its ranging (ftm.h FTM_ST_*), for the radio schedule.
+    uint8_t ftm = (s_cfg.scan_flags & CONFIG_FTM) && (s_pwr == PWR_ON || s_pwr == PWR_AUTO)
+                      ? (s_place.mode == PLACE_MOBILE ? FTM_ST_MOBILE : FTM_ST_FIXED) : FTM_ST_NO;
+    uint8_t flags = (uint8_t)((on_usb() ? 1 : 0) | (s_dim ? 2 : 0) | (s_sparse ? 4 : 0) | (batt_level() >= BATT_LOW ? 8 : 0) |
+                              ftm << 4);
     int phones = phone_links(), pct = batt_percent(batt_now_mv());
     uint32_t now = now_ms();
     bool change = !s_tl_st.done || flags != s_tl_st.flags || phones != s_tl_st.phones || n != s_tl_st.n ||
@@ -2806,8 +2820,11 @@ static void tl_status(bool force)
     bool batt = (pct - s_tl_st.pct >= TL_BATT_STEP || s_tl_st.pct - pct >= TL_BATT_STEP) && now - s_tl_st.batt_at >= TL_BATT_EVERY_MS;
     bool hot = temp != TEMP_NONE && (s_tl_st.temp == TEMP_NONE || abs(temp - s_tl_st.temp) >= TL_TEMP_STEP) &&
                now - s_tl_st.temp_at >= TL_TEMP_EVERY_MS;
-    if (!force && !change && !batt && !hot) return;
+    int64_t net = mesh_net_ms64();
+    bool due = net >= 0 && s_tl_st.done && (net - s_tl_st.net_at >= TL_STATUS_EVERY_MS || net < s_tl_st.net_at);
+    if (!force && !change && !batt && !hot && !due) return;
     s_tl_st.done = true;
+    s_tl_st.net_at = net;
     s_tl_st.flags = flags, s_tl_st.phones = (uint8_t)phones, s_tl_st.n = (uint8_t)n, s_tl_st.pct = pct, s_tl_st.temp = temp;
     memcpy(s_tl_st.nb, ids, n * sizeof ids[0]);
     s_tl_st.batt_at = s_tl_st.temp_at = now;
@@ -2970,8 +2987,6 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
             p->owned_t = st ? t + (int32_t)(st - (uint32_t)t) : 0;
         }
         if (!(pl[1] & 32)) p->line_id = 0;
-        // (and its power, as a POWER event would: a missed one is put right at the next snapshot)
-        ftm_peer_power(origin, t, pl[13] == PWR_ON || pl[13] == PWR_AUTO);
         break;
     case EV_CAPTURE:
         if (n < 1) break;
@@ -3057,34 +3072,24 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         p->admin = true;
         break;
     case EV_PLACE:
-        if (n >= 16) ftm_peer_place(origin, t, pl[0], pl[1], pl + 10);
+        if (n >= 16) ftm_peer_place(origin, pl + 10);  // (its SoftAP MAC: one per node, whatever its flags)
         break;
-    case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode; the radio schedule from 9)
+    case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode; the radio schedule from 11)
         if (n >= offsetof(config_t, ftm_offset_cm) + 2 && pl[0] >= 7)
             ftm_peer_offset(origin, (int16_t)rd_u16(pl + offsetof(config_t, ftm_offset_cm)));
-        if ((pl[0] == 9 && n >= CONFIG_V9_LEN) || (pl[0] >= 10 && n >= sizeof(config_t))) {
+        if (pl[0] >= 11 && n >= sizeof(config_t)) {
             config_t c;
-            memset(&c, 0, sizeof c);
-            memcpy(&c, pl, pl[0] == 9 ? CONFIG_V9_LEN : sizeof c);
-            if (pl[0] == 9) c.span_ms = 1000;  // (version 9's spans)
-            ftm_sched_put(c.sched_ds, c.sched_by, c.ftm_dir, c.scan_spans, c.coded_every, c.span_ms);
+            memcpy(&c, pl, sizeof c);
+            ftm_sched_put(c.sched_ms, c.sched_by, c.ftm_dir, c.mesh_phase, c.period_ms, c.tracker_periods, c.mesh_every);
             const config_t *best = s_sched_adopt ? &s_sched_heard : &s_cfg;
-            if (origin != mesh_id() && sched_newer(c.sched_ds, c.sched_by, best->sched_ds, best->sched_by)) {
+            if (origin != mesh_id() && sched_newer(c.sched_ms, c.sched_by, best->sched_ms, best->sched_by)) {
                 s_sched_heard = c;
                 s_sched_adopt = true;  // (taken on in the game loop: not from inside a timeline replay)
             }
         }
         break;
-    case EV_POWER:
-        if (n >= 1) ftm_peer_power(origin, t, pl[0] == 0 || pl[0] == 3);  // (on, or auto-off: still in the network)
-        break;
-    case EV_STATUS:
-        if (n >= 12) {
-            uint16_t ids[MESH_MAX_NEIGHBOURS];
-            int k = 0;
-            for (; k < pl[11] && k < MESH_MAX_NEIGHBOURS && 12 + 4 * k + 4 <= n; k++) ids[k] = rd_u16(pl + 12 + 4 * k);
-            ftm_peer_links(origin, t, ids, k);
-        }
+    case EV_STATUS:  // (its ranging, flags bits 4-5: the radio schedule's network, ftm.c)
+        if (n >= 1) ftm_peer_status(origin, t, pl[0] >> 4 & 3);
         break;
     default:
         break;
@@ -3440,8 +3445,8 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             s_place.x = s_place.flags ? (int32_t)rd_u32(d + 3) : 0;
             s_place.y = s_place.flags ? (int32_t)rd_u32(d + 7) : 0;
             config_blob_save("place", &s_place, sizeof s_place);
-            ftm_self_mode(s_place.mode);
             tl_place();
+            tl_status(false);  // (mobile or not: its ranging bits)
         }
         break;
     case OP_FTM_OFFSET:
@@ -4537,7 +4542,6 @@ void app_main(void)
             config_blob_erase("ftmcal");
         }
     }
-    ftm_self_mode(s_place.mode);
     s_intent = (intent_t)config_load_power();
     awake_led_set(s_cfg.awake_led);
     if (s_reset_reason == ESP_RST_POWERON || s_reset_reason == ESP_RST_BROWNOUT) cell_set(CELL_UNKNOWN);  // (see usb_maybe_no_cell)
@@ -4875,15 +4879,14 @@ void app_main(void)
 
         if (s_sched_adopt) {  // (a newer radio schedule in another node's settings: this node's too, and logged)
             s_sched_adopt = false;
-            if (sched_newer(s_sched_heard.sched_ds, s_sched_heard.sched_by, s_cfg.sched_ds, s_cfg.sched_by)) {
+            if (sched_newer(s_sched_heard.sched_ms, s_sched_heard.sched_by, s_cfg.sched_ms, s_cfg.sched_by)) {
                 sched_copy(&s_cfg, &s_sched_heard);
                 config_sanitise(&s_cfg);
                 config_save(&s_cfg);
                 ble_publish_config(&s_cfg, sizeof s_cfg);
+                scan_apply();
                 tl_settings();
-                ESP_LOGI(TAG, "radio schedule from %04X: %s, %u spans of %u ms, Coded every %u", s_cfg.sched_by,
-                         (const char *[]){"auto", "one way", "both ways"}[s_cfg.ftm_dir], s_cfg.scan_spans, s_cfg.span_ms,
-                         s_cfg.coded_every);
+                sched_log("from another node", &s_cfg);
             }
         }
         if ((int32_t)(now - next_ble) >= 0) {

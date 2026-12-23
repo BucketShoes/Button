@@ -11,13 +11,24 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
   node id, a version), then records: `u8 type, u8 length, payload`. An erased byte where a type would be is the end
   of a sector's records. After a start, writing carries on in a new sector.
 - **What, per button (its own data only):**
-  - **TIME** (1): i64 network ms, u32 uptime ms, and from 2026-12-23 u16 ms: the length of each SPAN record after it
-    (12 bytes, before then: 1000 ms). Each sector starts with one, and one goes in wherever a span doesn't start
-    where the last one ended (a gap, a ranging window, the network clock moving) or is of another length.
+  - **Scan-log version 3** (from 2026-12-24; the header's version byte): the header is 24 bytes, ending with the
+    i64 network ms of the sector's start (-1: not known then). Records are timed by the radio schedule: a SYNC says
+    where the next SPAN starts and what the schedule is, and every SPAN after it is the schedule's next span, so
+    times take no bytes of their own.
+  - **SYNC** (6, version 3): u32 network ms, low 32 bits, of the next SPAN's start (its high bits: those that put
+    it nearest the header's time), then the schedule: u8 flags (bits 0-1 the mesh scan's phase, bit 2 both ways,
+    bit 3 a schedule with this node in it), u16 the period (ms), u8 tracker periods per window, u8 slots per cycle, u8
+    nodes, u16 a sum of the node list (12 bytes). Each sector's first SPAN has one before it, and so does any SPAN
+    that isn't the schedule's next span after the one before it (skipped spans, a start, the schedule or the clock
+    changing). With no schedule (bit 3 clear) spans are periods from each 2^24 ms epoch's start.
+  - **TIME** (1; versions 1 and 2): i64 network ms, u32 uptime ms, and in version 2 u16 ms: the length of each SPAN
+    record after it (12 bytes: 1000 ms). One started each sector, and one went in wherever a span didn't start
+    where the last one ended or was of another length.
   - **SPAN** (2; called SEC until 2026-12-23, when spans were always 1000 ms), each span while the button is on or
-    in auto-off. Spans follow the radio schedule (`design/map.md`, "Radio schedule"): each of the device scan's
-    spans between ranging windows (its setting, e.g. 3.55 s), a window, or a Coded scan slot, so they aren't whole
-    seconds or evenly spaced; with no schedule, the setting's span on network time. How much of that span the scanner was listening
+    in auto-off. From version 3 a span is one of the radio schedule's (`design/map.md`, "Radio schedule"): a period
+    of the tracker scan, or the inserted mesh scan as one; windows are gaps (the tracker scan is held in them), so
+    spans aren't evenly spaced. The first after starting is part of one. (Version 2: the device scan's spans, a
+    window or a Coded slot as one.) How much of that span the scanner was listening
     (0–100 %: the Coded scan, connects and FTM pause it; so "not heard" can be told from "not listening"), a bitmap
     of the slots heard, and a byte per slot heard: the loudest RSSI as a 6-bit bin (2 dB from −10 to −49, 1 dB from
     −50 to −86, 2 dB from −87 to −100, clamped at the ends) and a 2-bit count of adverts (1, 2, 3–4, 5 or more: 5
@@ -27,7 +38,9 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
     while it's heard (so a reader starting part-way round the ring still learns it).
   - **FTM** (4), each session it starts: the peer, IDF's status (or "no result in its turn"), the distance, the round
     trip raw and estimated, the frames reported and how many were valid, their average RSSI, the spread, and how
-    long it took from asking.
+    long it took from asking. Then the responder's channel; until version 3 a u32, the window's slot number (version 1)
+    or zero in 100 ms (version 2). From version 3 (17 bytes) its time is the window's: the one after the last SPAN
+    before it.
   - **LINKS** (5), every minute: each button link's peer, RSSI and PHY. (Battery, settings and the network's events
     are in the timeline already.)
 - **Size:** at 1 s spans, about 75 B/s with ~100 devices about and ~60 heard in each: 2 MB is about 7 hours; with 80

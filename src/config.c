@@ -77,9 +77,10 @@ void config_defaults(config_t *c)
     c->report_ds = 10;
     c->wifi_tx_qdbm = CONFIG_TX_DEFAULT;
     c->ftm_dir = 0;  // auto
-    c->scan_spans = 1;  // (as the fast tests: a session to each node about every 2 s with up to 8 nodes)
-    c->coded_every = 0;  // auto
-    c->span_ms = 1000;
+    c->mesh_phase = 0;  // inserted
+    c->tracker_periods = 1;
+    c->mesh_every = 0;  // auto
+    c->period_ms = 1000;
 }
 
 void config_sanitise(config_t *c)
@@ -87,10 +88,11 @@ void config_sanitise(config_t *c)
     c->version = CONFIG_VERSION;
     if (c->mode > MODE_DISTANCE) c->mode = MODE_TWO_TIMERS;
     if (c->ftm_dir > 2) c->ftm_dir = 0;
-    if (c->scan_spans < 1) c->scan_spans = 1;
-    if (c->scan_spans > CONFIG_SPANS_MAX) c->scan_spans = CONFIG_SPANS_MAX;
-    if (c->span_ms < CONFIG_SPAN_MIN) c->span_ms = c->span_ms ? CONFIG_SPAN_MIN : 1000;
-    if (c->span_ms > CONFIG_SPAN_MAX) c->span_ms = CONFIG_SPAN_MAX;
+    if (c->mesh_phase > 2) c->mesh_phase = 0;
+    if (c->tracker_periods < 1) c->tracker_periods = 1;
+    if (c->tracker_periods > CONFIG_PERIODS_MAX) c->tracker_periods = CONFIG_PERIODS_MAX;
+    if (c->period_ms < CONFIG_PERIOD_MIN) c->period_ms = c->period_ms ? CONFIG_PERIOD_MIN : 1000;
+    if (c->period_ms > CONFIG_PERIOD_MAX) c->period_ms = CONFIG_PERIOD_MAX;
     if (c->sound_set >= SOUNDS_COUNT) c->sound_set = SOUNDS_SCIFI;
     if (c->volume > CONFIG_VOLUME_MAX) c->volume = CONFIG_VOLUME_MAX;
     if (c->initial_owner > 2) c->initial_owner = 0;
@@ -149,14 +151,10 @@ void config_load(config_t *c)
         *c = tmp.now;
         config_sanitise(c);
         ESP_LOGI(TAG, "loaded saved settings");
-    } else if (ver == 9 && len == CONFIG_V9_LEN) {
-        memcpy(c, &tmp.now, CONFIG_V9_LEN);  // version 10 added the span length: version 9's were 1000 ms
+    } else if (ver >= 8 && ver <= 10 && len >= CONFIG_V8_LEN) {
+        memcpy(c, &tmp.now, CONFIG_V8_LEN);  // 9 and 10 (trials of the radio schedule) and 8: the schedule's defaults
         config_sanitise(c);
-        ESP_LOGI(TAG, "loaded saved settings (version 9, spans of 1000 ms)");
-    } else if (ver == 8 && len == CONFIG_V8_LEN) {
-        memcpy(c, &tmp.now, CONFIG_V8_LEN);  // version 9 added the radio schedule at the end: defaults, never changed
-        config_sanitise(c);
-        ESP_LOGI(TAG, "loaded saved settings (version 8, radio schedule defaulted)");
+        ESP_LOGI(TAG, "loaded saved settings (version %d, radio schedule defaulted)", ver);
     } else if (ver == 7 && len == CONFIG_V7_LEN) {
         memcpy(c, &tmp.now, CONFIG_V7_LEN);  // version 8 added the Wi-Fi power at the end: its default
         config_sanitise(c);

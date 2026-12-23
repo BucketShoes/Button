@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define BLE_MSG_MAX 64
+#define BLE_MSG_MAX 80  // (64 until 2026-12-24: config_t is 67 bytes from version 11)
 #define BLE_FRAME_MAX 244  // ATT payload with a 247 MTU
 // The network frame type (byte 1) of scan reports (mesh.c): lossy by design, so with the frame queue nearly
 // full they're dropped on arrival, leaving the room for frames that mustn't be (events).
@@ -65,10 +65,12 @@ void ble_set_notify_task(void *task);
 void ble_set_scan(bool on);
 // Held (FTM ranging, ftm.c): the device scan stops, and no Coded scan starts, until released.
 void ble_scan_hold(bool hold);
-// The radio schedule (ftm.c) has a Coded scan slot: start the scan for other buttons now. While on (this node is in a
-// schedule), the scan's own timer starts none itself after the first minute; it still does for the first minute.
+// The radio schedule (ftm.c) has a mesh scan: start the Coded scan for other nodes now. While this node is in a
+// schedule, the scan's own timer starts none, except while it's solo (no mesh links) and for SCAN_EARLY_FOR_MS
+// after (and after starting), when it runs every SCAN_EARLY_EVERY_MS so the mesh fills out quickly.
 void ble_coded_scan_now(void);
 void ble_coded_by_schedule(bool on);
+void ble_mesh_solo(bool solo);  // (mesh.c, every pass: no mesh links)
 // Looking for buttons or connecting to one (the Coded scan, or a connect attempt, is under way).
 bool ble_finding(void);
 // The device scan is listening on 1M (its own scan, or the Coded scan, which takes 1M adverts too while it's on).

@@ -250,19 +250,23 @@
     <details id="sched-d">
       <summary>Radio schedule <span class="note">(the whole network)</span></summary>
       <div class="grid">
-        <label title="Ranging in each Wi-Fi window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">Ranging</label>
+        <label title="Ranging in each FTM window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">FTM ranging</label>
         <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
-        <label title="A span of the BLE device scan (trackers, phones): what's heard is put down in the scan log once a span. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Device scan span</label>
-        <span class="unit"><input type="number" id="s-span" class="num" min="0.1" max="60" step="0.01"> s</span>
-        <label title="How many device scan spans between Wi-Fi windows. More: trackers heard for longer, ranges less often.">Spans per window</label>
-        <span class="unit"><input type="number" id="s-spans" class="num" min="1" max="60" step="1"></span>
-        <label title="A 0.6 s Coded scan for other buttons after every this many windows. Blank: as many as fit in 15 s, the Coded scan included.">Button scan every</label>
-        <span class="unit"><input type="number" id="s-coded" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
+        <label title="The network's period: the tracker scan is made of these, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Period</label>
+        <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
+        <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
+        <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
+        <label title="A 0.6 s Coded scan for other nodes (the mesh scan) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
+        <span class="unit"><input type="number" id="s-mesh" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
+        <label title="Where the mesh scan goes in each cycle. Insert: 0.6 s of its own at the cycle's start. FTM: in place of the cycle's last FTM window. Tracker: during the first tracker scan, which hears less for those 0.6 s.">Mesh scan phase</label>
+        <select id="s-phase"><option value="0">Insert</option><option value="1">FTM</option><option value="2">Tracker</option></select>
       </div>
       <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
-      <p class="note">One schedule for every button: a Wi-Fi window (160 ms and 100 ms a round), then the device scan, and
-        after every few of those the Coded scan for other buttons. A change is saved on one button, reaches the others by
-        itself, and every button switches 15 s after it was made, the newest change made on any of them winning.</p>
+      <p class="note">One schedule for every node, on network time: cycles of the mesh scan, then the tracker scan and an
+        FTM window (160 ms and 100 ms a round) in turn. The nodes in it are those whose status said they range in the last
+        30 min (it drops nodes only every 10 min). A change is saved on one node, reaches the others by itself, and each
+        takes it on at once, the newest change made on any of them winning. A node waits at least 1 s after its last FTM
+        window before its next, so a tracker scan under 1 s means every other window.</p>
     </details>
     <details id="lines-d">
       <summary>Lines <span id="lines-count" class="note"></span></summary>
@@ -471,12 +475,11 @@
         <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
         <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
-        <label title="Listens for Bluetooth devices (trackers, phones, headphones, other buttons) while on or auto-off. Uses more battery: the radio receives nearly all the time.">Scan for devices</label><input type="checkbox" class="f-scan">
-        <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Send them to the network</label><input type="checkbox" class="f-report">
-        <label title="Measures its distance to the other nodes with Wi-Fi (FTM) a few times a minute at most, for the map. Wi-Fi is on only for its own turns.">Range for the map</label><input type="checkbox" class="f-ftm">
         <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="Keeps the switched power rails (PWR_EN) on while on or auto-off, as USB does, instead of switching them on for each auto-off display flash. Each switch-on is a current step that browned out one button; held on, the dark displays and LEDs draw a little all the time. Off with a dead battery.">Power rails held on</label><input type="checkbox" class="f-pwrhold">
-        <label title="How often it sends what changed. Longer is less radio traffic, for a busy network.">Send every</label><span class="unit"><input type="number" class="f-period num" min="0.1" max="10" step="0.1"> sec</span>
+        <label title="Listens for Bluetooth devices (trackers, phones, headphones and the rest) while on or auto-off, in the radio schedule's tracker scans. Uses more battery: the radio receives nearly all the time.">Scan for trackers</label><input type="checkbox" class="f-scan">
+        <label title="Sends what it hears to the other buttons and the page (Devices heard). Off: it can still scan, but adds nothing to the network.">Report trackers</label><input type="checkbox" class="f-report">
+        <label title="Measures its distance to the other nodes with Wi-Fi (FTM) in the radio schedule's FTM windows, for the map. Wi-Fi is on only in the windows. Off: it isn't in the windows (its status says so).">FTM ranging</label><input type="checkbox" class="f-ftm">
         <label title="Wi-Fi transmit power for ranging (default 8.5 dBm). These are the radio's only steps. Lower overloads close receivers less; higher reaches further.">Wi-Fi power</label><span class="unit"><select class="f-txdbm"><option value="2">2</option><option value="5">5</option><option value="7">7</option><option value="8.5">8.5</option><option value="11">11</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16.5">16.5</option><option value="18">18</option><option value="20">20</option></select> dBm</span>
         <label title="This board's own share of every Wi-Fi range it's in (its radio's delays), taken off by the map. Set by Calibrate in the map, with the nodes in a pile; kept through Defaults, and not copied to other buttons.">FTM offset</label><span class="unit"><input type="number" class="f-ftmoff num" min="-327" max="327" step="0.1"> m</span>
       </div>
@@ -527,7 +530,7 @@
 const uuid = n => `5c0b000${n}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const SVC = uuid(1), CHR_STATE = uuid(2), CHR_CONFIG = uuid(3), CHR_CMD = uuid(4), CHR_LINK = uuid(5), CHR_NET = uuid(6), CHR_WAKES = uuid(7), CHR_STATS = uuid(8), CHR_FW = uuid(9), CHR_DETAIL = uuid("a");
 const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
-const PROTO_VERSION = 4, CONFIG_VERSION = 10, CONFIG_LEN = 62, STATE_LEN = 36;
+const PROTO_VERSION = 4, CONFIG_VERSION = 11, CONFIG_LEN = 67, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
              GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25 };
@@ -801,7 +804,7 @@ const lines = {
 };
 // Version 10 (9 with the span length on the end; 9 is 8 with the radio schedule; 8 is 7 with the Wi-Fi power; 7 is 6 with the FTM offset; 6 is 5
 // with the scan settings); 4 to 9 (still in older logs, and from buttons not yet updated) are read too.
-const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, 7: 50, 8: 51, 9: 60, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
+const configOk = d => d.length >= ({ 4: 46, 5: 46, 6: 48, 7: 50, 8: 51, 9: 60, 10: 62, [CONFIG_VERSION]: CONFIG_LEN }[d[0]] ?? Infinity);
 function parseConfig(dv) {
   const v4 = dv.getUint8(0) === 4, o = v4 ? [12, 20, 26, 42] : [8, 16, 22, 38];  // durations, colours, name, idle
   const name = [];
@@ -826,19 +829,21 @@ function parseConfig(dv) {
     ftmOffset: dv.getUint8(0) >= 7 ? dv.getInt16(48, true) / 100 : 0,
     // Wi-Fi transmit power, dBm (version 8, kept in 0.25 dBm as one of the radio's steps; before: 8.5)
     txDbm: dv.getUint8(0) >= 8 ? txStep(dv.getUint8(50) / 4) : 8.5,
-    // the network's radio schedule (version 9): ranging 0 auto / 1 one way / 2 both ways, device scan spans between
-    // windows, a Coded scan every n windows (0 auto), and the change's stamp (network time, 100 ms; the node)
-    ftmDir: dv.getUint8(0) >= 9 ? dv.getUint8(51) : 0, scanSpans: dv.getUint8(0) >= 9 ? dv.getUint8(52) : 1,
-    codedEvery: dv.getUint8(0) >= 9 ? dv.getUint8(53) : 0,
-    schedDs: dv.getUint8(0) >= 9 ? dv.getUint32(54, true) : 0, schedBy: dv.getUint8(0) >= 9 ? dv.getUint16(58, true) : 0,
-    spanMs: dv.getUint8(0) >= 10 ? dv.getUint16(60, true) : 1000,  // (version 9's spans were 1000 ms)
+    // the network's radio schedule (version 11; 9 and 10 were trials, read as the defaults): FTM ranging 0 auto / 1 one
+    // way / 2 both ways, the mesh scan's phase (0 insert, 1 FTM, 2 tracker), tracker periods per window, a mesh scan
+    // every n windows (0 auto), the period (ms), and the change's stamp (the node; network ms)
+    ...(dv.getUint8(0) >= 11 ? {
+      ftmDir: dv.getUint8(51), meshPhase: dv.getUint8(52), trackerPeriods: dv.getUint8(53), meshEvery: dv.getUint8(54),
+      periodMs: dv.getUint16(55, true), schedBy: dv.getUint16(57, true), schedMs: Number(dv.getBigInt64(59, true)),
+    } : { ftmDir: 0, meshPhase: 0, trackerPeriods: 1, meshEvery: 0, periodMs: 1000, schedBy: 0, schedMs: 0 }),
   };
 }
 // The Wi-Fi power steps the radio has (dBm): a value is taken down to one, as the button does.
 const TX_STEPS = [2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20];
 const txStep = d => TX_STEPS.filter(s => s <= d).pop() ?? TX_STEPS[0];
-// A config's radio schedule fields (the network's; version 9-10), to carry over unchanged.
-const schedOf = c => ({ ftmDir: c.ftmDir, scanSpans: c.scanSpans, codedEvery: c.codedEvery, spanMs: c.spanMs, schedDs: c.schedDs, schedBy: c.schedBy });
+// A config's radio schedule fields (the network's; version 11), to carry over unchanged.
+const schedOf = c => ({ ftmDir: c.ftmDir, meshPhase: c.meshPhase, trackerPeriods: c.trackerPeriods, meshEvery: c.meshEvery,
+  periodMs: c.periodMs, schedBy: c.schedBy, schedMs: c.schedMs });
 function encodeConfig(c) {
   const b = new ArrayBuffer(CONFIG_LEN), dv = new DataView(b);
   dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet);
@@ -852,9 +857,9 @@ function encodeConfig(c) {
   dv.setUint8(46, c.scan ?? 7); dv.setUint8(47, c.reportDs || 10);
   dv.setInt16(48, Math.round(Math.max(-327, Math.min(327, c.ftmOffset || 0)) * 100), true);
   dv.setUint8(50, Math.round(txStep(c.txDbm ?? 8.5) * 4));
-  dv.setUint8(51, c.ftmDir ?? 0); dv.setUint8(52, c.scanSpans || 1); dv.setUint8(53, c.codedEvery || 0);
-  dv.setUint32(54, c.schedDs || 0, true); dv.setUint16(58, c.schedBy || 0, true);  // (the copy's stamp: see config.h)
-  dv.setUint16(60, c.spanMs || 1000, true);
+  dv.setUint8(51, c.ftmDir ?? 0); dv.setUint8(52, c.meshPhase ?? 0); dv.setUint8(53, c.trackerPeriods || 1);
+  dv.setUint8(54, c.meshEvery || 0); dv.setUint16(55, c.periodMs || 1000, true);
+  dv.setUint16(57, c.schedBy || 0, true); dv.setBigInt64(59, BigInt(c.schedMs || 0), true);  // (the copy's stamp: config.h)
   return b;
 }
 function cmd(op, ...parts) {  // parts: [type, value]
@@ -1472,7 +1477,8 @@ const TL = (() => {
     for (let k = 0; k < n; k++) nb.push({ id: u16(d, 12 + 4 * k), rssi: i8(d, 14 + 4 * k), phy: d[15 + 4 * k] });
     // The chip temperature (from 2026-12-21: a byte after the links; -128 or missing: no reading).
     const tb = 12 + 4 * n, temp = d.length > tb && i8(d, tb) !== -128 ? i8(d, tb) : null;
-    return { usb: !!(f & 1), dimmed: !!(f & 2), sparse: !!(f & 4), battLow: !!(f & 8), batt: i8(d, 1), battMv: u16(d, 2),
+    // Bits 4-5 (from 2026-12-24): its ranging, for the radio schedule: 0 not stated, 1 no, 2 fixed, 3 mobile.
+    return { usb: !!(f & 1), dimmed: !!(f & 2), sparse: !!(f & 4), battLow: !!(f & 8), ftm: f >> 4 & 3, batt: i8(d, 1), battMv: u16(d, 2),
              vsys: u16(d, 4), vbus: u16(d, 6), awakePm: u16(d, 8), conns: d[10] || 0, neighbours: nb, temp };
   }
 
@@ -1635,7 +1641,7 @@ const devices = {
     const k = `${origin}/${t16}`;
     let o = this.obs.get(k);
     if (!o) {
-      const b = buttons.get(origin), period = b && b.cfg && b.cfg.reportDs ? b.cfg.reportDs / 10 : 1;
+      const nb = schedNewest(), period = nb ? (nb.cfg.periodMs || 1000) / 1000 : 1;  // (the network's period)
       this.obs.set(k, o = { node: origin, t: performance.now(), cov, period, heard: [], miss: [], explicit: false });
     }
     return o;
@@ -2166,7 +2172,6 @@ class Btn {
     $(e, ".f-ftm").checked = !!(c.scan & 4);
     $(e, ".f-stay").checked = !(c.scan & 8);
     $(e, ".f-pwrhold").checked = !!(c.scan & 16);
-    $(e, ".f-period").value = c.reportDs / 10;
     $(e, ".f-ftmoff").value = c.ftmOffset.toFixed(2);
     $(e, ".f-txdbm").value = String(c.txDbm);
     c.idle.forEach((m, i) => $(e, ".f-idle" + i).value = m);
@@ -2199,7 +2204,7 @@ class Btn {
       awake: $(e, ".f-awake").checked,
       scan: ($(e, ".f-scan").checked ? 1 : 0) | ($(e, ".f-report").checked ? 2 : 0) | ($(e, ".f-ftm").checked ? 4 : 0) |
         ($(e, ".f-stay").checked ? 0 : 8) | ($(e, ".f-pwrhold").checked ? 16 : 0),
-      reportDs: Math.round(Math.min(100, Math.max(1, (+$(e, ".f-period").value || 1) * 10))),
+      reportDs: this.cfg ? this.cfg.reportDs : 10,  // (not used from version 11: the network's period)
       ftmOffset: +$(e, ".f-ftmoff").value || 0,
       txDbm: +$(e, ".f-txdbm").value || 8.5,
       // (the radio schedule as the button has it: it's set in Radio schedule, not here)
@@ -2489,46 +2494,52 @@ document.getElementById("game").addEventListener("click", ev => {
   net.command(ALL, CMD_KIND_OP, data);  // one command; every button passes it on and acts on it
 });
 
-// ---- the radio schedule (one for the network: config_t version 9-10, design/map.md "Radio schedule") ----------------
-// Every button keeps the newest change any of them has made (by schedDs, then schedBy). Shown from the newest copy the
-// page has; saved on the button that has it, with its own stamp, so it takes it as an edit and stamps it now.
+// ---- the radio schedule (one for the network: config_t version 11, design/map.md "Radio schedule") -----------------
+// Every node keeps the newest change any of them has made (by schedMs, then schedBy). Shown from the newest copy the
+// page has; saved on the node that has it, with its own stamp, so it takes it as an edit and stamps it now.
 const schedNewest = () => [...buttons.values()].filter(b => b.cfg)
-  .reduce((m, b) => !m || (b.cfg.schedDs || 0) > (m.cfg.schedDs || 0) || ((b.cfg.schedDs || 0) === (m.cfg.schedDs || 0)
+  .reduce((m, b) => !m || (b.cfg.schedMs || 0) > (m.cfg.schedMs || 0) || ((b.cfg.schedMs || 0) === (m.cfg.schedMs || 0)
     && (b.cfg.schedBy || 0) > (m.cfg.schedBy || 0)) ? b : m, null);
 let schedEdited = false;
-["s-dir", "s-span", "s-spans", "s-coded"].forEach(id => document.getElementById(id).addEventListener("input", () => { schedEdited = true; }));
-// A window, a cycle and the Coded scan's place for n nodes, as ftm.c's sched_make.
+["s-dir", "s-period", "s-periods", "s-mesh", "s-phase"].forEach(id => document.getElementById(id).addEventListener("input", () => { schedEdited = true; }));
+// A window, the tracker scan and a cycle for n nodes, as ftm.c's sched_make.
 function schedTimes(c, n) {
   const m = n + (n & 1), rounds = n >= 2 ? m - 1 : 0, both = 160 + 2 * rounds * 100;
   const passes = c.ftmDir === 1 ? 1 : c.ftmDir === 2 ? 2 : both <= 1600 ? 2 : 1;
-  const w = 160 + passes * rounds * 100, l = (c.scanSpans || 1) * (c.spanMs || 1000);
-  const k = c.codedEvery || Math.max(1, Math.floor((15000 - 600) / (w + l)));
-  return { passes, w, l, k, p: k * (w + l) + 600 };
+  const w = 160 + passes * rounds * 100, l = (c.trackerPeriods || 1) * (c.periodMs || 1000);
+  const ph = c.meshPhase || 0, m0 = ph === 2 ? 0 : 600, less = ph === 1 ? w : 0;
+  let k = c.meshEvery || Math.max(1, Math.floor((15000 - m0 + less) / (w + l)));
+  if (ph === 1 && k < 2) k = 2;
+  return { passes, w, l, k, ph, p: m0 + k * (w + l) - less };
 }
 function schedFill() {
   const b = schedNewest(), info = document.getElementById("s-info");
-  if (!b) { info.textContent = "no button heard yet"; return; }
+  if (!b) { info.textContent = "no node heard yet"; return; }
   const c = b.cfg, n = [...buttons.values()].filter(x => x.cfg && x.cfg.scan & 4).length;
   if (!schedEdited) {
     document.getElementById("s-dir").value = String(c.ftmDir ?? 0);
-    document.getElementById("s-span").value = ((c.spanMs || 1000) / 1000).toString();
-    document.getElementById("s-spans").value = c.scanSpans || 1;
-    document.getElementById("s-coded").value = c.codedEvery ? c.codedEvery : "";
+    document.getElementById("s-period").value = ((c.periodMs || 1000) / 1000).toString();
+    document.getElementById("s-periods").value = c.trackerPeriods || 1;
+    document.getElementById("s-mesh").value = c.meshEvery ? c.meshEvery : "";
+    document.getElementById("s-phase").value = String(c.meshPhase ?? 0);
   }
-  const t = schedTimes(c, n), who = c.schedDs ? `changed by ${hex4(c.schedBy)}` : "the defaults";
-  info.textContent = `${who}. With ${n} ranging: windows of ${t.w} ms (${t.passes === 2 ? "both ways" : "one way"}), ` +
-    `then ${t.l} ms of device scan; a button scan after every ${t.k}, so cycles of ${(t.p / 1000).toFixed(2)} s`;
+  const t = schedTimes(c, n), who = c.schedMs ? `changed by ${hex4(c.schedBy)}` : "the defaults";
+  const mesh = ["a 0.6 s mesh scan", "a 0.6 s mesh scan in place of the last window", "a mesh scan in the first tracker scan"][t.ph];
+  info.textContent = `${who}. With ${n} ranging: cycles of ${mesh}, then ${t.k} x (${t.l} ms tracker scan, ` +
+    `${t.w} ms FTM window, ${t.passes === 2 ? "both ways" : "one way"}): ${(t.p / 1000).toFixed(2)} s` +
+    (t.l < 1000 ? "; tracker scan under 1 s: every other window" : "");
 }
 document.getElementById("s-save").addEventListener("click", () => {
   const b = schedNewest(), live = b && b.live() ? b : [...buttons.values()].find(x => x.live() && x.cfg);
-  if (!live) { alert("No button reachable to save it on."); return; }
-  const span = +document.getElementById("s-span").value;
-  if (!(span >= 0.1 && span <= 60)) { alert("Device scan span: 0.1 to 60 s"); return; }
+  if (!live) { alert("No node reachable to save it on."); return; }
+  const period = +document.getElementById("s-period").value;
+  if (!(period >= 0.1 && period <= 60)) { alert("Period: 0.1 to 60 s"); return; }
   live.write("config", encodeConfig({
-    ...live.cfg, ftmDir: +document.getElementById("s-dir").value || 0, spanMs: Math.round(span * 1000),
-    scanSpans: Math.round(Math.min(60, Math.max(1, +document.getElementById("s-spans").value || 1))),
-    codedEvery: Math.round(Math.min(255, Math.max(0, +document.getElementById("s-coded").value || 0))),
-  }));  // (live.cfg's own schedDs and schedBy: an edit of its copy)
+    ...live.cfg, ftmDir: +document.getElementById("s-dir").value || 0, periodMs: Math.round(period * 1000),
+    trackerPeriods: Math.round(Math.min(60, Math.max(1, +document.getElementById("s-periods").value || 1))),
+    meshEvery: Math.round(Math.min(255, Math.max(0, +document.getElementById("s-mesh").value || 0))),
+    meshPhase: +document.getElementById("s-phase").value || 0,
+  }));  // (live.cfg's own schedMs and schedBy: an edit of its copy)
   schedEdited = false;
 });
 setInterval(schedFill, 1000);

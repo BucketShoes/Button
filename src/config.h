@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CONFIG_VERSION 10
+#define CONFIG_VERSION 11
 // Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
 #define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 
@@ -44,7 +44,8 @@ typedef struct __attribute__((packed)) {
                                   //    main.c usb_lock_update. Cleared after a crash caught with it allowed),
                                   //    bit4: PWR_EN held on while on or auto-off, as on USB (1, from 2026-12-20; 0
                                   //    before then: auto-off opened it between its display flashes; main.c pwr_hold)
-    uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100)
+    uint8_t report_ds;            // 47 how often it sends, in 100 ms (10: every second; 1..100); until version 10:
+                                  //    from 11 the network's period_ms instead
     // Version 7: this node's own FTM offset (its radio's delays: its share of every range it's in), in cm, set by
     // the page's Calibrate or by hand. The page takes it off; ranges are reported raw. Kept through Defaults: it's
     // a measurement of this board, not a game setting.
@@ -52,21 +53,22 @@ typedef struct __attribute__((packed)) {
     // Version 8: Wi-Fi transmit power (FTM ranging), in 0.25 dBm (IDF's unit): one of IDF's steps, CONFIG_TX_STEPS
     // (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Anything else is taken down to a step.
     uint8_t wifi_tx_qdbm;         // 50
-    // Version 9 (2026-12-23): the radio schedule (ftm.c, design/map.md "Radio schedule"). One for the whole network:
-    // every node keeps the newest (sched_ds, then sched_by) it has heard, from any node's settings, and the schedule
-    // follows it from 15 s after sched_ds. A settings write changes these only when it carries this node's own
-    // sched_ds and sched_by (the page's copy is up to date); then this node stamps it.
-    uint8_t ftm_dir;              // 51 ranging per window: 0 auto (both ways if that window is 1600 ms or less), 1 one
-                                  //    way (the two ways in turn, window by window), 2 both ways
-    uint8_t scan_spans;           // 52 BLE device scan between windows, in spans of span_ms (1..60; default 1; version
-                                  //    9: of 1000 ms)
-    uint8_t coded_every;          // 53 a Coded scan for other buttons after every this many windows (0 auto: as many
-                                  //    as fit in 15 s, at least 1)
-    uint32_t sched_ds;            // 54 network time of the last change to the three above, 100 ms (0: never changed)
-    uint16_t sched_by;            // 58 the node that changed them
-    uint16_t span_ms;             // 60 version 10 (2026-12-23): a span of the BLE device scan, ms (100..60000; default
-                                  //    1000): a scan-log record each, so how often what's heard is put down
-} config_t;                       // 62 bytes
+    // Version 11 (2026-12-24; 9 and 10 were trials of it): the radio schedule (ftm.c, design/map.md "Radio
+    // schedule"). One for the whole network: every node keeps the newest (sched_ms, then sched_by) it has heard, from
+    // any node's settings, and the schedule follows it at once. A settings write changes these only when it carries
+    // this node's own sched_ms and sched_by (the page's copy was up to date); then this node stamps it now.
+    uint8_t ftm_dir;              // 51 FTM ranging per window: 0 auto (both ways if that window is 1600 ms or less),
+                                  //    1 one way (the two ways in turn, window by window), 2 both ways
+    uint8_t mesh_phase;           // 52 the mesh scan: 0 inserted (time of its own, at the cycle's start), 1 in place
+                                  //    of the cycle's last FTM window, 2 during the first tracker scan
+    uint8_t tracker_periods;      // 53 the tracker scan before each window, in periods (1..60; default 1)
+    uint8_t mesh_every;           // 54 a mesh scan every this many windows (0 auto: the most that keep a cycle within
+                                  //    15 s, at least 1)
+    uint16_t period_ms;           // 55 the network's period (100..60000; default 1000): of the tracker scan, the scan
+                                  //    reports and the scan log's records (report_ds isn't used from version 11)
+    uint16_t sched_by;            // 57 the node that last changed 51-56
+    int64_t sched_ms;             // 59 when, network ms (0: never)
+} config_t;                       // 67 bytes
 
 #define CONFIG_SCAN 1
 #define CONFIG_REPORT 2
@@ -77,14 +79,13 @@ typedef struct __attribute__((packed)) {
 #define CONFIG_V6_LEN 48
 #define CONFIG_V7_LEN 50
 #define CONFIG_V8_LEN 51
-#define CONFIG_V9_LEN 60
-#define CONFIG_SPAN_MIN 100
-#define CONFIG_SPAN_MAX 60000
-#define CONFIG_SPANS_MAX 60
+#define CONFIG_PERIOD_MIN 100
+#define CONFIG_PERIOD_MAX 60000
+#define CONFIG_PERIODS_MAX 60
 #define CONFIG_TX_STEPS {8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80}  // IDF esp_wifi_set_max_tx_power's, 0.25 dBm
 #define CONFIG_TX_DEFAULT 34  // 8.5 dBm
 
-_Static_assert(sizeof(config_t) == 62, "config_t layout is part of the BLE protocol");
+_Static_assert(sizeof(config_t) == 67, "config_t layout is part of the BLE protocol");
 _Static_assert(__builtin_offsetof(config_t, volume) == 4, "the flags must share byte 3");
 _Static_assert(__builtin_offsetof(config_t, sparse_min) == 38, "config_t layout is part of the BLE protocol");
 #define CONFIG_VOLUME_MAX 125

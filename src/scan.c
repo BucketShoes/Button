@@ -1,4 +1,5 @@
 #include "scan.h"
+#include "ftm.h"
 #include "ble.h"
 #include <math.h>
 #include <stdio.h>
@@ -438,8 +439,10 @@ static void windows(uint32_t t)
     }
 }
 
-void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool listening, scan_emit_fn emit)
+static int64_t s_rep_end;  // network ms the report period going now ends at (ftm_span; 0: none)
+void scan_tick(uint32_t now, int64_t net, uint16_t me, bool allowed, bool listening, scan_emit_fn emit)
 {
+    uint32_t net_ms = (uint32_t)net;
     uint32_t t = ms_now();  // (the adverts' clock)
     if (s_scanning && t - s_eval_at >= EVAL_MS) {
         s_eval_at = t;
@@ -449,12 +452,30 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool li
     if (!s_report || !s_scanning || !allowed || !me) {
         s_win_at = now;
         s_rep_t = t;
+        s_rep_end = 0;
         return;
     }
-    if (now - s_win_at < s_period) return;
-    uint32_t span = now - s_win_at;
-    s_win_at += s_period;  // keeps the beat, unless it's fallen a whole period behind
-    if (now - s_win_at >= s_period) s_win_at = now;
+    // From 2026-12-24 a report is the radio schedule's period (ftm_span: the network's, the same stretch of network
+    // time on every node, ending at a window and starting again after it), like the scan log's records. Before
+    // network time: periods on this node's clock.
+    uint32_t from = s_rep_t;
+    if (net >= 0) {
+        int64_t a;
+        if (!s_rep_end) {
+            s_rep_end = ftm_span(net, &a);
+            s_rep_t = t + (int32_t)(a - net);
+            return;
+        }
+        if (net < s_rep_end) return;
+        s_rep_end = ftm_span(s_rep_end, &a);  // (the schedule's next period: after a window, later)
+        s_rep_t = t + (int32_t)(a - net);  // (the next one's start: after a window, later than now)
+    } else {
+        s_rep_end = 0;
+        if (now - s_win_at < s_period) return;
+        s_win_at += s_period;  // keeps the beat, unless it's fallen a whole period behind
+        if (now - s_win_at >= s_period) s_win_at = now;
+        s_rep_t = t;
+    }
     static chunk_t c;  // (static: the game loop is the only caller)
     c.n = SCAN_HEARD_HDR;
     c.names = c.sent = 0;
@@ -462,11 +483,10 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool li
     c.me = me;
     c.net_ms = net_ms;
     c.emit = emit;
-    // Listening: from the scan's own starts and stops in the span since the last report, on the adverts' clock.
-    uint32_t lspan = t - s_rep_t;
-    uint32_t pct = ble_listen_ms(s_rep_t, t, NULL) * 100 / (lspan ? lspan : 1);
+    // Listening: from the scan's own starts and stops in the period, on the adverts' clock.
+    uint32_t lspan = (int32_t)(t - from) > 0 ? t - from : 0;
+    uint32_t pct = ble_listen_ms(from, t, NULL) * 100 / (lspan ? lspan : 1);
     c.listen_pct = (uint8_t)(pct > 100 ? 100 : pct);
-    s_rep_t = t;
 
     // A slot whose advert interval has changed (or become known) sends its name again, with the new one.
     for (int i = 0; i < DEVS; i++) {
@@ -505,7 +525,7 @@ void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool li
         d->n_win = 0;
         d->miss_win = 0;
         if (!n_win && d->iv && d->iv < SLOW_MS && t - d->last_ms < ACTIVE_MS) {
-            uint32_t expect = (span * c.listen_pct / 100 + d->iv / 2) / d->iv;
+            uint32_t expect = (lspan * c.listen_pct / 100 + d->iv / 2) / d->iv;
             if (expect >= 2) {
                 if (d->last_rssi >= LOUD_DBM) {
                     if (++d->loud_miss >= 2) iv_reset(d);

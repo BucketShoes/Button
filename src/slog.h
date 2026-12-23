@@ -8,14 +8,21 @@
 
 // Record types (u8 type, u8 len, then len bytes). 0xFF is erased flash: the end of a sector's records.
 enum {
-    SLOG_TIME = 1,   // i64 network ms, u32 uptime ms: the time of the next SPAN record's start; from 2026-12-23 (14
-                     // bytes, from 12) u16 ms: the length of each SPAN record after it, until the next TIME (12
-                     // bytes: 1000 ms)
-    // SLOG_SPAN (called SEC until 2026-12-23; then always 1000 ms): a span of scanning, of any length and not evenly
-    // spaced: spans follow the radio schedule (ftm.c, ftm_span_end), the setting's span (config_t.span_ms) each
-    // between ranging windows, a window or a Coded scan slot (600 ms) as one, and the first after starting part of
-    // one. Each starts where the one before it ended and is the length its TIME record gives; a TIME record comes
-    // first whenever that isn't so.
+    // Scan-log version 3 (2026-12-24, the sector header's version byte): the sector header (24 bytes) ends with the
+    // i64 network ms of the sector's start (-1: none yet). Every SPAN record is a span of the radio schedule (ftm.c,
+    // ftm_span: a tracker period of the network's period, or the mesh scan when it has time of its own; windows are
+    // gaps, as nothing is heard in them), and SYNC records say which: a reader works the spans out from the SYNC and
+    // the schedule (design/logging.md). A SYNC comes before a sector's first SPAN, and before any SPAN that isn't the
+    // schedule's next span after the one before it.
+    SLOG_TIME = 1,   // (versions 1 and 2) i64 network ms, u32 uptime ms: the next SPAN record's start; version 2 (14
+                     // bytes) u16 ms: the length of each SPAN record after it (12 bytes: 1000 ms)
+    SLOG_SYNC = 6,   // (version 3) u32 network ms, low 32 bits, of the next SPAN record's start (its high bits: the
+                     // ones that put it nearest the sector header's time), then the schedule (ftm_sync): u8 bits 0-1
+                     // the mesh scan's phase (config_t.mesh_phase), bit 2 both ways, bit 3 a schedule (this node in
+                     // it: otherwise spans of the period from each 2^24 ms epoch's start), u16 period ms, u8 tracker
+                     // periods per window, u8 slots per cycle, u8 nodes, u16 a sum of the node list
+    // SLOG_SPAN (called SEC until 2026-12-23; then always 1000 ms; version 2: TIME's length each, following the
+    // schedule): a span of scanning.
     SLOG_SPAN = 2,   // a span of scanning (from the previous TIME, or the end of the previous SPAN): u8 listening % (0..100),
                      // u8 nb, u8[nb] bitmap of slots heard (slot k: byte k/8, bit k%8), then a byte per slot heard,
                      // in slot order: bits 2-7 the loudest RSSI (scan.h, SCAN_RSSI_*), bits 0-1 how many adverts
@@ -56,16 +63,12 @@ typedef struct __attribute__((packed)) {
     // test build (ftm.c FTM_CSMA_TEST, removed 2026-12-20): bits 0-4 0x10 alone in its round, 0x11 with another session on its channel,
     // 0x12 with one on the adjacent channel; bits 5-7 its place.
     uint8_t test;
-    // From 2026-12-18 (21 bytes, from 16): the responder's channel (0: not known) and the window's slot number,
-    // low 32 bits (its time: slot x the slot length, on network time), so the log has times without its spans.
-    // From scan-log version 2 (2026-12-23, the sector header's version byte): the window's zero on network time in
-    // 100 ms, low 32 bits (slots are no longer of one length from network time 0).
+    // From 2026-12-18 the responder's channel (0: not known), then until version 3 a u32 (21 bytes; versions 1 and
+    // 2): the window's slot number (version 1; its time: slot x the slot length), then its zero in 100 ms (version
+    // 2). From version 3, 17 bytes: its time is the window's, from the SYNC and the schedule, after the record's
+    // span (the window it was in is the next one after the last SPAN record before it).
     uint8_t ch;
-    uint32_t slot;
 } slog_ftm_t;
-
-// A span's length before there's any schedule setting (ftm.c): config_t.span_ms's default.
-#define SLOG_SPAN_MS 1000
 
 void slog_init(void);
 // Every game-loop pass: a SPAN record each span while scanning; LINKS each minute. allowed: on or auto-off

@@ -25,42 +25,49 @@ responder on). An AP beacons and takes airtime, and the C6 has one radio for Wi-
 short windows, and every node knows when they are and what to do in them without any messages: it all comes from
 network time and a list of nodes every node works out the same way.
 
-- **The list:** every node whose place event says it can range (setting on, with its SoftAP MAC), that isn't known to
-  be off (its power events), and that another node lists among its links in a status. The last rule leaves out
-  buttons from an old log that nobody's linked to any more. In node-id order. From 2026-12-23 it is taken as it was
-  15 s ago by the events' own network times (each node keeps a short history of each peer's place, power and status
-  events), this node by its own events too, so every node changes at the same moment however late an event reached
-  it. A node joins 15 s after the first status of a node already in the network that lists it as a link (posted when
-  its links change, on the network time they now share; a catch-up from before can't list it), and leaves 15 s after
-  the last status listing it is replaced by one that doesn't, or 15 s after its own power-off event.
-- **Radio schedule** (from 2026-12-23; the page's Radio schedule section, config_t version 9, the span from 10): one for the whole
-  network. Every node keeps the newest change any node has made (by its network time, then node id), adopts it into
-  its own settings when another node's settings event brings it (logged as a settings event), and follows it from
-  15 s after it was made. Settings:
-  - **Ranging:** auto (both ways if the both-ways window is 1600 ms or less, so up to 8 nodes; one way beyond), one
-    way, or both ways. One way, windows 2i and 2i + 1 share an order and take the two ways in turn.
-  - **Device scan span:** the length of a span of the BLE device scan, any number of ms (100-60000; default 1000):
-    a scan-log record each. 3550 ms covers a whole advert interval of a tracker advertising every 3.5 s.
-  - **Spans per window:** how many spans of the device scan between windows (1-60; default 1), so the time spent
-    scanning against how often it's put down.
-  - **Button scan every:** a 600 ms Coded scan for other buttons after every this many windows; blank (0) is auto, as
-    many as fit in 15 s with the Coded slot itself (at least 1). The scan's own 15 s timer starts none while a node is in a schedule, apart
-    from its first minute after start-up (every 3 s).
-- **Cycles:** back to back on network time from 0, each k slots (a Wi-Fi window then the device scan with Wi-Fi
-  stopped) and then the Coded slot. A window is 60 ms (the first round's start), the rounds of 100 ms (below) and
-  100 ms more: 160 + rounds x 100, with n nodes (n odd: n + 1) n - 1 rounds per way. So 4 nodes both ways with
-  one 1000 ms span: 760 ms windows, 1760 ms slots, 8 per cycle, cycles of 14680 ms; 5 nodes both ways with one
-  3550 ms span: 1160 ms windows, 4710 ms slots, 3 per cycle, cycles of 14730 ms. (Until 2026-12-23: slots of a window rounded up to whole
-  seconds then 1 s, 8 s until 2026-12-22.) Every node in a window holds its BLE device scan from zero to the window's
-  end, and the scan log's spans follow the schedule (a window, each span of the device scan, the Coded slot), so each
-  is all scanning or all not. A node that comes to a window more than 100 ms after zero (woken late, or the clock
-  jumped) sits it out. When the schedule changes (settings or the list) everything moves at once: a window under
-  way is finished, and one starting less than 1 s after the last one's end is sat out (only at a change: with
-  short spans, windows are closer than that in a steady schedule).
+- **The list** (from 2026-12-24): every node whose latest STATUS saying it ranges (flags bits 4-5,
+  `design/ble-protocol.md`: fixed or mobile) is no older than 30 min by its network time, as of the last multiple of
+  10 min of network time. So it grows as soon as such a status arrives (from the next window), and shrinks only at
+  those 10-min marks, the same on every node with the same statuses. A node posts a status at least every 29.5 min
+  (`main.c`, the same event as on any change), so one that's still here never expires; one that's gone (powered
+  off, out of range, flat) needs to say nothing: it drops out 30-40 min after its last status. A node whose latest
+  status says it doesn't range keeps its place in the list while it's in it, but nobody calls it. Calling needs its
+  SoftAP MAC, from its place event (one per node). In node-id order, this node by its own statuses too. (2026-12-23
+  only: place, power and status links, as of 15 s before.)
+- **Radio schedule** (from 2026-12-24; the page's Radio schedule section, `config_t` version 11, 9 and 10 being
+  trials of it): one for the whole network. Every node keeps the newest change any node has made (by its network
+  time in ms, then node id), adopts it into its own settings when another node's settings event brings it (logged as
+  a settings event), and follows it at once. Settings:
+  - **FTM ranging:** auto (both ways if the both-ways window is 1600 ms or less, so up to 8 nodes; one way beyond),
+    one way, or both ways. One way, windows 2i and 2i + 1 share an order and take the two ways in turn.
+  - **Period:** the network's period, any number of ms (100-60000; default 1000). The tracker scan is made of these,
+    and each is one scan report and one scan-log record on every node, the same stretch of network time on all of
+    them, so their RSSIs compare. 3550 ms covers a whole advert interval of a tracker advertising every 3.5 s.
+  - **Tracker periods per window:** the tracker scan (BLE, Wi-Fi stopped) before each FTM window, in periods (1-60;
+    default 1): e.g. 1 x 3550 ms for a low rate, 8 x 1000 ms for trackers heard in finer steps.
+  - **Mesh scan every:** a 600 ms Coded scan for other nodes once a cycle of this many windows; blank (0) is auto,
+    the most windows that keep a cycle within 15 s (at least 1).
+  - **Mesh scan phase:** Insert (600 ms of its own at the cycle's start), FTM (in place of the cycle's last window:
+    at least 2 windows a cycle then), or Tracker (during the first tracker scan, which hears less for those 600 ms).
+- **Cycles:** on network time, in epochs of 2^24 ms (4.66 h: the schedule comes from the low 24 bits; the last cycle
+  of each epoch is cut short, and a window that wouldn't fit is left out). From each epoch's start, cycles back to
+  back, each the mesh scan, then k slots of the tracker scan and an FTM window. A window is 60 ms (the first round's
+  start), the rounds of 100 ms (below) and 100 ms more: 160 + rounds x 100, with n nodes (n odd: n + 1) n - 1
+  rounds per way. So with the mesh scan inserted, 4 nodes both ways and 1 x 1000 ms: 760 ms windows, 8 a cycle,
+  cycles of 14680 ms; 5 nodes both ways and 1 x 3550 ms: 1160 ms windows, 3 a cycle, 14730 ms. Every node in a window
+  holds its tracker scan from zero to the window's end; the reports and the scan log's spans are the tracker scan's
+  periods (and the inserted mesh scan as one), so a period never straddles a window. A node that comes to a window
+  more than 100 ms after zero (woken late, or the clock jumped) sits it out. A change (settings or the list) applies
+  at once to whatever is due next; a window under way is finished, and a node never starts a window less than 1 s
+  after its own last window ended (a workaround for an IDF use-after-free, not a feature: `ftm.c`), so with a tracker scan under 1 s it ranges in every
+  other window. A node that hears of a change late still keeps to that.
+- **Mesh scans** (`ble.c`): while a node is in a schedule, its mesh scans are the schedule's; the scan's own timer
+  (every 15 s or so) starts none, except for a minute after start-up and while the node has no mesh links and for a
+  minute after, when it runs every 3 s so the mesh fills out quickly.
 - **In a window:** every node is an AP (hidden, beacons every 100 TU, FTM responder on) and a station at once, from
   zero to the window's end, and they range each other in lockstep rounds of 100 ms, every pair both ways (or one way: Radio schedule, above): the circle
-  method on the node list put in a fresh random order each window (shuffled from the window's number in the schedule,
-  so every node has the same order). In a round a node initiates to its partner, responds, or (odd counts) sits it out; with n nodes
+  method on the node list put in a fresh random order each window (shuffled from the window's number in its epoch and
+  the epoch, so every node has the same order). In a round a node initiates to its partner, responds, or (odd counts) sits it out; with n nodes
   (n odd: n + 1) there are 2 (n - 1) rounds. Each call is 5 ms into its round, or later if the session before it ran
   over.
 - **Channels:** each node's AP sits on a home channel, 1, 6 or 11 by its place in the order, and never moves while

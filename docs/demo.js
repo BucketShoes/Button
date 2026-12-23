@@ -81,7 +81,8 @@
     }
     function statusBytes(pct, flags, t = netMs(), railsOn = s.power <= 1) {
       const nb = LINKS[d.id], mv = mvOf(pct), usb = flags & 1;
-      return [flags | (mv < 3500 ? 8 : 0), Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(vbusOf(pct, t, usb, railsOn)),
+      const ftm = railsOn && cfg.scan & 4 ? 2 : 1;  // (its ranging, bits 4-5: fixed, or not ranging)
+      return [flags | (mv < 3500 ? 8 : 0) | ftm << 4, Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(vbusOf(pct, t, usb, railsOn)),
         ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, nb.length,
         ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3]), 30 + d.id % 12];
     }
@@ -127,7 +128,7 @@
     }
     // Another button's newer radio schedule: taken on and logged as a settings event (main.c, s_sched_adopt).
     sim.adoptSched = c => {
-      if ((c.schedDs || 0) < (cfg.schedDs || 0) || (c.schedDs === cfg.schedDs && (c.schedBy || 0) <= (cfg.schedBy || 0))) return;
+      if ((c.schedMs || 0) < (cfg.schedMs || 0) || (c.schedMs === cfg.schedMs && (c.schedBy || 0) <= (cfg.schedBy || 0))) return;
       Object.assign(cfg, schedOf(c));
       putEv(EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
     };
@@ -145,13 +146,13 @@
         Object.assign(cfg, nc);
         // The radio schedule, as the firmware's sched_from_write: an edit only on its own stamp (then stamped now), a
         // newer stamp as it is, otherwise its own kept; then the others take on the newest (their settings events).
-        const same = ["ftmDir", "scanSpans", "codedEvery", "spanMs"].every(k => (nc[k] || 0) === (old[k] || 0));
-        if ((nc.schedDs || 0) === (old.schedDs || 0) && (nc.schedBy || 0) === (old.schedBy || 0)) {
-          if (!same) { cfg.schedDs = Math.max(Math.floor(netMs() / 100), (old.schedDs || 0) + 1); cfg.schedBy = d.id; }
-        } else if (!((nc.schedDs || 0) > (old.schedDs || 0) || (nc.schedDs === old.schedDs && nc.schedBy > old.schedBy))) Object.assign(cfg, old);
+        const same = ["ftmDir", "meshPhase", "trackerPeriods", "meshEvery", "periodMs"].every(k => (nc[k] || 0) === (old[k] || 0));
+        if ((nc.schedMs || 0) === (old.schedMs || 0) && (nc.schedBy || 0) === (old.schedBy || 0)) {
+          if (!same) { cfg.schedMs = Math.max(netMs(), (old.schedMs || 0) + 1); cfg.schedBy = d.id; }
+        } else if (!((nc.schedMs || 0) > (old.schedMs || 0) || (nc.schedMs === old.schedMs && nc.schedBy > old.schedBy))) Object.assign(cfg, old);
         if (modeGame(cfg.mode) !== modeGame(was) && !line.id) reset();
         snapshot(3, admin);
-        if (cfg.schedDs !== old.schedDs || cfg.schedBy !== old.schedBy) setTimeout(() => sims.forEach(x => x !== sim && x.adoptSched(cfg)), 500);
+        if (cfg.schedMs !== old.schedMs || cfg.schedBy !== old.schedBy) setTimeout(() => sims.forEach(x => x !== sim && x.adoptSched(cfg)), 500);
         return;
       }
       const op = v.getUint8(0);
@@ -431,7 +432,9 @@
     const btns = field.filter(f => f.id);
     const at = [];
     for (let s = 0; s < secs; s++) { tags.forEach(walk); at.push(tags.map(f => [f.x, f.y])); }
-    return { secs, tags, btns, at, t0: Math.round(netMs()) - secs * 1000 };
+    // (t0 on the period's grid, as a node with no schedule has it: from each 2^24 ms epoch's start)
+    const t = Math.round(netMs()) - secs * 1000, ep = Math.floor(t / 2 ** 24) * 2 ** 24;
+    return { secs, tags, btns, at, t0: ep + Math.floor((t - ep) / 1000) * 1000 };
   }
 
   // FTM ranges (design/map.md): every pair every 20 s, and the mobile node (Catapult, walking up and down beside the
@@ -542,16 +545,18 @@
     let evReady = false;
     const namesQ = [];
     let demoLog = null;
-    // Sectors as the firmware writes them (src/slog.c): header, TIME, SLOT records (with the advert interval), then
-    // SPAN records: what this button hears of the made-up ten minutes (makeWorld).
+    // Sectors as the firmware writes them (src/slog.c, scan-log version 3): header (with its network time), SYNC (no
+    // schedule: spans of the period, 1000 ms), SLOT records (with the advert interval), then SPAN records: what this
+    // button hears of the made-up ten minutes (makeWorld).
     function makeLog(id) {
       if (!world) world = makeWorld();
       const out = [], devs = [...world.tags, ...world.btns.filter(f => f.id !== id)], [bx, by] = POS[id];
-      let b = null, k = 0;
+      let b = null, k = 0, expect = null;
+      const sync = t => { b.push(6, 12, ...new Uint8Array(new Uint32Array([t >>> 0]).buffer), 0, ...u16(1000), 1, 0, 0, 0, 0); };
       const start = t => {
         if (b) out.push(Uint8Array.from(b));
-        b = [0x53, 0x4c, 0x47, 0x31, ++k, 0, 0, 0, 1, 0, 0, 0, ...u16(id), 1, 0];
-        b.push(1, 12, ...new Uint8Array(new BigInt64Array([BigInt(t)]).buffer), 0, 0, 0, 0);
+        b = [0x53, 0x4c, 0x47, 0x31, ++k, 0, 0, 0, 1, 0, 0, 0, ...u16(id), 3, 0, ...new Uint8Array(new BigInt64Array([BigInt(t)]).buffer)];
+        sync(t);
         devs.forEach((f, s) => {
           const nm = f.id ? [] : [0x69, 0x54, 0x41, 0x47];
           b.push(3, 12 + nm.length, s, f.info, ...f.addr, 0, 0, nm.length, ...nm, ivCode(f.every + 5));
@@ -560,6 +565,8 @@
       for (let sec = 0; sec < world.secs; sec++) {
         const t = world.t0 + sec * 1000;
         if (!b || b.length > 3900) start(t);
+        else if (t !== expect) sync(t);  // (across an epoch's end: its last span is short)
+        expect = Math.min(t + 1000, (Math.floor(t / 2 ** 24) + 1) * 2 ** 24);
         world.tags.forEach((f, j) => { f.x = world.at[sec][j][0]; f.y = world.at[sec][j][1]; });
         const cov = 0.85 + Math.random() * 0.15, heard = [];
         devs.forEach((f, s) => { const h = hear(f, bx, by, cov, 1000); if (h) heard.push([s, rssiBin(h[1]) << 2 | (h[0] >= 5 ? 3 : h[0] >= 3 ? 2 : h[0] - 1)]); });

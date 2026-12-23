@@ -7,7 +7,42 @@ const F_SLOGREQ = 13, F_SLOG = 14;
 
 const slog = (() => {
   let job = null;  // {link, b, info, after, sectors: [Uint8Array], cur: {seq, parts: Map(off -> bytes)}, done, status}
-  const SECTOR_HDR = 16;
+  const SECTOR_HDR = 16;  // (versions 1 and 2; 24 from version 3, with the sector's start on network time)
+  const hdrLen = (u, s) => u[s + 14] >= 3 ? 24 : SECTOR_HDR;
+  // Version 3 (2026-12-24): spans follow the radio schedule, from a SYNC record (src/slog.h): its schedule, and the
+  // span that net is in (or the next, if net is in a window) as [start, end], as ftm.c's span_of.
+  const EPOCH = 2 ** 24;
+  const syncOf = (u, dv, r) => ({ phase: u[r + 4] & 3, passes: u[r + 4] & 4 ? 2 : 1, ok: !!(u[r + 4] & 8),
+    per: dv.getUint16(r + 5, true) || 1000, periods: u[r + 7] || 1, k: u[r + 8] || 1, n: u[r + 9] });
+  function spanOf(sc, net) {
+    const ep = Math.floor(net / EPOCH) * EPOCH, epEnd = ep + EPOCH;
+    let a, e;
+    if (!sc.ok) {
+      a = ep + Math.floor((net - ep) / sc.per) * sc.per;
+      return [a, Math.min(a + sc.per, epEnd)];
+    }
+    const m = sc.n + (sc.n & 1), w = 160 + sc.passes * (m - 1) * 100 + 0, l = sc.periods * sc.per, c = 600;
+    const m0 = sc.phase === 2 ? 0 : c, less = sc.phase === 1 ? w : 0, p = m0 + sc.k * (l + w) - less;
+    const cs = ep + Math.floor((net - ep) / p) * p, off = net - cs;
+    if (sc.phase !== 2 && off < c) { a = cs; e = cs + c; }
+    else {
+      const rel = off - m0, slot = l + w, j = Math.min(Math.floor(rel / slot), sc.k - 1);
+      const so = rel - j * slot, ts = cs + m0 + j * slot;
+      if (so < l) { a = ts + Math.floor(so / sc.per) * sc.per; e = a + sc.per; }
+      else {
+        const nx = ts + l + w;
+        if (j + 1 >= sc.k || nx >= cs + p) { a = cs + p; e = a + (sc.phase !== 2 ? c : sc.per); }
+        else { a = nx; e = nx + sc.per; }
+      }
+    }
+    if (a >= epEnd) return spanOf(sc, epEnd);
+    return [a, Math.min(e, epEnd)];
+  }
+  // A SYNC's full time: the low 32 bits nearest the sector header's time (none: as they are).
+  const syncTime = (dv, s, r) => {
+    const low = dv.getUint32(r, true), h = Number(dv.getBigInt64(s + 16, true));
+    return h < 0 ? low : h + ((low - (h >>> 0)) | 0);
+  };
 
   function req(link, bytes) {
     const [f] = frame(F_SLOGREQ, bytes.length);
@@ -129,12 +164,30 @@ const slog = (() => {
       const len = dv.getUint16(p, true), s = p + 2, end = s + len;
       p = end;
       if (len < SECTOR_HDR) continue;
-      let q = s + SECTOR_HDR, t = null, span = 1000;
+      const v3 = u[s + 14] >= 3;
+      let q = s + hdrLen(u, s), t = null, span = 1000, sc = null, last = null;
+      if (v3) { const h = Number(dv.getBigInt64(s + 16, true)); ev.push(`${h < 0 ? "" : iso(h)},${h < 0 ? "" : h},sector,seq ${dv.getUint32(s + 4, true)}`); }
       while (q + 2 <= end && u[q] !== 0xff) {
         const type = u[q], n = u[q + 1], r = q + 2;
         q = r + n;
         if (q > end) break;
-        if (type === 1 && n >= 12) {  // TIME: the next span's start, and from 2026-12-23 the spans' length (src/slog.h)
+        if (type === 6 && n >= 12) {  // SYNC (version 3): the next span's start and the schedule
+          t = syncTime(dv, s, r); sc = syncOf(u, dv, r);
+          ev.push(`${iso(t)},${t},sync,${sc.ok ? `schedule: ${sc.n} nodes, ${sc.passes === 2 ? "both ways" : "one way"}, ${sc.periods} x ${sc.per} ms tracker periods, ${sc.k} per cycle, mesh scan ${["inserted", "in place of FTM", "in the tracker scan"][sc.phase]}, list sum ${dv.getUint16(r + 10, true).toString(16)}` : `no schedule, periods of ${sc.per} ms`}`);
+        } else if (type === 2 && t !== null && sc) {  // SPAN (version 3): the schedule's span from t
+          const t0 = t, [, e] = spanOf(sc, t);
+          span = e - t0;
+          t = spanOf(sc, e)[0];
+          last = e;
+          const pct = u[r], nb = u[r + 1];
+          let v = r + 2 + nb;
+          for (let i = 0; i < nb * 8; i++) {
+            if (!(u[r + 2 + (i >> 3)] & 1 << (i & 7))) continue;
+            const x = u[v++], [hi, lo] = bin(x >> 2), d = slots.get(i) || {};
+            rd.push(`${iso(t0)},${t0},${span},${i},${d.addr || ""},${d.kind || ""},${d.company || ""},${d.name || ""},${hi},${lo},${COUNT[x & 3]},${pct}`);
+          }
+          if (!nb) ev.push(`${iso(t0)},${t0},quiet span,${span} ms listening ${pct}%`);
+        } else if (type === 1 && n >= 12) {  // TIME: the next span's start, and from 2026-12-23 the spans' length (src/slog.h)
           t = Number(dv.getBigInt64(r, true));
           span = n >= 14 ? dv.getUint16(r + 12, true) : 1000;
           ev.push(`${iso(t)},${t},time,uptime ${dv.getUint32(r + 8, true)} ms, spans ${span} ms`);
@@ -156,7 +209,9 @@ const slog = (() => {
           slots.set(u[r], d);
           const iv = n > 11 + u[r + 10] ? Locate.ivMs(u[r + 11 + u[r + 10]]) : 0;  // (from 2026-12-09)
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},slot,${u[r]} ${addr} (type ${u[r + 1] & 3}) ${d.kind} ${d.company} ${nm}${iv ? ` every ${Math.round(iv)} ms` : ""}`);
-        } else if (type === 4 && n >= 15) {  // FTM (slog_ftm_t: 15 bytes, 16 from 2026-12-14 with the round it was in)
+        } else if (type === 4 && n >= 15) {  // FTM (slog_ftm_t: 15 bytes, 16 from 2026-12-14 with the round it was in;
+          // version 3: timed by the window after the last span, from its end)
+          if (v3) t = last ?? t;
           const g = o => dv.getUint16(r + o, true), x = n >= 16 ? u[r + 15] : 0;
           // (the test byte's meaning changed on 2026-12-14 at 15:00: src/slog.h)
           const round = !(x & 3) ? "" : (x & 3) === 3 ? ` slot${x >> 2 & 3 ? ` (call code ${x >> 2 & 3}: ${[0, 70, 100, 150][x >> 2 & 3]} ms after the window's start)` : ""}` : ` test ${(x & 3) === 1 ? "all at once" : `one at a time #${x >> 4}`} ask code ${x >> 2 & 3}` +
@@ -183,12 +238,24 @@ const slog = (() => {
       const len = dv.getUint16(p, true), s0 = p + 2, end = s0 + len;
       p = end;
       if (len < SECTOR_HDR) continue;
-      let q = s0 + SECTOR_HDR, t = null, span = 1000;
+      let q = s0 + hdrLen(u, s0), t = null, span = 1000, sc = null;
       while (q + 2 <= end && u[q] !== 0xff) {
         const type = u[q], n = u[q + 1], r = q + 2;
         q = r + n;
         if (q > end) break;
-        if (type === 1 && n >= 12) { t = Number(dv.getBigInt64(r, true)); span = n >= 14 ? dv.getUint16(r + 12, true) : 1000; }
+        if (type === 6 && n >= 12) { t = syncTime(dv, s0, r); sc = syncOf(u, dv, r); }
+        else if (type === 2 && t !== null && sc) {  // (version 3: the schedule's span from t)
+          const t0 = t, [, e] = spanOf(sc, t), nb = u[r + 1], heard = [];
+          t = spanOf(sc, e)[0];
+          let v = r + 2 + nb;
+          for (let i = 0; i < nb * 8; i++) {
+            if (!(u[r + 2 + (i >> 3)] & 1 << (i & 7))) continue;
+            const x = u[v++], d = slots.get(i);
+            if (d) heard.push([d.key, Locate.binDbm(x >> 2), x & 3, d.iv, d.kind]);
+          }
+          out.push({ node, t: t0, cov: u[r] / 100, period: (e - t0) / 1000, heard });
+        }
+        else if (type === 1 && n >= 12) { t = Number(dv.getBigInt64(r, true)); span = n >= 14 ? dv.getUint16(r + 12, true) : 1000; }
         else if (type === 3 && n >= 11) slots.set(u[r], { key: keyOf(u, r + 2), kind: u[r + 1] >> 2, iv: n > 11 + u[r + 10] ? Locate.ivMs(u[r + 11 + u[r + 10]]) : 0 });
         else if (type === 2 && t !== null) {  // (each the length its TIME gave: src/slog.h)
           t += span;

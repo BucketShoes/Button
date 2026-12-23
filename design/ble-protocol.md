@@ -122,7 +122,7 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | config version (10); writes with a different version are ignored. A saved version 9 is loaded with spans of 1000 ms (60); a saved version 8 is loaded with the radio schedule at its defaults, never changed; a saved version 7 is loaded with the Wi-Fi power at its default; a saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
+| 0 | u8 | config version (11); writes with a different version are ignored. A saved version 10, 9 (trials of the radio schedule) or 8 is loaded with the radio schedule at its defaults, never changed; a saved version 7 is loaded with the Wi-Fi power at its default; a saved version 6 is loaded with an FTM offset of 0; a saved version 5 is loaded with the scan settings at their defaults; a saved version 4 or 3 is converted when loaded (version 3 with its volume converted to percent); a saved version 2 also with the idle times at their defaults |
 | 1 | u8 | mode: 0 teams only, 1 one timer, 2 two timers, 3 distance (from 2026-12-22: the game runs as teams only, and state snapshots record it as 0; a build before then takes 3 as two timers) |
 | 2 | u8 | sound set: 0 sci-fi (synth), 1 medieval (drums, horns, bells); the default is 1. It sets the capture build-up, the capture calls, the countdown and the win; admin sounds stay the same |
 | 3 | u8 | flags: bit0 count up; bit1 show numbers; bits 2–3 owner after reset (0 uncaptured, 1 team 1, 2 team 2); bits 4–5 first capture of an uncaptured button with no taps (0 random, 1, 2); bit6 awake LED (debug: the red status LED is lit whenever the chip is out of light sleep, so every wake shows as a flash; default off); bit7 0 |
@@ -137,15 +137,16 @@ This is the `config_t` struct in [src/config.h](../src/config.h). The button sav
 | 42 | u16 | idle minutes to auto-off (61; 11 at most with a low battery) |
 | 44 | u16 | idle minutes to off, from auto-off (121; never while a countdown runs on it) |
 | 46 | u8 | scanning for BLE devices (`design/trackers.md`): bit0 scan while on or auto-off (default on), bit1 send what it hears to the network (default on), bit2 range other nodes with Wi-Fi FTM for the map (default on; `design/map.md`), bit3 light sleep allowed while on, peeking or auto-off (clear: stays awake, on a battery too; set by default from 2026-12-18, clear by default before; cleared after a crash with it set), bit4 PWR_EN held on while on or auto-off, as on USB (from 2026-12-20, set by default; 0 before then, when auto-off switched it on for each display flash) |
-| 47 | u8 | how often it sends what it hears, in 100 ms (1..100; default 10, every second) |
+| 47 | u8 | until version 10: how often it sends what it hears, in 100 ms (1..100; default 10). Not used from version 11: reports follow the network's period (55) |
 | 48 | i16 | version 7: this node's own FTM offset in cm (its share of every range it's in; the page takes it off). Set by Calibrate (command 24) or by hand; kept through Defaults, not copied by "copy to all" |
 | 50 | u8 | version 8: Wi-Fi transmit power for FTM ranging, in 0.25 dBm: one of the radio's steps 8, 20, 28, 34, 44, 52, 56, 60, 66, 72, 80 (2, 5, 7, 8.5, 11, 13, 14, 15, 16.5, 18, 20 dBm; default 34, 8.5 dBm). Other values are taken down to a step |
-| 51 | u8 | version 9, and 52-59: the network's radio schedule (`design/map.md`, "Radio schedule"). Ranging per window: 0 auto (both ways if that window is 1600 ms or less), 1 one way, 2 both ways |
-| 52 | u8 | the BLE device scan between windows, in spans (60), 1-60 (default 1) |
-| 53 | u8 | a Coded scan for other buttons after every this many windows; 0 auto (as many as fit in 15 s) |
-| 54 | u32 | when 51-53 (and 60) were last changed: network time in 100 ms (0: never) |
-| 58 | u16 | the node that changed them. A node keeps the newest (54, then 58) it has heard, from any node's settings events, and logs a settings event when it takes one on. A write changes 51-53 only when it carries the node's own 54 and 58 (the page's copy was up to date: the node then stamps it now) or a newer pair; otherwise the node keeps its own |
-| 60 | u16 | version 10: a span of the BLE device scan, ms, 100-60000 (default 1000; version 9: 1000): a scan-log record each (`design/logging.md`) |
+| 51 | u8 | version 11, and 52-66: the network's radio schedule (`design/map.md`, "Radio schedule"; versions 9 and 10 had a trial of it here). FTM ranging per window: 0 auto (both ways if that window is 1600 ms or less), 1 one way, 2 both ways |
+| 52 | u8 | the mesh scan's phase: 0 inserted (600 ms of its own at the cycle's start), 1 in place of the cycle's last FTM window, 2 during the first tracker scan |
+| 53 | u8 | the tracker scan before each window, in periods (55), 1-60 (default 1) |
+| 54 | u8 | a mesh scan every this many windows; 0 auto (the most that keep a cycle within 15 s) |
+| 55 | u16 | the network's period, ms, 100-60000 (default 1000): of the tracker scan, the scan reports and the scan log's records (`design/logging.md`) |
+| 57 | u16 | the node that last changed 51-56 |
+| 59 | i64 | when: network ms (0: never). A node keeps the newest (59, then 57) it has heard, from any node's settings events, and logs a settings event when it takes one on. A write changes 51-56 only when it carries the node's own 59 and 57 (the page's copy was up to date: the node then stamps it now) or a newer pair; otherwise the node keeps its own |
 
 The idle times are 34560 minutes (24 days) at most: the button counts idle time as a signed 32-bit ms difference.
 
@@ -315,9 +316,9 @@ it's a whole place to start reading from.
 | 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
 | 11 | network time jumped | ms: u32, or u64 when it doesn't fit (from 2026-12-20; anything added later goes after a full 8 bytes). To take out of a running clock's time, and to place this button's earlier events: from 2026-12-20 it's logged at the time before the jump, ahead of anything else, so it applies to every event before it in the log (before, it was at the new time, after any snapshot that came first) |
 | 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
-| 13 | settings | `config_t` (62 bytes, as characteristic 3; 60 before version 10, 51 before version 9, 50 before version 8, 48 before 7, 46 before 6) |
+| 13 | settings | `config_t` (67 bytes, as characteristic 3; 62 in version 10, 60 in 9, 51 before version 9, 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
-| 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low), i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most), then (from 2026-12-21) i8 chip temperature in °C (−128: no reading; missing from older firmware) |
+| 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low, bits 4-5 from 2026-12-24 its FTM ranging, for the radio schedule's list: 0 not stated, 1 not ranging, 2 ranging fixed, 3 ranging mobile), posted on any change and at least every 29.5 min of network time, i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most), then (from 2026-12-21) i8 chip temperature in °C (−128: no reading; missing from older firmware) |
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 62 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |

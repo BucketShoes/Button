@@ -36,7 +36,7 @@ Each period (1 s), a button reports **every device it heard in that period**, no
   everything the order (hit, miss, hit) would, since misses are close to independent. Per-advert timing would only
   add which expected advert fell when the radio was busy, and listening time already covers that.
 - **The peak, not a mean,** stays: bodies and fading only take signal away, so the loudest is the least wrong.
-- **Size:** one entry per heard device per node per period (Send every, on the network; a span, in the scan log). iTags at 1 s periods: about one in three. Phones and buttons:
+- **Size:** one entry per heard device per node per period (the radio schedule's Period: a report on the network and a record in the scan log alike). iTags at 1 s periods: about one in three. Phones and buttons:
   every period. Before building, replay a game's scan logs to count the bytes these reports would have made per
   link, against what the Coded links carry; if too many, devices heard every period go to 2 s periods.
 

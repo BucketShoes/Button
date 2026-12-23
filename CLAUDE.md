@@ -19,8 +19,6 @@ things are as they are: read the doc and the comment block above the code before
   is expected to change. Overdischarge is the last protection (there is no protection IC) and must not be loosened;
   low and dead behave differently from normal too. Before adding anything periodic, read the rules in
   `design/power-lifecycle.md` (the paragraph before "USB betrayal").
-- **A saved or logged field never changes meaning.** "Change the default" means `config_defaults()` only: saved
-  settings, timeline SETTINGS events and page copies record what a button had.
 - **Dump before flashing or pressing Defaults:** both clear the diagnostics (`tools/bench/dumpall.py`).
 ## The control page
 

@@ -83,7 +83,7 @@ enum { SCAN_NONE = 0, SCAN_CODED, SCAN_TRACK };
 // With the data length above, a 120-byte frame is one packet of about 9 ms on S8.
 #define FRAME_MAX_CODED 120
 
-#define VAL_MAX 64
+#define VAL_MAX 80  // (config_t: 67 bytes)
 #define WAKES_MAX 256  // the wake log's value (a long read past the MTU)
 #define READ_MAX 512   // the largest read value (the stats: 4 + 4 sets x 116 bytes)
 #define LINK_LEN 9
@@ -602,10 +602,23 @@ static void scan_later(uint32_t ms)
     if (rc) ESP_LOGW(TAG, "scan timer: %d", rc);
 }
 
+static volatile bool s_solo = true;
+static volatile uint32_t s_solo_at;  // (ms, NimBLE's clock) last solo
+void ble_mesh_solo(bool solo)
+{
+    if (solo || s_solo) s_solo_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
+    s_solo = solo;
+}
+// Starting, solo, or for a minute after either: the mesh scan often, so the mesh fills out quickly.
+static bool scan_early(void)
+{
+    uint32_t t = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
+    return s_solo || t - s_synced_at < SCAN_EARLY_FOR_MS || t - s_solo_at < SCAN_EARLY_FOR_MS;
+}
+
 static uint32_t scan_gap_ms(void)
 {
-    uint32_t up = (uint32_t)(ble_npl_time_ticks_to_ms32(ble_npl_time_get()) - s_synced_at);
-    uint32_t base = up < SCAN_EARLY_FOR_MS ? SCAN_EARLY_EVERY_MS : SCAN_EVERY_MS;
+    uint32_t base = scan_early() ? SCAN_EARLY_EVERY_MS : SCAN_EVERY_MS;
     return base - base / 5 + esp_random() % (base * 2 / 5 + 1);  // +-20 %, so buttons don't stay in step
 }
 
@@ -743,9 +756,8 @@ void ble_set_scan(bool on)
 static void scan_start(struct ble_npl_event *ev)
 {
     if (!s_synced) return;
-    // In a radio schedule its Coded slots start the scans (ev: s_coded_ev); the timer's own only in the first minute.
-    uint32_t up = (uint32_t)(ble_npl_time_ticks_to_ms32(ble_npl_time_get()) - s_synced_at);
-    if (s_sched_coded && ev != &s_coded_ev && up >= SCAN_EARLY_FOR_MS) {
+    // In a radio schedule its mesh scans start the scans (ev: s_coded_ev); the timer's own only while early.
+    if (s_sched_coded && ev != &s_coded_ev && !scan_early()) {
         scan_later(scan_gap_ms());
         return;
     }

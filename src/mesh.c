@@ -1100,7 +1100,12 @@ static void wifi_gate(void)
 
 static void scan_tick_links(void)
 {
-    scan_tick(s_now, mesh_net_ms(), s_me, !s_off, ble_listening(), own_report);
+    {
+        int nl = 0;
+        for (int i = 0; i < MAX_LINKS; i++) nl += link_fresh(&s_l[i]);
+        ble_mesh_solo(nl == 0);
+    }
+    scan_tick(s_now, mesh_net_ms64(), s_me, !s_off, ble_listening(), own_report);
     wifi_gate();
     ftm_tick(s_now, mesh_net_ms64(), s_me, ftm_ready(), own_report);
     for (int k = 0; k < SO_N; k++) {

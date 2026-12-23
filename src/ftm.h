@@ -1,8 +1,8 @@
 // Ranging between nodes with Wi-Fi FTM (fine timing measurement), for the map (design/map.md).
-// Nodes range each other on a radio schedule on network time (ftm.c, sched_make): Wi-Fi windows in which every node
-// is an FTM responder and initiator at once, ranging each other in lockstep rounds (one way or both), each followed by
-// BLE device scanning with Wi-Fi stopped, and a Coded scan for other buttons every few windows. Wi-Fi runs only in the windows, and the BLE
-// device scan is held for all of each window.
+// Nodes range each other on a radio schedule on network time (ftm.c, sched_make): cycles of a mesh scan (Coded, for
+// other nodes), then tracker scans (BLE, Wi-Fi stopped) each followed by a Wi-Fi window in which every node is an
+// FTM responder and initiator at once, ranging each other in lockstep rounds (one way or both). Wi-Fi runs only in
+// the windows, and the tracker scan is held for all of each window.
 // Results go out as range items (scan.h, SCAN_KIND_RANGES) through the same spreading as scan reports.
 // Everything but the Wi-Fi event handler runs on the game loop (ftm_tick).
 #pragma once
@@ -24,18 +24,24 @@ void ftm_config(bool on);
 void ftm_tx_power(uint8_t qdbm);  // Wi-Fi transmit power, 0.25 dBm (config_t.wifi_tx_qdbm): from the next start
 bool ftm_enabled(void);  // ranging switched on in the settings (CONFIG_FTM)
 void ftm_softap_mac(uint8_t mac[6]);
-// What the node knows of the others (and itself), from their events, with each event's network time (at): the
-// schedule takes them as of 15 s ago by those times, so every node changes together.
-void ftm_peer_place(uint16_t id, int64_t at, uint8_t mode, uint8_t flags, const uint8_t mac[6]);
-void ftm_peer_power(uint16_t id, int64_t at, bool on);
-void ftm_peer_links(uint16_t id, int64_t at, const uint16_t *ids, int n);  // a status's links
-// A node's radio schedule settings (config_t.ftm_dir, scan_spans, coded_every, span_ms, sched_ds, sched_by), from
-// its settings event or this node's own: the newest is the network's, from 15 s after sched_ds.
-void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded, uint16_t span_ms);
-// The end of the scan log's span that net is in (network ms): the schedule's (slog.c); with none, the next multiple
-// of the setting's span (config_t.span_ms) on network time.
-int64_t ftm_span_end(int64_t net);
-void ftm_self_mode(uint8_t mode);  // this node's own place mode (PLACE_*)
+// A status's ranging (STATUS flags bits 4-5, design/ble-protocol.md): 0 not stated (before 2026-12-24), 1 not
+// ranging, 2 ranging, fixed (free or locked), 3 ranging, mobile.
+enum { FTM_ST_NONE = 0, FTM_ST_NO = 1, FTM_ST_FIXED = 2, FTM_ST_MOBILE = 3 };
+// What the node knows of every node (itself too), from the timeline's events: its SoftAP MAC (a place event), and
+// its statuses' ranging with their network times (the network is every node with a ranging status no older than
+// 30 min, shrinking only at multiples of 10 min: ftm.c).
+void ftm_peer_place(uint16_t id, const uint8_t mac[6]);
+void ftm_peer_status(uint16_t id, int64_t at, uint8_t ftm);
+// A node's radio schedule settings (config_t version 11: the newest, by sched_ms then sched_by, is the network's,
+// at once).
+void ftm_sched_put(int64_t ms, uint16_t by, uint8_t dir, uint8_t phase, uint16_t period, uint8_t periods, uint8_t coded);
+// The span (a tracker period, or the mesh scan when it has time of its own) that net is in, or the next one if net
+// is in a window: its end, and *start its start (network ms). The scan log's records and the scan reports are these.
+// With no schedule: periods of the network's period from each 2^24 ms epoch's start.
+int64_t ftm_span(int64_t net, int64_t *start);
+// The scan log's SYNC (slog.h): the schedule's 8 bytes, and a sum that changes when they do.
+int ftm_sync(uint8_t *b);
+uint16_t ftm_sched_sum(void);
 void ftm_peer_offset(uint16_t id, int16_t cm);  // its FTM offset (config_t.ftm_offset_cm), from its settings event
 void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit_fn emit);
 // How long until ranging next needs ftm_tick (ms; -1: nothing planned): the game loop wakes then, so the windows keep

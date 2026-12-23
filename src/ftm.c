@@ -15,10 +15,9 @@
 
 static const char *TAG = "ftm";
 
-// The schedule (design/map.md, "Radio schedule"; sched_make below): cycles back to back on network time from 0, each
-// slots of a Wi-Fi window then the BLE device scan with Wi-Fi stopped, then a Coded scan slot. The BLE device scan is
-// held for the whole window on every node in it, and the scan log's spans follow the schedule (ftm_span_end), so
-// each is all scanning or all not. "Zero" below is a window's start on network time.
+// The schedule (design/map.md, "Radio schedule"; sched_make below): cycles on network time of a mesh scan, then
+// slots of the tracker scan with Wi-Fi stopped and a Wi-Fi window. The tracker scan is held for the whole window on
+// every node in it; the scan log's spans and the scan reports are the tracker scan's periods (ftm_span). "Zero" below is a window's start on network time.
 //
 // In a window every node is an AP (hidden, FTM responder on) and a station at once, from zero to the window's end,
 // and the nodes range each other in rounds, every pair both ways (or one way: see win_start): the circle method on the node list, put in a fresh
@@ -60,29 +59,17 @@ static uint8_t s_tx_qdbm = 34;  // (ftm_tx_power: the setting, config_t.wifi_tx_
 #define MAX_NODES 32
 #define RANGES 256
 
-#define NB_MAX 10
-// What decides the schedule (the node list, below) is taken as it was DELAY_MS ago by the events' own times, so every
-// node changes together however late an event reached it: each peer keeps a short history of what its events said.
-#define DELAY_MS 15000
-#define HIST 4
-typedef struct {
-    int64_t at;  // the event's network time
-    uint8_t v;   // place: HV_PLACE | HV_FTM | HV_MOBILE; power: 1 off
-} hval_t;
-enum { HV_PLACE = 1, HV_FTM = 2, HV_MOBILE = 4 };
-typedef struct {
-    int64_t at;
-    uint8_t nn;
-    uint16_t nb[NB_MAX];  // its working links
-} hlinks_t;
+// What a node knows of each node (itself too) for the schedule, from the timeline's events: its status's ranging
+// (ftm.h FTM_ST_*) and when, and its SoftAP MAC from a place event (it never changes).
 typedef struct {
     bool used;
     uint16_t id;
-    uint8_t mac[6];       // its SoftAP MAC, from its latest place event
+    bool has_mac;
+    uint8_t mac[6];
     int16_t off_cm;       // its FTM offset, from its latest settings (config_t.ftm_offset_cm)
-    hval_t hpl[HIST], hpw[HIST];
-    hlinks_t hlk[HIST];
-    uint8_t npl, npw, nlk;
+    uint8_t ftm;          // its latest status's ranging (FTM_ST_*)
+    int64_t st_at;        // that status's network time (0: none)
+    int64_t part_at;      // its latest status saying it ranges (FTM_ST_FIXED or MOBILE), network ms (0: none)
 } peer_t;
 static peer_t s_peer[MAX_NODES];
 
@@ -90,15 +77,13 @@ static bool s_inited, s_on;
 static bool s_started, s_hold;
 static volatile bool s_ready;  // the station has started (Wi-Fi event)
 static uint16_t s_me;
-static uint8_t s_self_mode;
 static void *s_notify;  // the game loop's task: woken when a result comes in or the station starts (ftm_wake_in)
 
 // The window this node is in (s_win 0: none). Times after zero are on this node's clock (esp_timer).
 enum { SESS_NONE, SESS_WAIT, SESS_RUNNING };
 static int64_t s_win, s_win_end, s_last_win;  // its zero and end (network ms); the last one started or sat out
-static uint16_t s_win_sum;  // the schedule (s_list_sum) the last window started on
-static int64_t s_last_end, s_last_coded;  // the last window's end, the last Coded slot's start (network ms)
-static uint64_t s_slot;   // the scan log's record of the window: its zero, 100 ms (slog_ftm_t.slot)
+static int64_t s_last_end, s_last_coded = -1;  // this node's last window's end, the last mesh scan's start (network ms)
+static uint64_t s_slot;   // the window's number in its epoch (for the logs)
 static uint32_t s_w0;     // local ms at zero
 static uint16_t s_list_sum;  // the node list's sum, to log it when it changes
 // This window's calls, in order: the target, its home channel, the planned time after zero, and whether it's this
@@ -223,103 +208,59 @@ static peer_t *peer_get(uint16_t id, bool create)
     return free_p;
 }
 
-// Network ms less DELAY_MS at the last ftm_tick: history entries at or before it are in effect. INT64_MIN: not
-// known yet (the timeline's replay at start-up, oldest first): a full history then gives up its oldest.
-static int64_t s_cut = INT64_MIN;
+// The network: every node with a status saying it ranges from no longer ago than EXPIRE_MS, as of the last
+// multiple of SHRINK_MS on network time. So it grows as soon as such a status is heard, and shrinks only at those
+// moments, the same on every node that has the same statuses. A node posts its status at least every 29.5 min
+// (main.c), so one still here never expires; one gone stays counted 30-40 min (its slot is kept, unused).
+#define EXPIRE_MS (30 * 60 * 1000)
+#define SHRINK_MS (10 * 60 * 1000)
 
-// Where an entry at `at` goes in a history of *n (oldest first), room made if it's full; -1: not kept (the same as
-// the one before it, or older than everything kept while what's kept is already in effect).
-static int hist_slot(const int64_t *at0, size_t stride, uint8_t *n, int64_t at, bool *replace)
+static bool in_net(const peer_t *p, int64_t net)
 {
-#define AT(i) (*(const int64_t *)((const uint8_t *)at0 + (size_t)(i) * stride))
-    int i = *n;
-    while (i > 0 && AT(i - 1) > at) i--;
-    *replace = i > 0 && AT(i - 1) == at;
-    if (*replace) return i - 1;
-    if (*n < HIST) return i;
-    if (s_cut == INT64_MIN || AT(1) <= s_cut) {  // (the oldest is no longer needed)
-        memmove((uint8_t *)at0, (const uint8_t *)at0 + stride, (HIST - 1) * stride);
-        (*n)--;
-        return i - 1;  // (-1: older than everything kept, and that's already in effect)
-    }
-    (*n)--;  // (the newest one not in effect yet gives way)
-    return i > *n ? *n : i;
-#undef AT
-}
-static void hval_put(hval_t *h, uint8_t *n, int64_t at, uint8_t v)
-{
-    bool rep;
-    int i = hist_slot(&h[0].at, sizeof h[0], n, at, &rep);
-    if (i < 0) return;
-    if (rep) { h[i].v = v; return; }
-    if (i == *n && i > 0 && h[i - 1].v == v) return;  // (newest, and no change)
-    memmove(h + i + 1, h + i, (*n - i) * sizeof h[0]);
-    h[i] = (hval_t){.at = at, .v = v};
-    (*n)++;
-}
-static uint8_t hval_at(const hval_t *h, uint8_t n, int64_t cut, uint8_t def)
-{
-    for (int i = n - 1; i >= 0; i--)
-        if (h[i].at <= cut) return h[i].v;
-    return def;
-}
-static const hlinks_t *hlinks_at(const peer_t *p, int64_t cut)
-{
-    for (int i = p->nlk - 1; i >= 0; i--)
-        if (p->hlk[i].at <= cut) return &p->hlk[i];
-    return NULL;
+    int64_t b = net / SHRINK_MS * SHRINK_MS;
+    return p->used && p->part_at && p->part_at >= b - EXPIRE_MS;
 }
 
-void ftm_peer_place(uint16_t id, int64_t at, uint8_t mode, uint8_t flags, const uint8_t mac[6])
+// A node's entry; when they're all taken, the one heard of longest ago that isn't in the network makes room.
+static peer_t *peer_make(uint16_t id, int64_t net)
 {
     peer_t *p = peer_get(id, true);
+    if (p) return p;
+    peer_t *old = NULL;
+    for (int k = 0; k < MAX_NODES; k++) {
+        peer_t *q = &s_peer[k];
+        if (in_net(q, net)) continue;
+        if (!old || q->st_at < old->st_at) old = q;
+    }
+    if (!old) return NULL;
+    memset(old, 0, sizeof *old);
+    old->used = true;
+    old->id = id;
+    return old;
+}
+
+static int64_t s_net_seen;  // the newest network time this module has been given (for peer_make while replaying)
+
+void ftm_peer_place(uint16_t id, const uint8_t mac[6])
+{
+    peer_t *p = peer_make(id, s_net_seen);
     if (!p) return;
     memcpy(p->mac, mac, 6);
-    hval_put(p->hpl, &p->npl, at, HV_PLACE | (flags & PLACE_FTM ? HV_FTM : 0) | (mode == PLACE_MOBILE ? HV_MOBILE : 0));
+    p->has_mac = true;
 }
 
-void ftm_peer_power(uint16_t id, int64_t at, bool on)
+void ftm_peer_status(uint16_t id, int64_t at, uint8_t ftm)
 {
-    peer_t *p = peer_get(id, true);
-    if (p) hval_put(p->hpw, &p->npw, at, on ? 0 : 1);
+    peer_t *p = peer_make(id, at > s_net_seen ? at : s_net_seen);
+    if (!p) return;
+    if (at >= p->st_at) p->st_at = at, p->ftm = ftm;
+    if ((ftm == FTM_ST_FIXED || ftm == FTM_ST_MOBILE) && at > p->part_at) p->part_at = at;
 }
-
-void ftm_self_mode(uint8_t mode) { s_self_mode = mode; }
 
 void ftm_peer_offset(uint16_t id, int16_t cm)
 {
-    peer_t *p = peer_get(id, true);
+    peer_t *p = peer_make(id, s_net_seen);
     if (p) p->off_cm = cm;
-}
-
-void ftm_peer_links(uint16_t id, int64_t at, const uint16_t *ids, int n)
-{
-    peer_t *p = peer_get(id, true);
-    if (!p) return;
-    hlinks_t l = {.at = at, .nn = (uint8_t)(n > NB_MAX ? NB_MAX : n)};
-    memcpy(l.nb, ids, l.nn * sizeof ids[0]);
-    bool rep;
-    int i = hist_slot(&p->hlk[0].at, sizeof p->hlk[0], &p->nlk, at, &rep);
-    if (i < 0) return;
-    if (rep) { p->hlk[i] = l; return; }
-    if (i == p->nlk && i > 0 && p->hlk[i - 1].nn == l.nn && !memcmp(p->hlk[i - 1].nb, l.nb, l.nn * sizeof l.nb[0])) return;
-    memmove(p->hlk + i + 1, p->hlk + i, (p->nlk - i) * sizeof p->hlk[0]);
-    p->hlk[i] = l;
-    p->nlk++;
-}
-
-// In the network as of cut, as every node can tell from the same events: another node that wasn't off listed it
-// among its links. (A node from an old log that nobody links to any more is left out.)
-static bool linked_by_other(uint16_t id, int64_t cut)
-{
-    for (int k = 0; k < MAX_NODES; k++) {
-        const peer_t *y = &s_peer[k];
-        if (!y->used || y->id == id || hval_at(y->hpw, y->npw, cut, 0)) continue;
-        const hlinks_t *l = hlinks_at(y, cut);
-        for (int j = 0; l && j < l->nn; j++)
-            if (l->nb[j] == id) return true;
-    }
-    return false;
 }
 
 void ftm_tx_power(uint8_t qdbm) { s_tx_qdbm = qdbm; }
@@ -396,26 +337,58 @@ int ftm_ranges(int *pos, uint8_t *out, int max)
     return got;
 }
 
-// ---- the schedule ------------------------------------------------------------------------
+// ---- the radio schedule (design/map.md, "Radio schedule") ------------------------------------------------------
+// One for the whole network, from its settings (config_t: the newest any node has, ftm_sched_put) and the node list,
+// with no messages: every node works it out the same. On network time, in epochs of EPOCH_MS (the low 24 bits): from
+// each epoch's start, cycles back to back, each a Coded scan for other nodes (the mesh scan), then k slots of the
+// tracker scan (periods of the network's period) and an FTM window. The mesh scan's phase: inserted (its own time), in
+// place of the cycle's last window, or during the first tracker scan (no time of its own). A window is FIRST_MS, its
+// rounds (circle method: n - 1 per way, n odd as n + 1; one or both ways) and TAIL_MS. The last cycle of an epoch is
+// cut short. A change (settings, the list) applies at once: what's due next is done; a window already running is
+// finished, and a window less than GAP_MS after this node's last window's end is sat out (ranging's stability: late
+// frames into a freed session, design/map.md).
+#define CODED_SLOT_MS 600     // ble.c SCAN_MS: more than one 500-550 ms advert interval
+#define BOTH_MAX_MS 1600      // auto: both ways in a window this long or shorter, otherwise one way
+#define AUTO_CYCLE_MS 15000   // auto: as many slots as keep a cycle within this (at least 1)
+#define GAP_MS 1000           // the least from this node's window's end to its next window's start
+#define EPOCH_MS (1LL << 24)  // 4.66 h
+enum { PH_INSERT = 0, PH_FTM = 1, PH_TRACKER = 2 };
 
-// Every node whose place event says it can range, not known to be off, and that another node lists among its links
-// (and this node, if ranging is on here), in id order.
-// Known limit: every node must work this out alike, but it comes from each node's own copy of the events. A node
-// missing a PLACE, POWER or STATUS event (an event-list hole: design/notes/event-gap-2026-12-14.md) can count a
-// different n, so a different slot length, and its windows don't line up with the others' until a snapshot puts
-// it right (up to 30 min). To fix with the hole check (design/plans.md, "network formats review").
-// From 2026-12-23 as of cut (DELAY_MS ago), this node included only by its own events, as the others see it.
-static int node_list(uint16_t *ids, int64_t cut)
+typedef struct {
+    int64_t ms;
+    uint16_t by;
+    uint8_t dir, phase, periods, coded;
+    uint16_t period;
+} sched_set_t;
+static sched_set_t s_set = {.periods = 1, .period = 1000};  // (config_defaults)
+
+void ftm_sched_put(int64_t ms, uint16_t by, uint8_t dir, uint8_t phase, uint16_t period, uint8_t periods, uint8_t coded)
+{
+    if (ms < s_set.ms || (ms == s_set.ms && by < s_set.by)) return;  // (an older one)
+    s_set = (sched_set_t){.ms = ms, .by = by, .dir = dir > 2 ? 0 : dir, .phase = phase > 2 ? 0 : phase,
+                          .periods = periods < 1 ? 1 : periods > 60 ? 60 : periods, .coded = coded,
+                          .period = period < 100 ? 1000 : period > 60000 ? 60000 : period};
+}
+
+typedef struct {
+    bool ok;            // a schedule: this node in it, with at least one other
+    int n;
+    uint16_t ids[MAX_NODES];
+    uint16_t list_hash; // of ids (the scan log's SYNC)
+    int rounds, passes; // rounds per pass, and 1 (one way) or 2 (both ways)
+    int k;              // slots per cycle
+    uint8_t phase;
+    int64_t per;        // the period (tracker scan, reports and the scan log)
+    int64_t w, l, c, m0, p;  // a window, the tracker scan, the mesh scan, a slot's offset in the cycle, a cycle
+} sched_t;
+static sched_t s_sc;
+
+// The node list (this node too, by its own statuses), in id order.
+static int node_list(uint16_t *ids, int64_t net)
 {
     int n = 0;
-    for (int k = 0; k < MAX_NODES; k++) {
-        const peer_t *p = &s_peer[k];
-        if (!p->used) continue;
-        uint8_t pl = hval_at(p->hpl, p->npl, cut, 0);
-        if (!(pl & HV_PLACE) || !(pl & HV_FTM) || hval_at(p->hpw, p->npw, cut, 0)) continue;
-        if (!linked_by_other(p->id, cut)) continue;
-        if (n < MAX_NODES) ids[n++] = p->id;
-    }
+    for (int k = 0; k < MAX_NODES; k++)
+        if (in_net(&s_peer[k], net) && n < MAX_NODES) ids[n++] = s_peer[k].id;
     for (int a = 1; a < n; a++)
         for (int b = a; b > 0 && ids[b - 1] > ids[b]; b--) {
             uint16_t t = ids[b];
@@ -425,119 +398,130 @@ static int node_list(uint16_t *ids, int64_t cut)
     return n;
 }
 
-// Mobile, or fixed (free or locked): its place event's mode, as of the schedule's cut.
+// Mobile, by its latest status.
 static bool is_mobile(uint16_t id)
 {
     const peer_t *p = peer_get(id, false);
-    return p && (hval_at(p->hpl, p->npl, s_cut, 0) & HV_MOBILE);
+    return p && p->ftm == FTM_ST_MOBILE;
 }
 
-// ---- the radio schedule (design/map.md, "Radio schedule") ------------------------------------------------------
-// One for the whole network, from its settings (config_t.ftm_dir, scan_spans, coded_every: the newest set any node
-// has, in effect DELAY_MS after it was made) and the node list. A cycle is k slots, each a window then the BLE device
-// scan (scan_spans x span_ms), then a Coded scan slot; cycles back to back from network time 0. A window is
-// FIRST_MS, its rounds (circle method: n - 1, n odd as n + 1; one or both ways) and TAIL_MS. A change (settings or the
-// node list) moves everything at once, DELAY_MS after the event: a window under way is finished, and a window less
-// than GAP_MS after the last one's end is sat out (no session started that would have to be cut off).
-#define CODED_SLOT_MS 600     // ble.c SCAN_MS: more than one 500-550 ms advert interval
-#define BOTH_MAX_MS 1600      // auto: both ways in a window this long or shorter, otherwise one way
-#define AUTO_CYCLE_MS 15000   // auto: as many slots before the Coded scan as fit in this (at least 1)
-#define GAP_MS 1000           // the least from one window's end to the next one's start
-typedef struct {
-    uint32_t ds;
-    uint16_t by, span;
-    uint8_t dir, spans, coded;
-} sched_set_t;
-#define SETS 4
-static sched_set_t s_sets[SETS];  // the newest settings heard, oldest first by (ds, by)
-static int s_nsets;
-static bool set_newer(const sched_set_t *a, const sched_set_t *b) { return a->ds > b->ds || (a->ds == b->ds && a->by > b->by); }
-
-void ftm_sched_put(uint32_t ds, uint16_t by, uint8_t dir, uint8_t spans, uint8_t coded, uint16_t span_ms)
+// Called in its rounds: its latest status says it ranges, and its MAC is known. (Otherwise its slot is kept, while
+// it's in the list, but not called: nobody's listening.)
+static bool callable(uint16_t id)
 {
-    sched_set_t q = {.ds = ds, .by = by, .dir = dir > 2 ? 0 : dir, .spans = spans < 1 ? 1 : spans > 60 ? 60 : spans,
-                     .coded = coded, .span = span_ms < 100 ? 1000 : span_ms > 60000 ? 60000 : span_ms};
-    int i = s_nsets;
-    while (i > 0 && set_newer(&s_sets[i - 1], &q)) i--;
-    if (i > 0 && s_sets[i - 1].ds == ds && s_sets[i - 1].by == by) return;  // (heard already)
-    if (s_nsets == SETS) {
-        if (s_cut == INT64_MIN || (int64_t)s_sets[1].ds * 100 <= s_cut) {
-            memmove(s_sets, s_sets + 1, (SETS - 1) * sizeof s_sets[0]);
-            s_nsets--;
-            if (--i < 0) return;
-        } else {
-            s_nsets--;
-            if (i > s_nsets) i = s_nsets;
-        }
+    const peer_t *p = peer_get(id, false);
+    return p && p->has_mac && (p->ftm == FTM_ST_FIXED || p->ftm == FTM_ST_MOBILE);
+}
+
+static void sched_make(int64_t net, bool self_on, sched_t *s)
+{
+    s->n = node_list(s->ids, net);
+    bool in = false;
+    uint16_t h = (uint16_t)s->n;
+    for (int k = 0; k < s->n; k++) {
+        in |= s->ids[k] == s_me;
+        h = (uint16_t)(h * 31 + s->ids[k]);
     }
-    memmove(s_sets + i + 1, s_sets + i, (s_nsets - i) * sizeof s_sets[0]);
-    s_sets[i] = q;
-    s_nsets++;
-}
-static sched_set_t set_at(int64_t cut)
-{
-    for (int i = s_nsets - 1; i >= 0; i--)
-        if ((int64_t)s_sets[i].ds * 100 <= cut) return s_sets[i];
-    return (sched_set_t){.dir = 0, .spans = 1, .coded = 0, .span = 1000};  // (config_defaults)
-}
-
-typedef struct {
-    bool ok;            // a schedule: this node in it, with at least one other
-    int n;
-    uint16_t ids[MAX_NODES];
-    int rounds, passes; // rounds per pass, and 1 (one way) or 2 (both ways)
-    int k;              // slots per cycle
-    int64_t span;       // a span of the BLE scan
-    int64_t w, l, c, p; // a window, the BLE scan after it, the Coded slot, a cycle
-} sched_t;
-static sched_t s_sc;
-
-static void sched_make(int64_t net, sched_t *s)
-{
-    int64_t cut = net - DELAY_MS;
-    s->n = node_list(s->ids, cut);
-    s->ok = false;
-    for (int k = 0; k < s->n; k++) s->ok |= s->ids[k] == s_me;
-    s->ok = s->ok && s->n >= 2 && s_me;
-    sched_set_t q = set_at(cut);
+    s->list_hash = h;
+    s->ok = in && self_on && s->n >= 2 && s_me;
+    const sched_set_t *q = &s_set;
     int m = s->n + (s->n & 1);
     s->rounds = s->n >= 2 ? m - 1 : 0;
     int64_t both = FIRST_MS + 2 * s->rounds * ROUND_MS + TAIL_MS;
-    s->passes = q.dir == 1 ? 1 : q.dir == 2 ? 2 : both <= BOTH_MAX_MS ? 2 : 1;
+    s->passes = q->dir == 1 ? 1 : q->dir == 2 ? 2 : both <= BOTH_MAX_MS ? 2 : 1;
     s->w = FIRST_MS + (int64_t)s->passes * s->rounds * ROUND_MS + TAIL_MS;
-    s->span = q.span;
-    s->l = (int64_t)q.spans * q.span;
+    s->per = q->period;
+    s->l = (int64_t)q->periods * q->period;
     s->c = CODED_SLOT_MS;
-    s->k = q.coded ? q.coded : (int)((AUTO_CYCLE_MS - s->c) / (s->w + s->l));  // (the cycle, Coded slot too, in 15 s)
+    s->phase = q->phase;
+    s->m0 = s->phase == PH_TRACKER ? 0 : s->c;
+    // A cycle: m0 + k (l + w), less a window in the FTM phase (the mesh scan in its place).
+    int64_t less = s->phase == PH_FTM ? s->w : 0;
+    if (q->coded) s->k = q->coded;
+    else s->k = (int)((AUTO_CYCLE_MS - s->m0 + less) / (s->l + s->w));
     if (s->k < 1) s->k = 1;
-    s->p = s->k * (s->w + s->l) + s->c;
+    if (s->phase == PH_FTM && s->k < 2) s->k = 2;  // (one slot whose window is the mesh scan: no ranging at all)
+    s->p = s->m0 + s->k * (s->l + s->w) - less;
 }
 
-// Where net is in the schedule: its cycle's start, the slot (k: the Coded slot) and how far into it.
-static void sched_pos(const sched_t *s, int64_t net, int64_t *cyc, int *j, int64_t *off)
+static bool has_window(const sched_t *s, int j) { return !(s->phase == PH_FTM && j == s->k - 1); }
+
+// Where net is: its epoch's start and its cycle's start.
+static void sched_pos(const sched_t *s, int64_t net, int64_t *ep, int64_t *cs)
 {
-    int64_t c = net / s->p;
-    *cyc = c * s->p;
-    int64_t in = net - *cyc;
-    *j = (int)(in / (s->w + s->l));
-    if (*j > s->k) *j = s->k;
-    *off = in - (int64_t)*j * (s->w + s->l);
+    *ep = net / EPOCH_MS * EPOCH_MS;
+    *cs = *ep + (net - *ep) / s->p * s->p;
 }
 
-int64_t ftm_span_end(int64_t net)
+// The scan log's and the reports' span (tracker periods, and the mesh scan when it has its own time; windows are
+// gaps): the one net is in, or the next if net is in a gap. Returns its end; *start, its start.
+static int64_t span_of(const sched_t *s, int64_t net, int64_t *start)
 {
-    if (!s_sc.ok || net < 0) {
-        int64_t sp = set_at(net - DELAY_MS).span;  // (the setting's, also with no schedule)
-        return (net / sp + 1) * sp;
+    int64_t ep = net / EPOCH_MS * EPOCH_MS, ep_end = ep + EPOCH_MS;
+    if (!s->ok) {
+        int64_t per = s_set.period;
+        int64_t a = ep + (net - ep) / per * per, e = a + per;
+        *start = a;
+        return e > ep_end ? ep_end : e;
     }
-    int64_t cyc, off;
-    int j;
-    sched_pos(&s_sc, net, &cyc, &j, &off);
-    int64_t z = cyc + (int64_t)j * (s_sc.w + s_sc.l);
-    if (j == s_sc.k) return z + s_sc.c;    // (the Coded slot: one span)
-    if (off < s_sc.w) return z + s_sc.w;   // (the window)
-    int64_t e = z + s_sc.w + ((off - s_sc.w) / s_sc.span + 1) * s_sc.span;
-    return e > z + s_sc.w + s_sc.l ? z + s_sc.w + s_sc.l : e;
+    int64_t cs;
+    sched_pos(s, net, &ep, &cs);
+    int64_t off = net - cs, a, e;
+    if (s->phase != PH_TRACKER && off < s->c) {
+        a = cs, e = cs + s->c;
+    } else {
+        int64_t rel = off - s->m0, slot = s->l + s->w;
+        int64_t j = rel / slot;
+        if (j > s->k - 1) j = s->k - 1;
+        int64_t so = rel - j * slot, ts = cs + s->m0 + j * slot;
+        if (so < s->l) {
+            a = ts + so / s->per * s->per, e = a + s->per;
+        } else {  // (a window: the next span)
+            int64_t nx = ts + s->l + s->w;
+            if (j + 1 >= s->k || nx >= cs + s->p) {
+                nx = cs + s->p;
+                a = nx, e = nx + (s->phase != PH_TRACKER ? s->c : s->per);
+            } else {
+                a = nx, e = nx + s->per;
+            }
+        }
+    }
+    if (a >= ep_end) return span_of(s, ep_end, start);
+    *start = a;
+    return e > ep_end ? ep_end : e;
+}
+
+int64_t ftm_span(int64_t net, int64_t *start)
+{
+    int64_t a;
+    int64_t e = span_of(&s_sc, net < 0 ? 0 : net, &a);
+    if (start) *start = a;
+    return e;
+}
+
+uint16_t ftm_sched_sum(void)
+{
+    const sched_t *s = &s_sc;
+    if (!s->ok) return (uint16_t)(s_set.period ^ 0x5A5A);  // (no schedule: spans of the period alone)
+    return (uint16_t)(s->list_hash ^ s->ok << 15 ^ s->phase << 13 ^ s->passes << 11 ^ s->k << 5 ^ s->per ^ s->l << 3);
+}
+
+int ftm_sync(uint8_t *b)
+{
+    const sched_t *s = &s_sc;
+    if (!s->ok) {  // (spans of the period from each epoch's start: span_of)
+        memset(b, 0, 8);
+        wr16(b + 1, s_set.period);
+        b[3] = 1;
+        return 8;
+    }
+    b[0] = (uint8_t)(s->phase | (s->passes == 2 ? 4 : 0) | 8);
+    wr16(b + 1, (uint16_t)s->per);
+    b[3] = (uint8_t)(s->l / s->per);
+    b[4] = (uint8_t)s->k;
+    b[5] = (uint8_t)s->n;
+    wr16(b + 6, s->list_hash);
+    return 8;
 }
 
 static void wifi_start(void)
@@ -607,16 +591,18 @@ static uint8_t slog_code(void) { return (uint8_t)(0x1F | (s_oi & 7) << 5); }
 
 // num: the window's number in the schedule (cycle x k + slot). One way, windows 2i and 2i + 1 share the order, and
 // take the two ways in turn, so every pair is ranged each way in two windows.
+// num: the window's number in its epoch (cycle x k + slot). One way, windows 2i and 2i + 1 share the order and take
+// the two ways in turn, so every pair is ranged each way in two windows.
 static void win_start(int64_t zero, int64_t net, uint64_t num)
 {
     const int n = s_sc.n;
     const uint16_t *ids = s_sc.ids;
     s_win = s_last_win = zero;
     s_win_end = zero + s_sc.w;
-    s_slot = (uint64_t)(zero / 100);  // (the scan log's record: the window's zero, 100 ms, from 2026-12-23: slog.h)
+    s_slot = num;  // (the logs' name for it)
     s_w0 = ms_now() - (uint32_t)(net - zero);  // (zero, on the local clock)
     hold_scan(true);
-    uint64_t slot = s_sc.passes == 1 ? num / 2 : num;
+    uint64_t slot = (s_sc.passes == 1 ? num / 2 : num) ^ (uint64_t)(zero / EPOCH_MS) << 32;
     uint16_t pl[MAX_NODES];  // (the order: a shuffle by xorshift from the slot, the same on every node)
     memcpy(pl, ids, sizeof pl[0] * n);
     uint32_t x = (uint32_t)(slot ^ slot >> 32);  // (murmur3's finaliser first: xorshift alone from consecutive
@@ -652,7 +638,7 @@ static void win_start(int64_t zero, int64_t net, uint64_t num)
             int a = i == 0 ? m - 1 : (r + i) % (m - 1);
             int b = i == 0 ? r : (r - i + (m - 1)) % (m - 1);
             int ini = pass == 0 ? a : b, res = pass == 0 ? b : a;
-            if (ini != me || res >= n || s_order_n >= MAX_NODES) continue;
+            if (ini != me || res >= n || s_order_n >= MAX_NODES || !callable(pl[res])) continue;
             s_order[s_order_n] = pl[res];
             s_order_ch[s_order_n] = HOME_CH[res % 3];
             s_order_at[s_order_n] = (int16_t)(FIRST_MS + rd * ROUND_MS + CALL_MS);
@@ -728,7 +714,7 @@ static void win_end(void)
         esp_wifi_ftm_end_session();
         slog_ftm_t lr = {.peer = s_resp, .status = 0xFE, .cm = 0xFFFF, .spread = 255,
                          .ms = (uint16_t)(ms_now() - s_w0 - (uint32_t)s_call_at), .test = slog_code(),
-                         .ch = s_order_ch[s_oi], .slot = (uint32_t)s_slot};
+                         .ch = s_order_ch[s_oi]};
         slog_ftm(&lr);
         ESP_LOGI(TAG, "slot %llu #%d to %04X cut off at the window's end", (unsigned long long)s_slot, s_oi + 1, s_resp);
         vTaskDelay(pdMS_TO_TICKS(REPORT_WAIT_MS));  // (before Wi-Fi stops)
@@ -846,7 +832,7 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
                              .rtt_est = (uint16_t)(r.rtt_est > 0xFFFF ? 0xFFFF : r.rtt_est), .frames = r.frames,
                              .valid = r.valid, .rssi = r.rssi, .spread = r.spread,
                              .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took), .test = code,
-                             .ch = ours ? s_order_ch[s_oi] : 0, .slot = (uint32_t)s_slot};
+                             .ch = ours ? s_order_ch[s_oi] : 0};
             slog_ftm(&lr);
             uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
             if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);
@@ -875,19 +861,42 @@ void ftm_set_notify_task(void *task) { s_notify = task; }
 // (diagnostics for a slot sat out: when the game loop last asked, and what it was told, on network time)
 static int64_t s_asked_at = -1, s_asked_for = -1, s_ticked_at = -1;
 
-// The next window's zero or Coded slot's start not yet taken, from net (net itself if one is due now).
+// The window due at net (its zero, its number; -1: none), the cycle's mesh scan's start (*mesh).
+static int64_t due_window(int64_t net, uint64_t *num, int64_t *mesh)
+{
+    const sched_t *s = &s_sc;
+    int64_t ep, cs;
+    sched_pos(s, net, &ep, &cs);
+    *mesh = cs;
+    int64_t slot = s->l + s->w;
+    for (int j = 0; j < s->k; j++) {
+        if (!has_window(s, j)) continue;
+        int64_t z = cs + s->m0 + j * slot + s->l;
+        if (z > net) break;
+        if (z + s->w > net && z + s->w <= ep + EPOCH_MS) {
+            *num = (uint64_t)((cs - ep) / s->p) * (uint64_t)s->k + (uint64_t)j;
+            return z;
+        }
+    }
+    return -1;
+}
+
+// The next window's zero or mesh scan's start not yet taken (net itself if one is due now).
 static int64_t next_start(int64_t net)
 {
-    int64_t cyc, off;
-    int j;
-    sched_pos(&s_sc, net, &cyc, &j, &off);
-    for (int step = 0; step < 3; step++) {
-        int64_t z = cyc + (int64_t)j * (s_sc.w + s_sc.l);
-        bool due = j == s_sc.k ? z != s_last_coded && net - z < s_sc.c / 2 : z != s_last_win && net - z < START_LATE_MS;
-        if (due) return z > net ? z : net;
-        if (++j > s_sc.k) j = 0, cyc += s_sc.p;
+    const sched_t *s = &s_sc;
+    int64_t ep, cs;
+    sched_pos(s, net, &ep, &cs);
+    if (cs != s_last_coded && net - cs < s->c / 2) return net;
+    int64_t slot = s->l + s->w;
+    for (int j = 0; j < s->k; j++) {
+        if (!has_window(s, j)) continue;
+        int64_t z = cs + s->m0 + j * slot + s->l;
+        if (z + s->w > ep + EPOCH_MS) break;
+        if (z != s_last_win && net - z < START_LATE_MS) return z > net ? z : net;
     }
-    return cyc;
+    int64_t nx = cs + s->p;
+    return nx > ep + EPOCH_MS ? ep + EPOCH_MS : nx;
 }
 
 int32_t ftm_wake_in(int64_t net_ms)
@@ -917,8 +926,24 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
 {
     (void)now;
     s_me = me;
-    if (net_ms >= 0) s_cut = net_ms - DELAY_MS;
-    if (!s_inited || !s_on || !allowed || !me || net_ms < 0) {
+    if (net_ms > s_net_seen) s_net_seen = net_ms;
+    bool on = s_inited && s_on && allowed && me && net_ms >= 0;
+    if (net_ms >= 0) sched_make(net_ms, on, &s_sc);
+    else s_sc.ok = false;
+    uint16_t sum = ftm_sched_sum();
+    if (sum != s_list_sum) {
+        s_list_sum = sum;
+        char who[MAX_NODES * 5 + 1] = "";
+        for (int k = 0; k < s_sc.n && k < MAX_NODES; k++) snprintf(who + 5 * k, 6, " %04X", s_sc.ids[k]);
+        ESP_LOGI(TAG, "schedule at net %lld: nodes %d (%s)%s; windows of %lld ms (%s), tracker scan %lld ms (periods of "
+                 "%lld), %d per cycle, mesh scan %s, cycles of %lld ms", (long long)net_ms, s_sc.n,
+                 s_sc.n ? who + 1 : "none", s_sc.ok ? "" : ", not ranging here", (long long)s_sc.w,
+                 s_sc.passes == 2 ? "both ways" : "one way", (long long)s_sc.l, (long long)s_sc.per, s_sc.k,
+                 (const char *[]){"inserted", "in place of a window", "during the tracker scan"}[s_sc.phase],
+                 (long long)s_sc.p);
+    }
+    ble_coded_by_schedule(s_sc.ok);
+    if (!on) {
         if (s_win) {
             win_end();
             if (net_ms >= 0) s_last_end = net_ms;
@@ -928,8 +953,6 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
             wifi_stop();
         }
         hold_scan(false);
-        s_sc.ok = false;
-        ble_coded_by_schedule(false);
         return;
     }
     drain(net_ms, emit);
@@ -937,43 +960,27 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
         win_end();
         s_last_end = net_ms;
     }
-    sched_make(net_ms, &s_sc);
-    uint16_t sum = (uint16_t)(s_sc.n ^ s_sc.w << 3 ^ s_sc.l << 5 ^ s_sc.span << 7 ^ s_sc.k << 9 ^ s_sc.ok << 15);
-    for (int k = 0; k < s_sc.n; k++) sum = (uint16_t)(sum * 31 + s_sc.ids[k]);
-    if (sum != s_list_sum) {
-        s_list_sum = sum;
-        char who[MAX_NODES * 5 + 1] = "";
-        for (int k = 0; k < s_sc.n && k < MAX_NODES; k++) snprintf(who + 5 * k, 6, " %04X", s_sc.ids[k]);
-        ESP_LOGI(TAG, "schedule from net %lld: nodes %d (%s)%s; windows of %lld ms (%s), BLE scan %lld ms (spans of %lld), "
-                 "a Coded scan after every %d, cycles of %lld ms", (long long)net_ms, s_sc.n, s_sc.n ? who + 1 : "none",
-                 s_sc.ok ? "" : ", this node not in it", (long long)s_sc.w, s_sc.passes == 2 ? "both ways" : "one way",
-                 (long long)s_sc.l, (long long)s_sc.span, s_sc.k, (long long)s_sc.p);
-    }
-    ble_coded_by_schedule(s_sc.ok);
     if (!s_win && s_sc.ok) {
-        int64_t cyc, off;
-        int j;
-        sched_pos(&s_sc, net_ms, &cyc, &j, &off);
-        int64_t z = cyc + (int64_t)j * (s_sc.w + s_sc.l);
-        if (j == s_sc.k) {  // (the Coded slot)
-            if (z != s_last_coded && off < s_sc.c / 2) {
-                s_last_coded = z;
-                ble_coded_scan_now();
-            }
-        } else if (z != s_last_win && off < s_sc.w) {
-            uint64_t num = (uint64_t)(net_ms / s_sc.p) * (uint64_t)s_sc.k + (uint64_t)j;
+        uint64_t num = 0;
+        int64_t mesh;
+        int64_t z = due_window(net_ms, &num, &mesh);
+        if (mesh != s_last_coded && net_ms - mesh < s_sc.c / 2) {
+            s_last_coded = mesh;
+            ble_coded_scan_now();
+        }
+        if (z >= 0 && z != s_last_win) {
+            int64_t off = net_ms - z;
             if (off > START_LATE_MS) {
                 s_last_win = z;
                 ESP_LOGW(TAG, "window %llu at net %lld: sat out, %lld ms late (last pass at %lld ms, the loop last asked at "
                          "%lld ms and was told %lld ms; all from zero)", (unsigned long long)num, (long long)z, (long long)off,
                          (long long)(s_ticked_at - z), (long long)(s_asked_at - z), (long long)(s_asked_for - z));
-            } else if (s_last_end && sum != s_win_sum && z - s_last_end < GAP_MS) {  // (only at a change)
+            } else if (s_last_end && z - s_last_end < GAP_MS) {
                 s_last_win = z;
-                ESP_LOGI(TAG, "window %llu at net %lld: sat out, %lld ms after the last one's end (the schedule changed)",
+                ESP_LOGI(TAG, "window %llu at net %lld: sat out, %lld ms after this node's last one ended",
                          (unsigned long long)num, (long long)z, (long long)(z - s_last_end));
             } else {
                 win_start(z, net_ms, num);
-                s_win_sum = sum;
             }
         }
     }

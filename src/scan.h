@@ -69,10 +69,11 @@ void scan_seen(const uint8_t addr[6], uint8_t addr_type, int8_t rssi, const uint
 // The settings: scanning at all (ble.c is told separately), sending reports, how often.
 void scan_config(bool scanning, bool report, uint32_t period_ms);
 
-// Game loop: when a report period ends, builds this button's report items and hands each to emit. listening:
-// the device scan is taking adverts now (ble_listening: not held for a Coded scan, a connect attempt or FTM).
+// Game loop: when a report period ends (the radio schedule's: ftm_span), builds this node's report items and hands
+// each to emit. listening: the device scan is taking adverts now (ble_listening: not held for a Coded scan, a
+// connect attempt or FTM). net: network ms (-1: not known yet).
 typedef void (*scan_emit_fn)(const uint8_t *item, uint8_t n);
-void scan_tick(uint32_t now, uint32_t net_ms, uint16_t me, bool allowed, bool listening, scan_emit_fn emit);
+void scan_tick(uint32_t now, int64_t net, uint16_t me, bool allowed, bool listening, scan_emit_fn emit);
 
 // The next sequence number for this button's items (any kind).
 uint8_t scan_seq(void);
