@@ -28,8 +28,13 @@ int32_t mesh_send_in(uint32_t now);
 // Powered off: after a moment (so the others hear it's off) drop links to other buttons and
 // refuse new ones; phones stay connected.
 void mesh_set_off(bool off);
+// Network time (design/ble-network.md, "Network time"): a forward-only approximation of time, running with the
+// fastest clock in the network (any node pushes it forward, nothing pulls it back), so it drifts forward. The low 64
+// bits of an unbounded ms count, high bits guessed from context: compare by difference, never by size (a value
+// "behind" another is a wrap ahead, not the clock going back). No long-range alignment (it jumps): a planning and
+// keeping-in-step metric over the short term only.
 uint32_t mesh_net_ms(void);  // the low 32 bits, as on air (as of the last mesh_tick)
-int64_t mesh_net_ms64(void);  // the whole thing, now
+int64_t mesh_net_ms64(void);  // the low 64 bits, now
 // At every start, before anything else uses network time. keep: carry it on (not after a power-on).
 void mesh_time_init(bool keep);
 // Moves network time forward to t if it's behind (after a power-on: to just after the newest logged

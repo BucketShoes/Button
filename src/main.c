@@ -2693,8 +2693,8 @@ static struct {
     bool done;
 } s_tl_st;  // the status as logged
 // A status at least this often (network time), so the radio schedule's network never lets a node here expire (it
-// counts statuses no older than 30 min: ftm.c): 30 s to spare for it to spread. After a jump of the network clock
-// (either way) one goes at once.
+// counts statuses no older than 30 min: ftm.c): 30 s to spare for it to spread. (A forward jump of network time of
+// that much or more brings one at once, like any other wait running out.)
 #define TL_STATUS_EVERY_MS (29 * 60 * 1000 + 30 * 1000)
 
 static void wr16le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
@@ -2821,7 +2821,7 @@ static void tl_status(bool force)
     bool hot = temp != TEMP_NONE && (s_tl_st.temp == TEMP_NONE || abs(temp - s_tl_st.temp) >= TL_TEMP_STEP) &&
                now - s_tl_st.temp_at >= TL_TEMP_EVERY_MS;
     int64_t net = mesh_net_ms64();
-    bool due = net >= 0 && s_tl_st.done && (net - s_tl_st.net_at >= TL_STATUS_EVERY_MS || net < s_tl_st.net_at);
+    bool due = net >= 0 && s_tl_st.done && net - s_tl_st.net_at >= TL_STATUS_EVERY_MS;
     if (!force && !change && !batt && !hot && !due) return;
     s_tl_st.done = true;
     s_tl_st.net_at = net;

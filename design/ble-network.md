@@ -94,6 +94,13 @@ This covers admin one-to-many control and game state. Player tracking comes at t
 
 ## Network time
 
+- **What it is:** an approximation of time that runs as fast as the fastest clock in the network and only ever
+  moves forward, so it drifts forward of real time in general. Any node pushes it forward (one further ahead
+  joining, a fast crystal), and nothing pulls it back. It's the low 64 bits of an unbounded count of ms, the high
+  bits guessed from context, and it can wrap: compare values by their difference, never by size, and a value
+  "behind" another is a whole wrap ahead, not the clock going back. It has no alignment to anything over the long
+  range (its jumps, the "network time jumped" event, move it on by any amount), so it's only a metric for planning
+  and keeping in step over the short term. Wall time comes from the page (below).
 - **The clock:** each node keeps `net_ms = local_ms + offset`. Every frame header carries the sender's `net_ms`.
   When a received value is ahead of mine, I jump forward to it. My clock only moves forward.
   - All clocks converge on the furthest-ahead one, with no leader election, and partitions merge on their own.
