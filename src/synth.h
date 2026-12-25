@@ -47,6 +47,9 @@ enum {
 // Start a sequence on a channel, replacing what it was playing (notes = NULL or n = 0 stops it). The
 // notes are read in place while they play, so they must stay valid until then.
 void synth_play(int slot, const note_t *notes, int n);
+// How fast channel slot goes through its notes, Q16 (65536: as written, half: twice as long). The pitches stay, and it
+// can change while it plays (the capture build-up is stretched like this).
+void synth_set_tempo(int slot, int32_t q16);
 void synth_stop_all(void);
 void synth_reset(void);  // stop all and clear every channel's state (phases, noise): a fresh start, for repeatable renders
 bool synth_busy(void);  // any channel playing

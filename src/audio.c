@@ -470,6 +470,7 @@ void audio_play(int slot, const note_t *notes, int n)
 }
 
 void audio_stop(int slot) { audio_play(slot, NULL, 0); }
+void audio_set_tempo(int slot, float rate) { synth_set_tempo(slot, (int32_t)(rate * 65536.0f)); }
 
 void audio_start_at(int64_t at_us)
 {
@@ -494,6 +495,7 @@ void audio_set_volume(int v)
 void audio_init(void) { synth_init(); }
 void audio_play(int slot, const note_t *notes, int n) {}
 void audio_stop(int slot) {}
+void audio_set_tempo(int slot, float rate) {}
 void audio_set_volume(int v) {}
 void audio_set_allowed(bool on) {}
 bool audio_busy(void) { return false; }

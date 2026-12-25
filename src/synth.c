@@ -16,6 +16,8 @@ typedef struct {
     uint32_t phase, inc;
     uint32_t lfsr;
     bool active;
+    bool due;               // the instruments' next control step is due
+    uint32_t frac;          // tempo: the part of a note step carried over, Q16
     // Instruments (control rate, every CTRL samples): envelopes as floats, the sample loop in integers.
     uint32_t phm, incm;     // FM modulator phase and step
     uint32_t inc_eff;       // the carrier step with the scoop / drop / vibrato applied
@@ -28,6 +30,7 @@ typedef struct {
 } chan_t;
 
 static chan_t s_ch[SLOT_COUNT];
+static volatile int32_t s_tempo[SLOT_COUNT];  // Q16, less 65536 (so 0 is as written)
 static volatile int32_t s_plain_gain = 256;  // Q8, on W_SQUARE and W_TRI (see synth_set_plain_gain)
 #define SINE_BITS 10
 static int16_t s_sine[1 << SINE_BITS];  // full scale (32767)
@@ -192,6 +195,7 @@ static void note_begin(chan_t *c)
 {
     const note_t *nt = &c->notes[c->idx];
     c->pos = 0;
+    c->due = true;
     c->len = (uint32_t)nt->ms * SR / 1000;
     if (!c->len) c->len = 1;
     if (is_inst(nt->wave)) inst_begin(c, nt);
@@ -237,9 +241,15 @@ void synth_play(int slot, const note_t *notes, int n)
     c->notes = notes;
     c->n = n;
     c->idx = 0;
+    c->frac = 0;
     if (!c->lfsr) c->lfsr = 0x12345u + slot;
     note_begin(c);
     c->active = true;
+}
+
+void synth_set_tempo(int slot, int32_t q16)
+{
+    if (slot >= 0 && slot < SLOT_COUNT) s_tempo[slot] = (q16 < 0 ? 0 : q16 > 8 * 65536 ? 8 * 65536 : q16) - 65536;
 }
 
 void synth_stop_all(void)
@@ -262,10 +272,11 @@ void synth_render_n(int32_t *acc, int count)
         chan_t *c = &s_ch[s];
         if (!c->active) continue;
         update_inc(c);
-        for (int i = 0; i < count; i++) {
+        const uint32_t tempo = (uint32_t)(65536 + s_tempo[s]);
+        for (int i = 0; i < count && c->active; i++) {
             const note_t *nt = &c->notes[c->idx];
             if (nt->f0 && is_inst(nt->wave)) {
-                if (c->pos % CTRL == 0) inst_ctrl(c, nt);
+                if (c->due) inst_ctrl(c, nt), c->due = false;
                 acc[i] += (inst_sample(c) * nt->vol) >> 8;
             } else if (nt->f0) {
                 uint32_t rem = c->len - c->pos;
@@ -277,15 +288,19 @@ void synth_render_n(int32_t *acc, int count)
                 acc[i] += (v * vol * env) >> 16;
                 c->phase += c->inc;
             }
-            if (++c->pos >= c->len) {
-                if (++c->idx >= c->n) {
-                    c->active = false;
-                    break;
+            // On through the notes: one step a sample as written, fewer or more at another tempo.
+            for (c->frac += tempo; c->frac >= 65536; c->frac -= 65536) {
+                if (++c->pos >= c->len) {
+                    if (++c->idx >= c->n) {
+                        c->active = false;
+                        break;
+                    }
+                    note_begin(c);
+                    update_inc(c);
+                    continue;
                 }
-                note_begin(c);
-                update_inc(c);
-            } else if ((c->pos & 127) == 0) {
-                update_inc(c);  // sweep resolution 4 ms at 32 kHz
+                if (c->pos % CTRL == 0) c->due = true;
+                if ((c->pos & 127) == 0) update_inc(c);  // sweep resolution 4 ms at 32 kHz
             }
         }
     }
