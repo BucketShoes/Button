@@ -81,6 +81,13 @@ def build_loader(source, target, env):
     if size > room:
         print("The update loader is larger than its partition")
         return 1
+    with open(img, "rb") as f:
+        header = f.read(4)
+    flash = 1 << (header[3] >> 4)  # (MB: esp_image_header_t, spi_size)
+    want = int(env.GetProjectOption("board_build.flash_size").rstrip("MB"))
+    if flash != want:
+        print("The update loader's image is for %d MB of flash, and this board has %d: it wouldn't start" % (flash, want))
+        return 1
     shutil.copyfile(img, str(target[0]))
     return 0
 
