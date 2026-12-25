@@ -39,6 +39,9 @@
   #unsupported { display: none; padding: 12px; border: 1px solid var(--bad); border-radius: 10px; margin-bottom: 12px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 12px 0; }
   .card.off { opacity: .6; }
+  .card.linked { border-left: 4px solid var(--ok); }
+  .lkb { font-size: 12px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--ok); white-space: nowrap; }
+  .lkb.act { background: var(--ok); color: #111; }
   .card h2 { font-size: 17px; margin: 0; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); display: inline-block; }
   .dot.ok { background: var(--ok); }
@@ -292,7 +295,7 @@
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
         <select id="map-look" title="Dots: each device at its likeliest place, shaped like its uncertainty. Hairy dots: with a short fading line towards each node that heard it lately. Blobs: where half the chance is. Locators: the selected device's lines all the way to the nodes, and its chance shaded"><option value="dots">Dots</option><option value="hairy">Hairy dots</option><option value="blobs">Blobs</option><option value="locators">Locators</option></select>
-        <select id="map-link" title="The lines between nodes. Ranges: one per measured pair, red when the map has them more than 3 m off it. Distance: the measured range (both ways averaged, offsets taken off). Measured vs map: the measured range, and how much longer (+) or shorter (−) it is than the map's distance. Range success: how many of the last 20 tries each way got an answer, while this page was listening. BLE links: each end's signal (dBm) and the PHY"><option value="plain">Between nodes: ranges</option><option value="dist">Distance</option><option value="err">Measured vs map</option><option value="ok">Range success</option><option value="ble">BLE links</option><option value="none">No lines</option></select>
+        <select id="map-link" title="The lines between nodes. Ranges: one per measured pair, red when the map has them more than 3 m off it. Distance: the measured range (both ways averaged, offsets taken off); where the nodes can't be placed that far apart, also the distance that fits. Range success: how many of the last 20 tries each way got an answer, while this page was listening. BLE links: each end's signal (dBm) and the PHY"><option value="plain">Between nodes: ranges</option><option value="dist">Distance</option><option value="ok">Range success</option><option value="ble">BLE links</option><option value="none">No lines</option></select>
       </div>
       <svg id="map-svg" class="map-svg"></svg>
       <div id="map-sel"></div>
@@ -421,6 +424,7 @@
       <span class="dot"></span>
       <h2 class="name grow">Button</h2>
       <span class="lineb muted"></span>
+      <span class="lkb" hidden></span>
       <span class="batt muted"></span>
     </div>
     <div class="owner">Waiting for its state…</div>
@@ -2294,7 +2298,7 @@ class Btn {
     const known = s.power !== 2 || s.battMv;  // off: the % is from the last rest reading
     const nb = s.neighbours.length;
     $(e, ".batt").textContent = [(s.usb ? "⚡" : "") + (known ? `${battIcon(s)}${s.batt}%` : ""),
-      this.link() ? "direct" : "indirect", `${nb} link${nb === 1 ? "" : "s"}`].filter(x => x).join(" · ");
+      `${nb} link${nb === 1 ? "" : "s"}`].filter(x => x).join(" · ");
     // Voltages and sleep, in Advanced (always the same fields, so the line doesn't jump about): the battery
     // estimate and the latest VSYS reading (the cell's terminal, charging or not), USB, time awake.
     const V = mv => (mv / 1000).toFixed(2) + "v";
@@ -2308,6 +2312,14 @@ class Btn {
     const o = $(e, ".owner");
     let text, col = null;
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }
+    const lk = this.link(), lkb = $(e, ".lkb"), act = lk && lk === net.active;
+    lkb.hidden = !lk;
+    if (lk) {
+      lkb.textContent = !lk.up ? "reconnecting…" : act ? "connected: active" : "connected: passive";
+      lkb.className = "lkb" + (act ? " act" : "");
+      lkb.title = act ? "This page's link to the network: everything comes in through this button" : "This page is connected to it too, ready to take over (make it the active one at the top)";
+    }
+    e.classList.toggle("linked", !!lk);
     else if (s.owner >= 0) { text = `${teamName(s.owner)} ${s.running ? "owns it" : "owns it – paused"}`; col = c.colour[s.owner]; }
     else text = `Uncaptured${s.running ? "" : " · not started"}`;
     if (s.power === 2) text = "Powered off · Power on, or press its lid";

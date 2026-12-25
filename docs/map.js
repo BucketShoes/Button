@@ -750,10 +750,9 @@ const map = (() => {
       });
     }
     return es.map(e => {
-      const m = far(e.i, e.j), off = e.d - m, a = Math.abs(off), sign = off < 0 ? "−" : "+";
-      const l = { i: e.i, j: e.j, title: `${pair(e.i, e.j)}: ${e.d.toFixed(1)} m measured, ${m.toFixed(1)} m on the map` };
-      if (linkMode === "dist") return { ...l, cls: "", label: `${e.d.toFixed(1)} m` };
-      if (linkMode === "err") return { ...l, col: a < 1 ? GOOD : a < 3 ? FAIR : POOR, label: `${e.d.toFixed(1)} m (${sign}${a.toFixed(1)})` };
+      const m = far(e.i, e.j), a = Math.abs(e.d - m);
+      const l = { i: e.i, j: e.j, title: `${pair(e.i, e.j)}: ${e.d.toFixed(1)} m measured, ${m.toFixed(1)} m is what fits` };
+      if (linkMode === "dist") return { ...l, col: a < 1 ? GOOD : a < 3 ? FAIR : POOR, label: `${e.d.toFixed(1)} m${a < 1 ? "" : `, fits ${m.toFixed(1)}`}` };
       return { ...l, cls: a > 3 ? " bad" : "" };
     });
   }

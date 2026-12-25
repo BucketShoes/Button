@@ -173,11 +173,10 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
   round one being taken (the target team's colour, as the overview's timers), and Identify in a selected node's
   buttons, to tell which is which on the ground.
 - **Between nodes** (`links` in `docs/map.js`; kept in the browser): what the lines show. Ranges (red when the map has
-  the pair more than 3 m off its measured range), the distance, measured against the map, how many of the last 20
+  the pair more than 3 m off its measured range), the distance (and, 1 m or more off it, the distance that fits), how many of the last 20
   ranging tries each way got an answer (only those heard live by this page), the BLE links (signal at each end and
-  PHY, as of each node's latest status), or nothing. Free nodes are laid out from the same ranges, so measured
-  against the map says how well the ranges agree with each other; with the nodes locked where they really are, it's
-  the ranging error.
+  PHY, as of each node's latest status), or nothing. Free nodes are laid out from the same ranges, so a range
+  that doesn't fit is one the others contradict; with the nodes locked where they really are, it's the ranging error.
 - **This phone:** a dot, its accuracy and the way it faces (Chrome on Android's absolute orientation, or Safari's
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
