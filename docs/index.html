@@ -495,7 +495,7 @@
         <label title="Minutes with no press and no page command. 0 = never; 34560 (24 days) at most.">Idle: half the LEDs</label><span class="unit"><input type="number" class="f-idle0 num" min="0" max="34560" step="1"> mins</span>
         <label title="10 % brightness">Idle: dim</label><span class="unit"><input type="number" class="f-idle1 num" min="0" max="34560" step="1"> mins</span>
         <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
-        <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
+        <label title="Auto-off becomes off: out of the network and the clocks pause (holding the lid 3 s peeks; then another 3 s hold or three taps turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
         <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="Keeps the switched power rails (PWR_EN) on while on or auto-off, as USB does, instead of switching them on for each auto-off display flash. Each switch-on is a current step that browned out one button; held on, the dark displays and LEDs draw a little all the time. Off with a dead battery.">Power rails held on</label><input type="checkbox" class="f-pwrhold">
@@ -531,7 +531,7 @@
         <span class="btns">
           <button data-op="on" class="pw-on">On</button>
           <button data-op="off" class="pw-off danger">Off</button>
-          <button data-op="factoryoff" class="danger" title="Shipping mode: deep sleep with Bluetooth off, kept through resets. A lid press, or USB appearing, shows the battery and it sleeps again, unless that peek turned it on.">Shipping</button>
+          <button data-op="factoryoff" class="danger" title="Shipping mode: deep sleep with Bluetooth off, kept through resets. To turn it on: hold the lid 10 s until it says LEt gO, let go, then tap three times as it counts down.">Shipping</button>
           <button data-op="reboot" class="danger">Reboot</button>
         </span>
       </div>

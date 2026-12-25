@@ -1604,6 +1604,19 @@ static bool any_face_raw(void)
 {
     return pin_low(PIN_FACE1) || pin_low(PIN_FACE2) || pin_low(PIN_FACE3);
 }
+// At a start, before the main loop reads the switches: wait up to ms for the lid to be pressed, or let go
+// (open for DEBOUNCE_MS). False if it didn't happen.
+static bool lid_wait(bool pressed, uint32_t ms)
+{
+    int open = 0;
+    for (uint32_t t = 0; t < ms; t += 10) {
+        bool down = any_face_raw();
+        open = down ? 0 : open + 10;
+        if (pressed ? down : open >= DEBOUNCE_MS) return true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------- power
 // See design/power-lifecycle.md for the whole picture.
@@ -1612,9 +1625,10 @@ static bool any_face_raw(void)
 //       the network exactly as when on. A tap or any command is back on at once, as if it had stayed
 //       on; so is a countdown reaching AUTO_WAKE_TO_WIN_MS. The displays flash every AUTO_FLASH_EVERY_MS.
 //       After a longer idle time it becomes OFF (not while a countdown runs).
-// PEEK  woken from OFF (or a deep sleep) by a press or the page: battery shown for a few seconds.
+// PEEK  woken from OFF (or a low battery's deep sleep) by a hold of OFF_PEEK_HOLD_MS, or by the page: battery shown
+//       for a few seconds. (The switches are light: a bump or a weight shifting mustn't light it.)
 //       Turns on only on a clear intent: PEEK_ON_PRESSES presses during the peek, or a press started
-//       during it held for POWER_ON_HOLD_MS (the waking press doesn't count, so a bump can't).
+//       during it held for POWER_ON_HOLD_MS (the waking hold doesn't count).
 //       Otherwise back to where it was when the battery display ends.
 // OFF   switched off: PWR_EN low, light sleep, slow legacy BLE adverts so the page can still find it.
 //       Battery checked hourly.
@@ -1623,12 +1637,14 @@ static bool any_face_raw(void)
 typedef enum { PWR_ON, PWR_PEEK, PWR_OFF, PWR_AUTO } pwr_t;  // values are in the BLE state
 static const char *const PWR_NAME[] = {"on", "peek", "off", "auto-off"};
 
-#define POWER_ON_HOLD_MS   1500  // a hold that starts during a peek turns it on
-#define PEEK_ON_PRESSES    2     // ... or this many presses during the peek
+#define OFF_PEEK_HOLD_MS   3000  // off: held this long (dark until then), it peeks
+#define POWER_ON_HOLD_MS   3000  // a hold that starts during a peek turns it on
+#define PEEK_ON_PRESSES    3     // ... or this many presses during the peek
 // Presses during the current peek (the press that woke it doesn't count), and
 // whether the current press started during the peek.
 static int s_peek_presses;
 static bool s_peek_hold;
+static bool s_off_press;  // off: pressed, and the hold that could make it peek still counting
 #define DIM_LEVEL            26                 // brightness cap while dimmed (10 %)
 #define LOW_AUTO_OFF_MS      (11 * 60 * 1000)   // low battery: auto-off at most this long after the last event
 #define AUTO_WAKE_TO_WIN_MS  (5 * 60 * 1000 + 5000)  // a countdown in auto-off turns it on here, for the last 5 min
@@ -1729,6 +1745,23 @@ static RTC_NOINIT_ATTR uint32_t s_deep_kind, s_deep_check;
 // s_over_prob: just out of overdischarge (over_wake), not yet a reading at or over BATT_OVER_MV: one
 // reading under it goes straight back, as before the run existed.
 static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_over_prob, s_over_check;
+// Shipping: turning it on takes a hold of SHIP_HOLD_MS, a prompt let-go, then SHIP_TAPS taps (ship_wake,
+// ship_handshake), asleep for nearly all of the hold. The step it's at, the lid switches that were closed when it went
+// to sleep (their wake is on opening, not on closing: these also for the low battery's sleep), how often the lid
+// bounced in this hold, and the LP time (ms) the step ends.
+//   SHIP_WAIT   nothing going on: a press wakes it (or, still held from before, letting go; no light for that)
+//   SHIP_HOLD   being held: letting go wakes it, or the end of the hold
+//   SHIP_DEAF   let go too soon: only the timer wakes it, SHIP_HOLD_MS after that press, so tapping (a weight on it in
+//               a moving car) costs a few short wakes every SHIP_HOLD_MS and never lights it
+//   SHIP_NUMB   the same, for a lid that bounces while held down: afterwards it has to be let go first
+typedef enum { SHIP_WAIT, SHIP_HOLD, SHIP_DEAF, SHIP_NUMB } ship_t;
+#define SHIP_HOLD_MS    10000
+#define SHIP_STEP_MS    1000   // to let go after "LEt gO", and for each tap
+#define SHIP_TAPS       3
+#define SHIP_BOUNCES    3
+static RTC_NOINIT_ATTR uint32_t s_lid_step, s_lid_closed, s_lid_bounces, s_lid_until, s_lid_check;
+#define LID_CHECK 0x5A1DB0C5u
+static uint32_t lid_seal(void) { return s_lid_step ^ s_lid_closed << 8 ^ s_lid_bounces << 16 ^ s_lid_until ^ LID_CHECK; }
 #define OFF_SINCE_CHECK 0x0FF51ACEu
 #define DEEP_CHECK 0xDEE95EEFu
 #define OVER_CHECK 0x0BE2C0DEu
@@ -2315,7 +2348,8 @@ static void batt_check_rest(uint32_t now)
 
 // Deep sleep (~10 uA) with everything unpowered. The game state goes to RTC RAM (kept, with the LP
 // timer for the time) and to flash (for a power-on). Wakes:
-//   shipping, low  USB appearing or going, a lid press (and for low, a timer: overdischarge watch)
+//   shipping, low  USB appearing or going, a lid press, or letting go of one still held (and for low, a timer:
+//                  overdischarge watch; shipping has one only during a hold's steps, see ship_t)
 //   dead           the same, the timer hourly; a press only shows "bAtt Lo"
 //   overdischarge  USB appearing only: no timer, no press (the pull-ups are off too)
 // BOOT (IO9) isn't an LP pin, so it can't wake deep sleep.
@@ -2331,6 +2365,8 @@ static void deep_sleep(deep_t kind)
 }
 // The same without saving the game: for a wake that goes straight back, before the game is restored
 // (the saved copy, and its LP-timer time, are still right).
+static ship_t s_ship_next;  // the step the next shipping sleep is in (see ship_t), with its end and bounces so far
+static uint32_t s_ship_until, s_ship_bounces;
 static uint32_t s_over_timer_ms;  // the next overdischarge sleep's only wake (0: by rule, see sleep_now)
 static void sleep_now(deep_t kind, bool back)
 {
@@ -2349,7 +2385,10 @@ static void sleep_now(deep_t kind, bool back)
     wake_log_went((back ? WENT_BACK : WENT_DEEP) + kind);
     if (s_radio) slog_flush(), ftm_stop(), ble_stop();  // (slog_flush writes nothing once the battery is dead)  // IDF: Wi-Fi, BLE host and controller down before sleeping
     periph_power(false);
-    for (int i = 0; i < 500 && press_wake && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
+    // Shipping and low: a switch that's closed wakes on opening instead, so a held lid can't wake it over and over.
+    // (Low and dead wait up to 5 s for it first.)
+    bool ship = kind == DEEP_SHIP, by_release = ship || kind == DEEP_LOW;
+    for (int i = 0; i < 500 && press_wake && !ship && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Clear every wake source first. Auto light sleep arms a timer wake before each nap and leaves
     // it armed: deep sleep inherited it and woke a second or two later. The lid switches and BOOT
     // are light-sleep GPIO wakes, which also apply in deep sleep. (Nothing below yields, so no
@@ -2397,8 +2436,9 @@ static void sleep_now(deep_t kind, bool back)
     rtc_gpio_hold_en(PIN_VBUS_SENSE);
 #endif
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
-    uint64_t mask = 0;
+    uint64_t mask = 0, closed = 0;
     for (int i = 0; i < 3 && BOARD_LID_WAKES_DEEP; i++) {
+        if (by_release && pin_low(face[i])) closed |= 1ULL << face[i];
         if (press_wake) {
             rtc_gpio_init(face[i]);
             rtc_gpio_set_direction(face[i], RTC_GPIO_MODE_INPUT_ONLY);
@@ -2410,7 +2450,20 @@ static void sleep_now(deep_t kind, bool back)
             rtc_gpio_isolate(face[i]);
         }
     }
-    if (mask) esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (ship && s_ship_next == SHIP_HOLD && !closed) s_ship_next = SHIP_DEAF;  // (let go just now)
+    if (ship && s_ship_next == SHIP_HOLD) mask = closed;
+    if (ship && s_ship_next >= SHIP_DEAF) mask = closed = 0;
+    if (mask & ~closed) esp_sleep_enable_ext1_wakeup_io(mask & ~closed, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (closed) esp_sleep_enable_ext1_wakeup_io(closed, ESP_EXT1_WAKEUP_ANY_HIGH);
+    if (ship && s_ship_next != SHIP_WAIT) {
+        int32_t left = (int32_t)(s_ship_until - lp_now_ms());
+        esp_sleep_enable_timer_wakeup((uint64_t)(left < 10 ? 10 : left > SHIP_HOLD_MS ? SHIP_HOLD_MS : left) * 1000);
+    }
+    s_lid_step = ship ? s_ship_next : SHIP_WAIT;
+    s_lid_closed = (uint32_t)closed;
+    s_lid_bounces = s_ship_bounces;
+    s_lid_until = s_ship_until;
+    s_lid_check = lid_seal();
     // The awake LED (IO23) keeps its level through deep sleep: off, or it stays lit (a few mA) all night.
 #if BOARD_HAS_STAT_LED
     gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(0));
@@ -2433,6 +2486,56 @@ static void sleep_now(deep_t kind, bool back)
     }
     lp_wdt_set(false);  // (it would cut the deep sleep short)
     esp_deep_sleep_start();
+}
+
+static void ship_sleep(ship_t step, uint32_t until, uint32_t bounces)
+{
+    s_ship_next = step;
+    s_ship_until = until;
+    s_ship_bounces = bounces;
+    sleep_now(DEEP_SHIP, true);
+}
+// A wake from shipping by the lid or a step's timer. Returns false for a new press, which goes on once the battery has
+// been read; true when it has been held for SHIP_HOLD_MS; and otherwise goes straight back to sleep.
+static bool ship_wake(void)
+{
+    uint32_t t = lp_now_ms(), until = s_lid_until, n = s_lid_bounces;
+    bool timer = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER, down = any_face_raw();
+    ship_t step = (ship_t)s_lid_step;
+    if (step == SHIP_HOLD && (timer || (int32_t)(until - t) <= 0)) {
+        if (down) return true;
+        ship_sleep(SHIP_WAIT, 0, 0);
+    }
+    if (step == SHIP_HOLD) {
+        if (down && n < SHIP_BOUNCES) ship_sleep(SHIP_HOLD, until, n + 1);
+        ship_sleep(down ? SHIP_NUMB : SHIP_DEAF, until, 0);
+    }
+    if (step == SHIP_DEAF && down) ship_sleep(SHIP_HOLD, t + SHIP_HOLD_MS, 0);  // (pressed again meanwhile: from now)
+    if (step >= SHIP_DEAF) ship_sleep(SHIP_WAIT, 0, 0);
+    if (s_lid_closed & (uint32_t)esp_sleep_get_ext1_wakeup_status()) ship_sleep(down ? SHIP_NUMB : SHIP_WAIT, t + SHIP_HOLD_MS, 0);
+    return false;
+}
+// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", each done within SHIP_STEP_MS or it's dark again.
+static void show_text(const char *a, const char *b)
+{
+    uint8_t seg[4];
+    display_text(seg, a);
+    display_set(0, seg, DISP_FULL);
+    display_text(seg, b);
+    display_set(1, seg, DISP_FULL);
+}
+static bool ship_handshake(void)
+{
+    periph_power(true);
+    show_text(" LEt", " gO ");
+    if (!lid_wait(false, SHIP_STEP_MS)) return false;
+    for (int left = SHIP_TAPS; left > 0; left--) {
+        char b[5] = "    ";
+        b[3] = (char)('0' + left);
+        show_text(" tAP", b);
+        if (!lid_wait(true, SHIP_STEP_MS) || !lid_wait(false, SHIP_STEP_MS)) return false;
+    }
+    return true;
 }
 
 // "bAtt" / "Lo" for 3 s at the lowest brightness, quietly, then deep sleep.
@@ -2582,7 +2685,8 @@ static void power_tick_on(uint32_t now)
             power_set(PWR_ON, now);
             return;
         }
-        if (s_face.state || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
+        // (Not for a lid still held from before the peek: stuck down, it mustn't keep it lit.)
+        if ((s_face.state && s_peek_hold) || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
         if ((int32_t)(now - s_batt_until) >= 0) {
             // Back to what it was left in: off, or deep sleep for shipping (or off with a low cell).
             power_set(PWR_OFF, now);
@@ -2707,10 +2811,21 @@ static void wake_init(void)
     esp_sleep_enable_gpio_wakeup();
 }
 
+static uint8_t s_release_armed;  // the WAKE_PINS (a bit each) that wake it on opening
 static void wake_rearm(void)
 {
-    for (int i = 0; i < 4; i++)
-        if (WAKE_PINS[i] >= 0 && gpio_get_level(WAKE_PINS[i])) gpio_intr_enable(WAKE_PINS[i]);
+    // Off, with the lid still held after its hold ran out (or from switching it off): the closed switches wake it on
+    // opening instead, so it can sleep meanwhile and the next press is noticed.
+    bool by_release = s_pwr == PWR_OFF && s_face.state && !s_off_press;
+    for (int i = 0; i < 4; i++) {
+        if (WAKE_PINS[i] < 0) continue;
+        bool open = gpio_get_level(WAKE_PINS[i]), high = !open && by_release && i <= IN_FACE3;
+        if (high != ((s_release_armed >> i) & 1)) {
+            gpio_wakeup_enable(WAKE_PINS[i], high ? GPIO_INTR_HIGH_LEVEL : GPIO_INTR_LOW_LEVEL);
+            s_release_armed ^= 1 << i;
+        }
+        if (open || high) gpio_intr_enable(WAKE_PINS[i]);
+    }
 #if BOARD_HAS_VBUS_SENSE
     gpio_wakeup_enable(PIN_VBUS_SENSE, gpio_get_level(PIN_VBUS_SENSE) ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
     gpio_intr_enable(PIN_VBUS_SENSE);
@@ -4651,6 +4766,7 @@ static void stay_awake_after_crash(void)
     ESP_LOGW(TAG, "crash (reset reason %d) with light sleep allowed while on: stay awake while on is set again", why);
 }
 
+static bool s_ship_held;  // woken from shipping, by a hold that lasted SHIP_HOLD_MS
 void app_main(void)
 {
     s_reset_reason = (uint8_t)esp_reset_reason();
@@ -4688,6 +4804,18 @@ void app_main(void)
         rtc_gpio_deinit((gpio_num_t)i);
     }
     power_pins_init();
+    inputs_init();
+    sense_init();
+    s_usb = sense_vbus_present();
+    if (s_lid_check != lid_seal() || s_lid_step > SHIP_NUMB) s_lid_step = s_lid_closed = 0, s_lid_check = lid_seal();
+    // Shipping, the lid or a step's timer: the steps of a hold go back to sleep in here, before anything else is
+    // loaded (no battery reading, not in the wake log). A new press goes on, once, for the reading; so does one that
+    // has been held long enough. With USB there, all of it goes the usual way.
+    if (from_deep && deep_kind_saved() == DEEP_SHIP && !on_usb()) {
+        esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+        uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
+        if (cause == ESP_SLEEP_WAKEUP_TIMER || (pins && !(pins & pin_bit(PIN_VBUS_SENSE)))) s_ship_held = ship_wake();
+    }
     mesh_time_init(s_reset_reason != ESP_RST_POWERON);
     ESP_LOGI(TAG, "capture button firmware, board " BOARD_NAME "; reset reason %d%s, boot %lu since power-on", s_reset_reason,
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
@@ -4752,9 +4880,6 @@ void app_main(void)
         if (s_cfg.led_level > BROWNOUT_CAP_LED) s_cfg.led_level = BROWNOUT_CAP_LED;
         ESP_LOGW(TAG, "brown-out reset: volume -6 dB and LEDs 50 %% for now");
     }
-    inputs_init();
-    sense_init();
-    s_usb = sense_vbus_present();
     {
         // A deep-sleep wake that isn't a lid press or USB (the battery check, or anything unexpected) goes
         // straight back, before the radio, the speaker or the LEDs are started: about a tenth of the
@@ -4763,13 +4888,14 @@ void app_main(void)
         // to.) Each wake is counted, with its cause, for the page.
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
-        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3));
+        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3)) & ~(uint64_t)s_lid_closed;
         bool usb_pin = pins & pin_bit(PIN_VBUS_SENSE);
         wake_record(!from_deep, cause == ESP_SLEEP_WAKEUP_TIMER ? WAKE_TIMER : press ? WAKE_LID : usb_pin ? WAKE_USB
                                 : cause == ESP_SLEEP_WAKEUP_EXT1 ? WAKE_EXT1_NONE : WAKE_OTHER);
         int kind = deep_kind_saved();
         wake_log_start(s_reset_reason, (uint8_t)cause, (uint8_t)pins, (uint8_t)((from_deep && kind >= 0 ? kind : 0xF) | s_intent << 4));
         if (from_deep && kind == DEEP_OVER) over_wake(usb_pin);  // (never returns)
+        if (s_ship_held) press = true;
         if (from_deep && kind >= 0) {
             // The level it slept at, so the hysteresis carries on (shipping: unknown). Then a reading (PWR_EN
             // is allowed in every level but overdischarge) and the level decides; only a press, or USB
@@ -4782,6 +4908,11 @@ void app_main(void)
             ESP_LOGI(TAG, "%s sleep: battery %d mV (%s), wake %lu", DEEP_NAME[kind], s_batt_mv, BATT_LEVEL_NAME[l], (unsigned long)s_wakes);
             if (l == BATT_DEAD && !press) sleep_now(DEEP_DEAD, true);  // (dead with a press: "bAtt Lo", below)
             if (!press && !appeared) sleep_now(kind == DEEP_DEAD ? DEEP_LOW : (deep_t)kind, true);
+            if (press && !s_ship_held && l < BATT_DEAD) {
+                // Shipping: a new press, so asleep again for the hold. Low: the hold is waited out here, dark, as in off.
+                if (kind == DEEP_SHIP) ship_sleep(any_face_raw() ? SHIP_HOLD : SHIP_DEAF, lp_now_ms() + SHIP_HOLD_MS, 0);
+                if (lid_wait(false, OFF_PEEK_HOLD_MS)) sleep_now(DEEP_LOW, true);
+            }
         }
     }
     sounds_init();
@@ -4828,7 +4959,7 @@ void app_main(void)
         if (kind < 0) kind = s_intent == INTENT_SHIP ? DEEP_SHIP : s_intent == INTENT_ON ? DEEP_DEAD : DEEP_LOW;
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
-        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3));
+        bool press = s_ship_held || (pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3)) & ~(uint64_t)s_lid_closed);
         // On USB out of a battery sleep: charging, so back as it was (auto-off, or off after a peek).
         bool plugged = on_usb() && ((pins & pin_bit(PIN_VBUS_SENSE)) || kind != DEEP_SHIP);
         ESP_LOGI(TAG, "%s sleep, woken by %s", DEEP_NAME[kind],
@@ -4840,8 +4971,17 @@ void app_main(void)
         diag_ev(DEV_COME, 0, DIAG_COME_DEEP | (uint16_t)(press | plugged << 1) << 8);
         if (plugged && kind != DEEP_SHIP && s_intent == INTENT_ON) power_set(PWR_AUTO, last);
         else if (plugged) power_set(PWR_PEEK, last);
-        else if (press) power_set(PWR_PEEK, last);  // (from dead too, once a reading is back above dead)
+        else if (s_ship_held) {
+            if (!ship_handshake()) deep_sleep(DEEP_SHIP);
+            rec_user_on();
+            last = now_ms();
+            power_set(PWR_ON, last);
+        } else if (press) power_set(PWR_PEEK, last);  // (from dead too, once a reading is back above dead)
         else deep_sleep((deep_t)kind);  // the battery check (still not overdischarged), or USB gone
+        if (s_pwr == PWR_PEEK && any_face_raw()) {  // the hold that woke it, still going: not a press of the peek's
+            s_face.state = true;
+            s_face.press_ms = s_face.last_active_ms = now_ms();
+        }
     } else {
         bool coming_on = restored >= 0 ? restored != PWR_OFF : new_firmware || s_intent == INTENT_ON;
         if (rec_blocked()) coming_on = false;  // third radio fault in a run: off (the low sleep), no radio
@@ -4909,6 +5049,8 @@ void app_main(void)
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
         }
+        // (off, the lid pressed: its hold is timed here; held on after that, once more to arm its release, see wake_rearm)
+        if (s_pwr == PWR_OFF && s_face.state && (s_off_press || !s_release_armed || !any_face_raw())) period = 20;
         if (s_pwr != PWR_OFF) {  // (ranging's next step: its turns keep time)
             int32_t w = ftm_wake_in(mesh_net_ms64());
             if (w >= 0 && (uint32_t)w < period) period = w < 1 ? 1 : (uint32_t)w;
@@ -4975,10 +5117,15 @@ void app_main(void)
                 rec_user_on();
                 power_set(PWR_ON, now);
             }
-        } else if (fe > 0 && s_pwr == PWR_OFF) power_set(PWR_PEEK, now);
+        } else if (fe > 0 && s_pwr == PWR_OFF) s_off_press = true;
         else if (fe > 0 && s_pwr == PWR_AUTO) {  // a tap: straight back, still ticking
             rec_user_on();
             power_set(PWR_ON, now);
+        }
+        if (s_pwr != PWR_OFF || !s_face.state) s_off_press = false;
+        if (s_off_press && input_held_ms(&s_face) >= OFF_PEEK_HOLD_MS) {
+            s_off_press = false;
+            power_set(PWR_PEEK, now);
         }
         if (s_pwr == PWR_ON && pwr_before == PWR_ON) {
             if (fe > 0) {
