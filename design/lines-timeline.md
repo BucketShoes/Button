@@ -60,7 +60,7 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
   time). The ones whose hold-resets land within ±1 s of each other form a new line, numbered in node-id order;
   the admins put them on the field by the number each shows.
 - **A hold-reset alone** leaves its line.
-- **On joining:** "LinE" / "1  3" (line 1, 3rd) for 20 s, in the line's colour. A quadruple tap shows it again.
+- **On joining:** "LinE" / "A  3" (line A, 3rd) for 20 s, in the line's colours. A quadruple tap shows it again.
 - **A check of the order:** a sweep down the line, repeated for 20 s.
 
 ### Page

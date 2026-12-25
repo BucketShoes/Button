@@ -362,7 +362,7 @@
     if (!B || p === null) return;
     if (!net.up().length) return alert("Not connected to any button.");
     const blocked = [], unknown = [], plan = [];
-    const lkey = l => l ? [l.id, l.type, l.ends, l.retake, l.advance, ...l.members].join() : "";
+    const lkey = l => l ? [l.id, l.type, l.pdx, l.ends, l.retake, l.advance, ...l.members].join() : "";
     for (const r of B.rows) {
       const s = stateAt(r.r, p);
       if (!s) { unknown.push(r.name); continue; }

@@ -112,7 +112,6 @@ static const rgb_t WHITE = {255, 255, 255};
 // Uncaptured: a pale mint green, unlike any team colour and unlike the white used for counts.
 static const rgb_t UNCAPTURED_COLOUR = {70, 255, 128}; //blue over 128 so its cyan at 2% brightness with rounding
 static const rgb_t RED = {255, 0, 0};
-static const rgb_t GREEN = {0, 255, 0};
 
 // Ring positions in clockwise order from north (chain indices).
 static const int RING_CW[6] = {3 /*N*/, 2 /*NE*/, 7 /*SE*/, 6 /*S*/, 5 /*SW*/, 4 /*NW*/};
@@ -185,9 +184,19 @@ static void play(sound_t s)
 {
     for (int i = 0; i < s.count; i++) audio_play(s.v[i].slot, s.v[i].notes, s.v[i].n);
 }
-static void start_build(uint32_t ms) { play(sounds_build(s_cfg.sound_set, ms)); }  // ends at the capture
+static void build_tempo(float rate)
+{
+    audio_set_tempo(SLOT_BUILD, rate);
+    audio_set_tempo(SLOT_BUILD2, rate);
+}
+static void start_build(uint32_t ms)  // ends at the capture
+{
+    build_tempo(1);
+    play(sounds_build(s_cfg.sound_set, ms));
+}
 static void stop_build(void)
 {
+    build_tempo(1);
     audio_stop(SLOT_BUILD);
     audio_stop(SLOT_BUILD2);
 }
@@ -368,8 +377,13 @@ static rgb_t team_colour(int t)
 {
     return (rgb_t){s_gamma[s_cfg.colour[t][0]], s_gamma[s_cfg.colour[t][1]], s_gamma[s_cfg.colour[t][2]]};
 }
-static uint32_t hold_capture_ms(void) { return s_cfg.hold_ms; }
-static uint32_t hold_count_ms(void) { return s_cfg.hold_ms + s_hold_shift; }  // the count to the pause starts
+// A hold in a line that waits for the one beside it (LINE_PDX_NEVER) builds up more slowly: how far it has got, as ms of
+// a normal hold, and how much later than usual it captured (or was locked out), which moves the later stages too.
+static bool s_hold_slow;
+static float s_hold_prog, s_hold_rate;
+static uint32_t s_hold_prog_at, s_hold_late;
+static uint32_t hold_capture_ms(void) { return s_cfg.hold_ms + s_hold_late; }
+static uint32_t hold_count_ms(void) { return hold_capture_ms() + s_hold_shift; }  // the count to the pause starts
 static uint32_t hold_pause_ms(void) { return hold_count_ms() + PAUSE_EXTRA_MS; }
 static uint32_t hold_reset_ms(void) { return hold_count_ms() + RESET_EXTRA_MS; }
 static uint32_t hold_off_ms(void) { return hold_count_ms() + OFF_EXTRA_MS; }
@@ -424,7 +438,7 @@ typedef struct __attribute__((packed)) {
     uint16_t id;         // 0 = not in a line
     uint8_t index;       // 1..n: where this button is in members (worked out from them)
     uint8_t n;
-    uint8_t type;        // LINE_TUG, LINE_FORGE
+    uint8_t type;        // bits 0-3 LINE_TUG, LINE_FORGE; bits 4-5 LINE_PDX_* (from 2026-12-25; 0 before)
     uint8_t ends;        // low nibble: the team beyond index 1 (0 none, 1, 2); high nibble: beyond index n
     uint16_t retake_s;   // a node just captured can't be taken back for this long
     uint16_t advance_s;  // a node can't be taken for this long after the neighbour that opens it was captured
@@ -434,6 +448,11 @@ typedef struct __attribute__((packed)) {
     uint16_t members[LINE_MEMBERS];  // node ids, in order
 } line_t;
 enum { LINE_TUG = 0, LINE_FORGE = 1 };
+// Two neighbours held at once, each coming from the other (a paradox if both capture): what a hold does when the
+// other one gets there first. NEVER: hearing of a hold beside it that will finish before it, it waits for that one's
+// result, its build-up slowed down meanwhile, so only one of them captures as long as events take less than a hold to
+// arrive. HEARD: it stops when it hears the other has captured. ALLOW: a hold that could capture when it was pressed does.
+enum { LINE_PDX_NEVER = 0, LINE_PDX_HEARD = 1, LINE_PDX_ALLOW = 2 };
 #define LINE_RETAKE_S      3      // defaults
 #define LINE_ADVANCE_S     5
 #define LINE_JOIN_SHOW_MS  15000  // "LinE" on joining, with the sweep down the line
@@ -446,9 +465,10 @@ static line_t s_line;
 static uint32_t s_owned_since;  // local ms the owner changed, moved on while not running (game time; sent as
                                 // network ms; 0 = unknown: no lockout)
 static int s_owned_last = -2;
-static uint32_t s_line_show_until, s_need_until, s_denied_flash_until;
+static uint32_t s_line_show_until, s_line_sweep_until, s_need_until, s_denied_flash_until;
 static int s_need;              // the node to take first, after a denied press (-1: none)
 static bool s_denied;           // this press can't capture (a line's rule)
+static bool s_line_soon[2];    // per team: in the last LINE_SOON_MS of a count
 static int s_line_seen[2] = {-1, -1};  // per team: 0 can't take it, 1 counting down, 2 can (-1 not yet looked)
 static uint32_t net_now(void) { return (uint32_t)mesh_net_ms64(); }
 // Network time only says when, as how long before now; it jumps when it syncs. So what a button keeps track
@@ -470,13 +490,43 @@ static bool in_line(void) { return s_line.id && s_line.n && s_line.index >= 1 &&
 static bool line_showing(uint32_t now) { return (int32_t)(s_line_show_until - now) > 0; }
 static bool need_showing(uint32_t now) { return (int32_t)(s_need_until - now) > 0; }
 
-// A line's identity colour and number (1-6) both come from its id, so they're the same on every button.
+// A line's identity: a letter and one or two colours, both from its id, so they're the same on every button (and
+// in the page: docs/index.html, LINE_KINDS). The letters are the ones that read well on 7 segments; the colours are
+// six, alone or in pairs that can be told apart (not red with orange, nor blue with cyan). A pair has no order: there's
+// no blue and red as well as red and blue. The single colours are on the letters they start with (L: light).
 // LED values as sent (no gamma), picked for these LEDs: green far brighter than red and blue, blue
 // towards cyan; nothing near the team purple and yellow, and no pink (it looks white).
-#define LINE_NUMBERS 6
-static const rgb_t LINE_COLOURS[LINE_NUMBERS] = {{255, 0, 0}, {255, 24, 0}, {0, 110, 0}, {0, 0, 255}, {255, 140, 200}, {0, 90, 255}};
-static int line_number(uint16_t id) { return id % LINE_NUMBERS + 1; }
-static rgb_t line_colour(uint16_t id) { return LINE_COLOURS[id % LINE_NUMBERS]; }
+#define L_RED    {255, 0, 0}
+#define L_ORANGE {255, 24, 0}
+#define L_GREEN  {0, 110, 0}
+#define L_CYAN   {0, 110, 130}
+#define L_BLUE   {0, 0, 255}
+#define L_WHITE  {255, 140, 200}
+#define LINE_KINDS 19
+typedef struct {
+    char letter;
+    rgb_t c[2];  // the same twice for a single colour
+} line_kind_t;
+static const line_kind_t LINE_KIND[LINE_KINDS] = {
+    {'A', {L_RED, L_BLUE}},     {'b', {L_BLUE, L_BLUE}},     {'c', {L_CYAN, L_CYAN}},   {'d', {L_RED, L_GREEN}},
+    {'E', {L_RED, L_CYAN}},     {'F', {L_RED, L_WHITE}},     {'G', {L_GREEN, L_GREEN}}, {'h', {L_ORANGE, L_BLUE}},
+    {'i', {L_ORANGE, L_GREEN}}, {'J', {L_ORANGE, L_CYAN}},   {'L', {L_WHITE, L_WHITE}}, {'n', {L_ORANGE, L_WHITE}},
+    {'o', {L_ORANGE, L_ORANGE}}, {'P', {L_BLUE, L_GREEN}},   {'Q', {L_BLUE, L_WHITE}},  {'r', {L_RED, L_RED}},
+    {'t', {L_GREEN, L_CYAN}},   {'U', {L_GREEN, L_WHITE}},   {'Y', {L_CYAN, L_WHITE}},
+};
+// Which one: murmur3's finaliser over the id (the id alone, mod the count, kept giving the same few).
+static int line_kind(uint16_t id)
+{
+    uint32_t x = id;
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return (int)(x % LINE_KINDS);
+}
+static char line_letter(uint16_t id) { return LINE_KIND[line_kind(id)].letter; }
+static rgb_t line_colour(uint16_t id, int half) { return LINE_KIND[line_kind(id)].c[half]; }  // half 0 or 1
 static uint16_t line_id_of(const uint16_t *ids, int n)
 {
     uint16_t id = (uint16_t)esp_rom_crc32_le(0x4C696E65u, (const uint8_t *)ids, (uint32_t)(n * sizeof ids[0]));
@@ -514,6 +564,7 @@ typedef struct {
     int8_t press_team;    // that press: the team it's for, and whether it can capture (no line, game pause or win
     bool press_no;        // in the way, then or since)
     uint32_t stage_ms;    // local ms its latest stage came in
+    uint16_t hold_ms;     // its hold to capture (its settings; 0: not known)
     // The hold this button's forming is about (while s_form.on: its latest press from before this button let go;
     // later presses, captures in the game, don't change it).
     int64_t ep_t;
@@ -580,6 +631,18 @@ static int peer_taking(const peer_t *p)
     return now_ms() - p->stage_ms < HOLD_TAKEN_MS ? p->press_team : -1;
 }
 
+// The team a button being held will capture for before my_end (network ms, this button's own hold; equal: the lower id
+// first), or -1. Both ends work it out from the same two press events, so they agree on who's first. *end: when. Given up
+// on LINE_WAIT_MS after that with nothing heard.
+#define LINE_WAIT_MS 3000
+static int peer_will_take(const peer_t *p, int64_t my_end, int64_t *end)
+{
+    if (p->hold != HOLD_HELD || p->stage != HS_BUILD || p->press_no) return -1;
+    *end = p->press_t + (p->hold_ms ? p->hold_ms : s_cfg.hold_ms);
+    if (*end > my_end || (*end == my_end && p->id > mesh_id()) || mesh_net_ms64() >= *end + LINE_WAIT_MS) return -1;
+    return p->press_team;
+}
+
 typedef struct {
     bool found, since_known;
     int owner;
@@ -616,7 +679,7 @@ static int line_need(int team);
 static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
 {
     line_rule_t r = {false, 0, -1};
-    if (s_owner == team || (s_line.type == LINE_FORGE && s_owner >= 0)) return r;
+    if (s_owner == team || ((s_line.type & 15) == LINE_FORGE && s_owner >= 0)) return r;
     int32_t wait = INT32_MAX;
     for (int side = -1; side <= 1; side += 2) {
         int idx = s_line.index + side;
@@ -646,22 +709,31 @@ static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
 // A hold that could capture when it was pressed: has a neighbour's capture since taken away what let it? Only whether
 // team still owns a node beside this one, not the counts: a press is allowed at the end of a count, and the clocks
 // agreeing better a moment later mustn't take it back. A neighbour still held past its capture point counts as
-// captured already, though its capture event only comes when it's let go.
-static bool line_locked_out(int team)
+// captured already, though its capture event only comes when it's let go. MAYBE (with my_end, LINE_PDX_NEVER): it will
+// have, if the holds beside it that finish before my_end do capture; *until (network ms): how long to wait for them.
+enum { LOST_NO, LOST_MAYBE, LOST_YES };
+static int line_lost(int team, int64_t my_end, int64_t *until)
 {
+    bool maybe = false;
+    *until = 0;
     for (int side = -1; side <= 1; side += 2) {
         int idx = s_line.index + side;
         if (idx < 1 || idx > s_line.n) {
-            if (line_end_team(side) == team) return false;
+            if (line_end_team(side) == team) return LOST_NO;
             continue;
         }
         line_node_t nd = line_node(idx);
-        if (!nd.found) return false;  // (never heard from: doesn't block)
+        if (!nd.found) return LOST_NO;  // (never heard from: doesn't block)
         const peer_t *p = peer_find(s_line.members[idx - 1]);
         int taking = p ? peer_taking(p) : -1;
-        if ((taking >= 0 ? taking : nd.owner) == team) return false;
+        if ((taking >= 0 ? taking : nd.owner) != team) continue;
+        int64_t end;
+        int will = p && my_end ? peer_will_take(p, my_end, &end) : -1;
+        if (will < 0 || will == team) return LOST_NO;
+        maybe = true;
+        if (end + LINE_WAIT_MS > *until) *until = end + LINE_WAIT_MS;
     }
-    return true;
+    return maybe ? LOST_MAYBE : LOST_YES;
 }
 // The node team has to take first to get to this one: the next one towards its end (-1: it has no end).
 static int line_need(int team)
@@ -715,9 +787,9 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
         s_owned_since = 0;
     }
     s_line_seen[0] = s_line_seen[1] = -1;  // (no alert or bell for what a reorganising changed)
-    if (moved) s_line_show_until = now + LINE_JOIN_SHOW_MS;
+    if (moved) s_line_show_until = s_line_sweep_until = now + LINE_JOIN_SHOW_MS;
     tl_snapshot(SNAP_LINE);
-    ESP_LOGI(TAG, "line %u (%04X): %d of %d, owner team %d", line_number(s_line.id), s_line.id, s_line.index, s_line.n, s_owner + 1);
+    ESP_LOGI(TAG, "line %c (%04X): %d of %d, owner team %d", line_letter(s_line.id), s_line.id, s_line.index, s_line.n, s_owner + 1);
     return true;
 }
 static void line_leave(uint32_t now)
@@ -733,7 +805,13 @@ static void line_leave(uint32_t now)
 
 // A neighbour's capture that opens this button (or starts its count): a brief alert, since this one
 // played nothing; the count running out: a bell. Its own capture has its own sounds.
-static void line_sounds(uint32_t now)
+// The same moments wake it from auto-off and keep it on (as a press does): opened by a neighbour, a count's last
+// LINE_SOON_MS, and the count running out. Once each, not for as long as they last, so a line that's been left
+// stopped doesn't keep its buttons on.
+#define LINE_SOON_MS 61000
+static void activity(uint32_t now);
+static void line_wake(uint32_t now);
+static void line_watch(uint32_t now)
 {
     static uint32_t next;
     if ((int32_t)(now - next) < 0) return;
@@ -745,6 +823,9 @@ static void line_sounds(uint32_t now)
         int st = !r.enabled ? 0 : r.wait_ms > 0 ? 1 : 2;
         int was = s_line_seen[t];
         s_line_seen[t] = st;
+        bool soon = st == 1 && r.wait_ms <= LINE_SOON_MS;
+        if (was >= 0 && !own && ((soon && !s_line_soon[t]) || (st > was && st > 0))) line_wake(now);
+        s_line_soon[t] = soon;
         if (was < 0 || st == was || own) continue;
         if (was == 0) play(sounds_line_alert(s_cfg.sound_set));
         else if (was == 1 && st == 2) play(sounds_line_open(s_cfg.sound_set));
@@ -843,14 +924,14 @@ static void form_update(uint32_t now)
     }
     if (!s_form.proposed) {
         // The id from the members (every one of them works out the same if they saw the same), stepped on past any
-        // line number used by a button outside this group, so two lines in one network don't share a number.
+        // line letter used by a button outside this group, so two lines in one network don't share a letter.
         uint16_t id = line_id_of(g, n);
-        bool used[LINE_NUMBERS] = {false};
+        bool used[LINE_KINDS] = {false};
         for (int i = 0; i < PEERS_MAX; i++) {
             const peer_t *p = &s_peers[i];
-            if (p->id && !p->admin && p->line_id && !id_in(p->id, g, n)) used[line_number(p->line_id) - 1] = true;
+            if (p->id && !p->admin && p->line_id && !id_in(p->id, g, n)) used[line_kind(p->line_id)] = true;
         }
-        for (int k = 0; k < LINE_NUMBERS && used[line_number(id) - 1]; k++) id = (uint16_t)(id + 1) ? (uint16_t)(id + 1) : 1;
+        for (int k = 0; k < 500 && used[line_kind(id)]; k++) id = (uint16_t)(id + 1) ? (uint16_t)(id + 1) : 1;
         s_form.proposed = true;
         tl_propose(id, g, n);  // (into this button's own entry too)
     }
@@ -1014,7 +1095,11 @@ static void on_face_press(uint32_t now)
     s_hold_stage = HS_BUILD;
     s_hold_last_sec = 0;
     s_build_started = false;
-    s_hold_shift = 0;
+    s_hold_shift = s_hold_late = 0;
+    s_hold_slow = false;
+    s_hold_prog = 0;
+    s_hold_prog_at = 0;
+    s_hold_rate = 1;
     s_hold_gp = s_game_paused;
     s_off_warn_started = false;
 
@@ -1083,26 +1168,50 @@ static void on_face_release(uint32_t held)
     ESP_LOGI(TAG, "face release after %lu ms (taps %d)", (unsigned long)held, s_taps);
 }
 
+// While a hold builds up in a line: true if a neighbour's capture has locked it out. Waiting for the result of a hold
+// beside it that finishes first, it slows down so as to finish when it would give up on it; once it's heard that that one
+// was let go, it catches up to its usual time, or captures at once if that's past.
+static bool hold_locked_out(uint32_t held)
+{
+    const uint32_t h1 = s_cfg.hold_ms;
+    s_hold_prog = s_hold_slow ? s_hold_prog + (held - s_hold_prog_at) * s_hold_rate : held;
+    s_hold_prog_at = held;
+    int pdx = s_line.type >> 4 & 3;
+    if (!in_line() || s_hold_target == s_owner || pdx == LINE_PDX_ALLOW) return false;
+    const peer_t *me = peer_find(mesh_id());
+    int64_t until, my_end = pdx == LINE_PDX_NEVER && me && me->hold == HOLD_HELD ? me->press_t + h1 : 0;
+    int lost = line_lost(s_hold_target, my_end, &until);
+    if (lost == LOST_YES) return true;
+    if (lost == LOST_NO && !s_hold_slow) return false;
+    s_hold_slow = true;
+    float left = h1 - s_hold_prog, ms = held < h1 ? h1 - held : 0;
+    if (lost == LOST_MAYBE && until - mesh_net_ms64() > ms) ms = until - mesh_net_ms64();
+    if (left <= 0 || ms < 1) s_hold_prog = h1;
+    else {
+        float r = left / ms;
+        if (fabsf(r - s_hold_rate) > 0.02f * s_hold_rate) build_tempo(s_hold_rate = r);
+    }
+    return false;
+}
+
 static void game_tick(uint32_t now, uint32_t dt);
 static void hold_progress(uint32_t now, uint32_t held)
 {
-    const uint32_t h1 = hold_capture_ms(), h2 = hold_pause_ms(), h3 = hold_reset_ms();
     const bool won = s_winner >= 0;
 
     // The build-up into the capture (the sound set's), made for the whole hold time, so it
     // means the same thing at 3 s or 20 s.
     if (s_hold_stage == HS_BUILD && !won && !s_hold_gp && !s_denied && !s_build_started) {
         s_build_started = true;
-        uint32_t ms = h1 > held ? h1 - held : 1;
+        uint32_t ms = s_cfg.hold_ms > held ? s_cfg.hold_ms - held : 1;
         start_build(ms);
     }
 
     // In a line, a neighbour captured while this one was being held, and that was what the team was coming from: the
-    // let-down, and no capture (from here on it's a denied press). Two captures too close together for either to have
-    // heard of the other still both count.
-    if (s_hold_stage == HS_BUILD && held < h1 && s_build_started && !s_denied && !won && in_line() &&
-        s_hold_target != s_owner && line_locked_out(s_hold_target)) {
+    // let-down, and no capture (from here on it's a denied press).
+    if (s_hold_stage == HS_BUILD && s_build_started && !s_denied && !won && hold_locked_out(held)) {
         s_denied = true;
+        s_hold_late = held > s_cfg.hold_ms ? held - s_cfg.hold_ms : 0;
         s_denied_flash_until = now + DENIED_FLASH_MS;
         s_need = line_need(s_hold_target);
         s_need_until = now + NEED_SHOW_MS;
@@ -1113,7 +1222,8 @@ static void hold_progress(uint32_t now, uint32_t held)
         ESP_LOGI(TAG, "locked out at %lu ms: a neighbour was captured", (unsigned long)held);
     }
 
-    if (s_hold_stage == HS_BUILD && held >= h1) {
+    if (s_hold_stage == HS_BUILD && (s_hold_slow && !s_denied ? s_hold_prog >= s_cfg.hold_ms : held >= hold_capture_ms())) {
+        if (s_hold_slow && held > s_cfg.hold_ms) s_hold_late = held - s_cfg.hold_ms;
         s_hold_stage = HS_CAPTURED;
         tl_stage();
         if (!s_denied) stop_build();
@@ -1146,6 +1256,7 @@ static void hold_progress(uint32_t now, uint32_t held)
             ESP_LOGI(TAG, "CAPTURED by team %d", team + 1);
         }
     }
+    const uint32_t h1 = hold_capture_ms(), h2 = hold_pause_ms(), h3 = hold_reset_ms();  // (as it turned out)
     if (s_hold_stage == HS_CAPTURED && held >= h2) {
         s_hold_stage = HS_PAUSED;
         if (s_hold_gp && !won) {
@@ -1256,6 +1367,7 @@ static void game_tick(uint32_t now, uint32_t dt)
     if (!s_face.state && s_taps > 0 && now - s_last_tap_ms > TAP_GAP_MS) {
         // The latest tap code is what shows; 1, 2 or 5+ taps (someone trying again) put it back to normal.
         if (s_taps == 4) {
+            s_line_sweep_until = now;
             s_line_show_until = now + LINE_TAP_SHOW_MS;  // "LinE" and its place in it (or "--")
             s_batt_until = s_need_until = 0;
         } else if (s_taps == 3) {
@@ -2442,6 +2554,15 @@ static void power_set(pwr_t to, uint32_t now)
     wake_log_went(to == PWR_ON ? WENT_ON : to == PWR_PEEK ? WENT_PEEK : to == PWR_OFF ? WENT_OFF : WENT_AUTO);
 }
 
+static void line_wake(uint32_t now)
+{
+    if (s_pwr == PWR_AUTO) {
+        ESP_LOGI(TAG, "auto-off: the line, back on");
+        power_set(PWR_ON, now);
+    }
+    activity(now);
+}
+
 static uint32_t auto_off_ms(void)
 {
     uint32_t ms = s_cfg.auto_off_min ? s_cfg.auto_off_min * 60000u : 0;
@@ -2847,7 +2968,7 @@ static void tl_confirm(void)
     b[2] = s_line.n;
     for (int k = 0; k < s_line.n; k++) wr16le(b + 3 + 2 * k, s_line.members[k]);
     tl_put(EV_CONFIRM, b, (uint8_t)(3 + 2 * s_line.n));
-    ESP_LOGI(TAG, "line %u confirmed: %d members", line_number(s_line.id), s_line.n);
+    ESP_LOGI(TAG, "line %c confirmed: %d members", line_letter(s_line.id), s_line.n);
 }
 
 // Status, logged when it changes: USB, dimmed, half the LEDs, the low battery warning, the phones and the links
@@ -3138,6 +3259,8 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode; the radio schedule from 11)
         if (n >= offsetof(config_t, ftm_offset_cm) + 2 && pl[0] >= 7)
             ftm_peer_offset(origin, (int16_t)rd_u16(pl + offsetof(config_t, ftm_offset_cm)));
+        if (n >= offsetof(config_t, hold_ms) + 2 && pl[0] >= 5 && pl[0] <= CONFIG_VERSION)
+            p->hold_ms = rd_u16(pl + offsetof(config_t, hold_ms));
         if (pl[0] >= 11 && n >= sizeof(config_t)) {
             config_t c;
             memcpy(&c, pl, sizeof c);
@@ -3537,7 +3660,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             l.advance_s = rd_u16(d + 7);
             int m = d[9], owner = -1;
             if (m > LINE_MEMBERS) m = LINE_MEMBERS;
-            if (10 + 3 * m > n || l.type > LINE_FORGE) break;
+            if (10 + 3 * m > n || (l.type & 15) > LINE_FORGE || l.type >> 4 > LINE_PDX_ALLOW) break;
             for (int k = 0; k < m; k++) {
                 l.members[k] = rd_u16(d + 10 + 3 * k);
                 if (l.members[k] == mesh_id()) owner = (int8_t)d[12 + 3 * k];  // -1 as is, 0 / 1 a team, 2 uncaptured
@@ -3854,8 +3977,10 @@ static void render_displays(uint32_t now)
 {
     dist_t dist[2];
     if (distance_mode()) distances(dist, now);
+    uint8_t segs[2][4] = {{0}};
+    int brights[2];
     for (int t = 0; t < 2; t++) {
-        uint8_t seg[4] = {0};
+        uint8_t *seg = segs[t];
         int bright = 0;
         bool lid_off = s_pwr == PWR_ON && s_face.state && s_hold_stage == HS_RESET &&
                        input_held_ms(&s_face) >= hold_off_warn_ms();
@@ -3863,7 +3988,7 @@ static void render_displays(uint32_t now)
             display_text(seg, t == 0 ? "HoLd" : " oFF");
             bright = DISP_FULL;
         } else if (identifying(now)) {
-            memset(seg, 0xFF, sizeof seg);
+            memset(seg, 0xFF, sizeof segs[t]);
             bright = ident_lit(now) ? DISP_FULL : 0;
         } else if (batt_showing(now)) {
             if (t == 0) {
@@ -3885,7 +4010,7 @@ static void render_displays(uint32_t now)
                 display_text(seg, "LinE");
             } else if (in_line()) {
                 char b[8];
-                snprintf(b, sizeof b, "%d%3d", line_number(s_line.id), s_line.index % 100);
+                snprintf(b, sizeof b, "%c%3d", line_letter(s_line.id), s_line.index % 100);
                 display_text(seg, b);
             } else {
                 display_text(seg, "  --");
@@ -3960,8 +4085,14 @@ static void render_displays(uint32_t now)
                 }
             }
         }
-        if (capture_dark()) memset(seg, 0, sizeof seg);
-        display_set(t, seg, identifying(now) ? bright : disp_level(bright));
+        if (capture_dark()) memset(seg, 0, sizeof segs[t]);
+        brights[t] = bright;
+    }
+    // While the lid is pressed, the brighter of the two (the team it's for) is at full, whatever the setting.
+    bool press = s_face.state && s_pwr == PWR_ON && !identifying(now) && brights[0] != brights[1];
+    for (int t = 0; t < 2; t++) {
+        int b = brights[t];
+        display_set(t, segs[t], identifying(now) || (press && b > brights[1 - t]) ? b : disp_level(b));
     }
 }
 
@@ -4011,6 +4142,7 @@ static void render_leds(uint32_t now)
 {
     rgb_t frame[LED_COUNT] = {0};
     rgb_t ring[6] = {0};  // clockwise from north
+    bool ring_line = false, centre_line = false;  // in a line's colours: full brightness, whatever the setting
 
     // The team LEDs: medium, but while a capture builds as bright as the ring's lit LEDs.
     int centre = capture_building() ? 255 : CENTRE_LEVEL;
@@ -4056,7 +4188,7 @@ static void render_leds(uint32_t now)
         } else if (s_hold_stage == HS_BUILD) {
             rgb_t c = s_hold_target >= 0 ? team_colour(s_hold_target) : WHITE;
             int cl = capture_level();  // (dim is absolute: relative to the overall level here)
-            ring_fill(ring, c, 255, held, h1, (FILL_DIM_ABS * 255 + cl / 2) / cl);
+            ring_fill(ring, c, 255, s_hold_slow ? (uint32_t)s_hold_prog : held, h1, (FILL_DIM_ABS * 255 + cl / 2) / cl);
         } else if (s_hold_stage == HS_CAPTURED) {
             uint32_t c0 = hold_count_ms();  // (until then the call plays over the normal display)
             if (held >= c0) ring_fill(ring, WHITE, 70, held - c0, h2 - c0, 0);
@@ -4072,31 +4204,32 @@ static void render_leds(uint32_t now)
         }
     }
 
-    // Holding together with other buttons (towards forming a line): all flash one colour on a shared beat.
+    // Holding together with other buttons (towards forming a line): all flash one line's colours on a shared beat.
     if (s_face.state && s_hold_stage >= HS_PAUSED && s_hold_stage <= HS_RESET && s_radio) {
         uint16_t ids[PEERS_MAX];
         int n = form_group(ids, true);
         if (n >= 2) {
-            rgb_t c = line_colour(line_id_of(ids, n));
+            uint16_t id = line_id_of(ids, n);
             bool on = !((net_now() / 250) & 1);
-            for (int i = 0; i < 6; i++) ring[i] = on ? c : (rgb_t){0};
+            for (int i = 0; i < 6; i++) ring[i] = on ? line_colour(id, i / 3) : (rgb_t){0};
+            ring_line = true;
         }
     }
     if ((int32_t)(s_denied_flash_until - now) > 0)
         for (int i = 0; i < 6; i++) ring[i] = rgb_scale(RED, 120);
-    // "LinE": a sweep down the line in its colour, each button lit in turn (checks the order at a glance).
+    // "LinE": the line's colours on the two centre LEDs. On joining, also a sweep down the line on the ring, each
+    // button lit in turn (checks the order at a glance); from four taps, the ring stays as it is, dimmed.
     if (line_showing(now) && in_line()) {
-        rgb_t c = line_colour(s_line.id);
+        bool sweep = (int32_t)(s_line_sweep_until - now) > 0;
         bool lit = (net_now() / 150) % s_line.n == (uint32_t)(s_line.index - 1);
-        for (int i = 0; i < 6; i++) ring[i] = rgb_scale(c, lit ? 255 : 30);
+        for (int i = 0; i < 6; i++) ring[i] = sweep ? rgb_scale(line_colour(s_line.id, i / 3), lit ? 255 : 30) : rgb_scale(ring[i], 64);
+        ring_line = sweep;
+        frame[LED_IDX_TEAM1] = line_colour(s_line.id, 0);
+        frame[LED_IDX_TEAM2] = line_colour(s_line.id, 1);
+        centre_line = true;
     }
-
-    // Battery gauge: green fill by estimated percent (at least one LED).
-    if (batt_showing(now)) {
-        int n = (batt_percent(batt_now_mv()) * 6 + 50) / 100;
-        if (n < 1) n = 1;
-        for (int i = 0; i < 6; i++) ring[i] = (i < n) ? rgb_scale(GREEN, 120) : (rgb_t){0};
-    }
+    // Peeking (off, showing the battery): the ring is dark, as it isn't in the game. On, the battery is only on the displays.
+    if (s_pwr == PWR_PEEK) memset(ring, 0, sizeof ring);
     // Peek: holding fills the ring white towards power-on.
     if (s_pwr == PWR_PEEK && s_face.state && s_peek_hold) {
         ring_fill(ring, WHITE, 160, input_held_ms(&s_face), POWER_ON_HOLD_MS, 0);
@@ -4104,6 +4237,7 @@ static void render_leds(uint32_t now)
     if (identifying(now)) {
         for (int i = 0; i < 6; i++) ring[i] = ident_lit(now) ? WHITE : (rgb_t){0};
     }
+    if ((int32_t)(s_denied_flash_until - now) > 0 || identifying(now)) ring_line = false;
 
     for (int i = 0; i < 6; i++) frame[RING_CW[i]] = ring[i];
     for (int i = 0; i < LED_COUNT_EXT; i++) frame[LED_IDX_EXT + i] = rgb_scale(ring[i * 6 / LED_COUNT_EXT], EXT_LEVEL);
@@ -4118,8 +4252,13 @@ static void render_leds(uint32_t now)
     if (capture_dark()) memset(frame, 0, sizeof frame);
     int level = identifying(now) ? 255 : led_level();
     if (capture_building()) level = capture_level();
-    if (level < 255)
-        for (int i = 0; i < LED_COUNT; i++) frame[i] = rgb_scale(frame[i], level);
+    // (A line's colours at full, but for the cap while BOOT is held; the strip follows the setting.)
+    int line_level = led_curve(s_in[IN_BOOT].state ? BOOT_CAP_LED : 255);
+    for (int i = 0; i < LED_COUNT; i++) {
+        bool line = i < LED_IDX_EXT && (i == LED_IDX_TEAM1 || i == LED_IDX_TEAM2 ? centre_line : ring_line);
+        int l = line ? line_level : level;
+        if (l < 255) frame[i] = rgb_scale(frame[i], l);
+    }
     // Only send when something changed (saves the RMT transfer and lets the CPU sleep).
     static rgb_t last[LED_COUNT];
     if (s_last_frame_valid && memcmp(frame, last, sizeof frame) == 0) return;
@@ -4890,7 +5029,7 @@ void app_main(void)
         // A hold that ended without a release (it went off or out of the game meanwhile): its result now.
         if (s_tl_hold && (!s_face.state || s_pwr != PWR_ON)) tl_result(s_face.last_active_ms - s_face.press_ms);
         tl_watch(0);
-        if (in_line() && s_pwr == PWR_ON && s_winner < 0) line_sounds(now);
+        if (in_line() && (s_pwr == PWR_ON || s_pwr == PWR_AUTO) && s_winner < 0) line_watch(now);
         if (s_form.on && s_form.dirty && s_tl_on) form_update(now);
         if (s_tl_on) form_tick(now);
         game_tick(now, dt);

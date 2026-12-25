@@ -131,7 +131,8 @@
   .unit { white-space: nowrap; }
   .grid .span { grid-column: 1 / -1; }
   .lines ol { list-style: none; margin-left: 0; }
-  .lines .handle { cursor: grab; touch-action: none; user-select: none; padding: 2px 8px; font-size: 18px; }
+  .lines .handle { cursor: grab; user-select: none; padding: 2px 8px; font-size: 18px; }
+  .lines li.pick .handle { touch-action: none; background: var(--accent, #b48cff); color: #111; border-radius: 6px; }
   .lines li.drag { opacity: .6; }
   .lines li { display: flex; align-items: center; gap: 6px; }
   .lines .l-name { flex: 1 1 6em; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -278,8 +279,8 @@
       <div id="lines" class="lines"></div>
       <p class="note">A line is tug-of-war (or forge-a-path, where a button once taken stays taken): a team can take a button
         only next to one it owns, or at its end of the line. Without the page: hold several buttons at once to the reset
-        (about 13 s) and they become a line, numbered in the order shown here; a button held to the reset alone leaves its
-        line. Four taps on a button shows its line and place.</p>
+        (about 13 s) and they become a line, in the order shown here; a button held to the reset alone leaves its
+        line. Four taps on a button shows its line's letter and colours, and its place. To reorder by touch, tap ≡, then drag it.</p>
     </details>
     <details id="map-d">
       <summary>Map <span id="map-count" class="note"></span></summary>
@@ -423,8 +424,8 @@
     <div class="row head">
       <span class="dot"></span>
       <h2 class="name grow">Button</h2>
-      <span class="lineb muted"></span>
       <span class="lkb" hidden></span>
+      <span class="lineb muted"></span>
       <span class="batt muted"></span>
     </div>
     <div class="owner">Waiting for its state…</div>
@@ -587,13 +588,22 @@ function setColour(input, hex) {
 // Each button logs its line (EV.LINE) whenever it changes: u16 id (0 = none), u8 type, u8 ends (low nibble: the
 // team beyond #1, high: beyond #n; 0 none), u16 retake s, u16 advance s, u8 start, u8 n, n x u16 members in order.
 const LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 0, LINE_ADVANCE_S = 20;  // (defaults)
-// As the firmware's LINE_COLOURS (which are set for the LEDs, not the screen): red, orange, green, blue, white, sky.
-const LINE_COLOURS = ["#ff0000", "#ff7000", "#00c000", "#0030ff", "#ffffff", "#00a0ff"];
-const lineNo = id => id % LINE_COLOURS.length + 1, lineCol = id => LINE_COLOURS[id % LINE_COLOURS.length];
+// A line's letter and its one or two colours, as the firmware's LINE_KIND (whose colours are set for the LEDs, not the
+// screen), picked by murmur3's finaliser over its id (line_kind).
+const LINE_COLOURS = { r: "#ff0000", o: "#ff7000", g: "#00c000", c: "#00d0d8", b: "#0030ff", w: "#ffffff" };
+const LINE_KINDS = ["Arb", "bbb", "ccc", "drg", "Erc", "Frw", "Ggg", "hob", "iog", "Joc", "Lww", "now", "ooo", "Pbg", "Qbw", "rrr", "tgc", "Ugw", "Ycw"];
+function lineKind(id) {
+  let x = id >>> 0;
+  x = Math.imul(x ^ x >>> 16, 0x85ebca6b);
+  x = Math.imul(x ^ x >>> 13, 0xc2b2ae35);
+  return LINE_KINDS[((x ^ x >>> 16) >>> 0) % LINE_KINDS.length];
+}
+const lineNo = id => lineKind(id)[0];  // its letter
+const lineCol = id => { const k = lineKind(id); return `linear-gradient(90deg, ${LINE_COLOURS[k[1]]} 50%, ${LINE_COLOURS[k[2]]} 50%)`; };  // (a CSS background)
 function parseLine(d, me) {  // d: the event's bytes; me: the button that logged it
   const u16 = k => d[k] | d[k + 1] << 8, n = Math.min(d[9] || 0, (d.length - 10) >> 1), members = [];
   for (let k = 0; k < n; k++) members.push(u16(10 + 2 * k));
-  return { id: u16(0), type: d[2], ends: d[3], retake: u16(4), advance: u16(6), start: d[8], n, members,
+  return { id: u16(0), type: d[2] & 15, pdx: d[2] >> 4 & 3, ends: d[3], retake: u16(4), advance: u16(6), start: d[8], n, members,
            index: members.indexOf(me) + 1 };
 }
 // As the firmware's line_rule: can team take button b now, or after wait ms (enabled), or not at all.
@@ -625,6 +635,7 @@ const lines = {
   key: "",
   drafts: new Map(),  // line id -> unsaved edits: { id, type, ends, retake, advance, members: [{ id, owner }], fresh: Set }
   dragging: false,
+  picked: null,       // the member whose handle was tapped
   groups() {
     const m = new Map();
     for (const b of buttons.values()) {
@@ -645,7 +656,7 @@ const lines = {
   // One action for every button: the line's members in order, each with its owner (-1 as it is, 0 / 1 a team, 2
   // uncaptured). A button in this line that isn't listed leaves it.
   send(l, members) {
-    return net.command(ALL, CMD_KIND_OP, cmd(OP.SET_LINE, ["u16", l.id], ["u8", l.type || 0], ["u8", l.ends ?? 0x21],
+    return net.command(ALL, CMD_KIND_OP, cmd(OP.SET_LINE, ["u16", l.id], ["u8", (l.type || 0) | (l.pdx || 0) << 4], ["u8", l.ends ?? 0x21],
       ["u16", l.retake ?? LINE_RETAKE_S], ["u16", l.advance ?? LINE_ADVANCE_S], ["u8", members.length],
       ...members.flatMap(m => [["u16", m.id], ["i8", m.owner]])));
   },
@@ -653,7 +664,7 @@ const lines = {
   view(id, g) {
     if (this.drafts.has(id)) return this.drafts.get(id);
     const l = g[0].line;
-    return { id, type: l.type, ends: l.ends, retake: l.retake, advance: l.advance,
+    return { id, type: l.type, pdx: l.pdx, ends: l.ends, retake: l.retake, advance: l.advance,
              members: (l.members.length ? l.members : g.map(b => b.id)).map(id => ({ id, owner: buttons.get(id) && buttons.get(id).state ? buttons.get(id).state.owner : -1 })),
              fresh: new Set() };
   },
@@ -685,8 +696,8 @@ const lines = {
     nb.onclick = () => {
       const used = new Set([...ids].map(lineNo));
       let id;
-      for (let k = 0; k < 50; k++) { id = 1 + Math.floor(Math.random() * 65535); if (!used.has(lineNo(id))) break; }
-      this.drafts.set(id, { id, type: LINE_TUG, ends: 0x21, retake: LINE_RETAKE_S, advance: LINE_ADVANCE_S, members: [], fresh: new Set(), isNew: true });
+      for (let k = 0; k < 500; k++) { id = 1 + Math.floor(Math.random() * 65535); if (!used.has(lineNo(id))) break; }
+      this.drafts.set(id, { id, type: LINE_TUG, pdx: 0, ends: 0x21, retake: LINE_RETAKE_S, advance: LINE_ADVANCE_S, members: [], fresh: new Set(), isNew: true });
       this.render();
     };
     box.append(nb);
@@ -708,11 +719,16 @@ const lines = {
       `<div class="grid">` +
       `<label>Retake after</label><span class="unit"><input type="number" class="l-retake num" min="0" max="3600" value="${v.retake}"> sec</span>` +
       `<label>Advance after</label><span class="unit"><input type="number" class="l-advance num" min="0" max="3600" value="${v.advance}"> sec</span>` +
+      `<label title="Two buttons next to each other held at once, each coming from the other">Both held at once</label><select class="l-pdx">` +
+      [["Only the first captures", "Whichever hold finishes first captures. The other one's build-up slows down until it hears how that one ended, then it captures or stops with the let-down. Never both, as long as the news takes less than a hold to arrive"],
+       ["Stop when the other captures", "A hold stops with the let-down when it hears that the other one has captured. Both can capture if they finish closer together than the news takes to arrive"],
+       ["Both can capture", "A hold that could capture when it was pressed always can"]].map(([n, t], k) =>
+        `<option value="${k}" title="${t}"${k === v.pdx ? " selected" : ""}>${n}</option>`).join("") + `</select>` +
       `<label>Beyond #1</label>${this.teamSelect("l-e1", (v.ends & 15) - 1, first, "nobody")}` +
       `<ol class="l-list span">` +
       v.members.map((m, i) => {
         const b = buttons.get(m.id);
-        return `<li data-id="${m.id}"><span class="handle" title="Drag to reorder">≡</span> <span class="l-name">(${i + 1}) ${b ? b.label() : hex4(m.id)}</span>` +
+        return `<li data-id="${m.id}"${this.picked === m.id ? ' class="pick"' : ""}><span class="handle" title="Tap, then drag to reorder (with a mouse, just drag)">≡</span> <span class="l-name">(${i + 1}) ${b ? b.label() : hex4(m.id)}</span>` +
           ` ${this.teamSelect("l-own", m.owner, m.id, "uncaptured")} <button class="l-rm" title="Take it out of the line">✕</button></li>`;
       }).join("") +
       `</ol>` +
@@ -727,6 +743,7 @@ const lines = {
     el.addEventListener("change", ev => {
       const t = ev.target, d = this.draft(id);
       if (t.classList.contains("l-type")) d.type = +t.value;
+      else if (t.classList.contains("l-pdx")) d.pdx = +t.value;
       else if (t.classList.contains("l-e1")) d.ends = (d.ends & 0xf0) | (+t.value + 1);
       else if (t.classList.contains("l-e2")) d.ends = (d.ends & 0x0f) | (+t.value + 1) << 4;
       else if (t.classList.contains("l-retake")) d.retake = Math.max(0, Math.min(3600, +t.value || 0));
@@ -738,7 +755,11 @@ const lines = {
     });
     el.addEventListener("click", ev => {
       const t = ev.target;
-      if (t.classList.contains("l-rm")) {
+      if (t.classList.contains("handle")) {  // picked: now it can be dragged by touch (dragList)
+        const mid = +t.closest("li").dataset.id;
+        this.picked = this.picked === mid ? null : mid;
+        this.render();
+      } else if (t.classList.contains("l-rm")) {
         const d = this.draft(id), mid = +t.closest("li").dataset.id;
         d.members = d.members.filter(m => m.id !== mid);
         d.fresh.delete(mid);
@@ -758,14 +779,17 @@ const lines = {
     this.dragList($(el, ".l-list"), id);
     return el;
   },
-  // Drag the ≡ handle up or down (pointer events, so it works on a phone too). The listeners are on the
+  // Drag the ≡ handle up or down (pointer events, so it works on a phone too). By touch only once it's been tapped:
+  // until then a finger on it scrolls the page like anywhere else. The listeners are on the
   // document: moving the row in the list would drop a pointer capture on the handle.
   dragList(ol, id) {
     ol.addEventListener("pointerdown", ev => {
       const h = ev.target.closest(".handle");
       if (!h) return;
       const li = h.closest("li");
+      if (ev.pointerType !== "mouse" && !li.classList.contains("pick")) return;
       ev.preventDefault();
+      const was = [...ol.children];
       this.dragging = true;
       li.classList.add("drag");
       const move = e => {
@@ -779,6 +803,9 @@ const lines = {
         document.removeEventListener("pointerup", up);
         document.removeEventListener("pointercancel", up);
         this.dragging = false;
+        const same = [...ol.children].every((x, i) => x === was[i]);
+        if (same) { li.classList.remove("drag"); return; }  // (a tap: the click lets go of it)
+        this.picked = null;
         li.classList.remove("drag");
         const order = [...ol.children].map(x => +x.dataset.id), d = this.draft(id);
         d.members.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
@@ -804,7 +831,7 @@ const lines = {
       // (on the wire: -1 leave it as it is, 0 / 1 a team, 2 uncaptured)
       return { id: m.id, owner: owner !== now || v.fresh.has(m.id) ? (owner < 0 ? 2 : owner) : -1 };
     });
-    this.send({ id, type: v.type, ends: v.ends, retake: v.retake, advance: v.advance }, members);
+    this.send({ id, type: v.type, pdx: v.pdx, ends: v.ends, retake: v.retake, advance: v.advance }, members);
     this.drafts.delete(id);
     this.render();
   },
@@ -2285,6 +2312,14 @@ class Btn {
     const live = this.live();
     $(e, ".dot").classList.toggle("ok", live);
     e.classList.toggle("off", !live);
+    const lk = this.link(), lkb = $(e, ".lkb"), act = lk && lk === net.active;
+    lkb.hidden = !lk;
+    if (lk) {
+      lkb.textContent = !lk.up ? "reconnecting…" : act ? "connected: active" : "connected: passive";
+      lkb.className = "lkb" + (act ? " act" : "");
+      lkb.title = act ? "This page's link to the network: everything comes in through this button" : "This page is connected to it too, ready to take over (make it the active one at the top)";
+    }
+    e.classList.toggle("linked", !!lk);
     $(e, ".net").textContent = this.netText();
     const l = this.link();
     $(e, '[data-op="disconnect"]').disabled = !l;
@@ -2312,14 +2347,6 @@ class Btn {
     const o = $(e, ".owner");
     let text, col = null;
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }
-    const lk = this.link(), lkb = $(e, ".lkb"), act = lk && lk === net.active;
-    lkb.hidden = !lk;
-    if (lk) {
-      lkb.textContent = !lk.up ? "reconnecting…" : act ? "connected: active" : "connected: passive";
-      lkb.className = "lkb" + (act ? " act" : "");
-      lkb.title = act ? "This page's link to the network: everything comes in through this button" : "This page is connected to it too, ready to take over (make it the active one at the top)";
-    }
-    e.classList.toggle("linked", !!lk);
     else if (s.owner >= 0) { text = `${teamName(s.owner)} ${s.running ? "owns it" : "owns it – paused"}`; col = c.colour[s.owner]; }
     else text = `Uncaptured${s.running ? "" : " · not started"}`;
     if (s.power === 2) text = "Powered off · Power on, or press its lid";
