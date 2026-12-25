@@ -30,10 +30,13 @@ const map = (() => {
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
   const ranges = new Map();  // "a>b" -> {a, b, cm (null: no answer), spread (m), t}
+  const tries = new Map();   // "a>b" -> the last TRIES sessions heard live from a to b (true: an answer), for Range success
+  const TRIES = 20;
   const pos = new Map();     // node id -> {x, y} (the layout, metres)
   let origin = ls("mapOrigin", null);  // {lat, lon, at (Date.now() it was set), how}
   let view = { cx: 0, cy: 0, scale: 4, fit: true };  // scale: pixels per metre
   let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null;
+  let linkMode = ls("mapLink", "plain");  // what the lines between nodes show (map-link)
   let me = null, heading = null, watchId = null, perm = "unknown";  // this phone: {lat, lon, acc}, degrees from north
   const el = id => document.getElementById(id);
   const svg = () => el("map-svg");
@@ -60,7 +63,14 @@ const map = (() => {
   // A range item (scan.h, SCAN_KIND_RANGES) in a scan frame: u16 node, u16 cm, u8 spread (5 cm), from the origin.
   function onRangeItem(origin, dv, o, end, age) {
     const t = performance.now() - age;
-    for (let p = o; p + 5 <= end; p += 5) putRange(origin, dv.getUint16(p, true), dv.getUint16(p + 2, true), dv.getUint8(p + 4), t);
+    for (let p = o; p + 5 <= end; p += 5) {
+      const b = dv.getUint16(p, true), cm = dv.getUint16(p + 2, true), k = `${origin}>${b}`;
+      putRange(origin, b, cm, dv.getUint8(p + 4), t);
+      if (!tries.has(k)) tries.set(k, []);
+      const l = tries.get(k);
+      l.push(cm !== 0xffff);
+      if (l.length > TRIES) l.shift();
+    }
   }
   // The ranges a button has kept (asked for on connecting): u16 from, u16 to, u16 cm, u8 spread, u16 age s.
   function onRanges(dv) {
@@ -699,6 +709,54 @@ const map = (() => {
     }
     return s;
   }
+  // The lines between nodes, as linkMode has them: each {i, j, cls or col, label, title}.
+  const GOOD = "#5d5", FAIR = "#fd4", POOR = "#f55";
+  function links(ids, es, name) {
+    const far = (i, j) => { const a = pos.get(i), b = pos.get(j); return Math.hypot(a.x - b.x, a.y - b.y); };
+    const pair = (i, j) => `${name(i)}–${name(j)}`;
+    if (linkMode === "none") return [];
+    if (linkMode === "ok") {
+      const by = new Map();
+      for (const [k, l] of tries) {
+        const [a, b] = k.split(">").map(Number), i = Math.min(a, b), j = Math.max(a, b);
+        if (!pos.has(i) || !pos.has(j) || !ids.includes(i) || !ids.includes(j)) continue;
+        const e = by.get(`${i}-${j}`) || { i, j, ok: 0, n: 0, ways: [] }, ok = l.filter(Boolean).length;
+        e.ok += ok; e.n += l.length; e.ways.push(`${name(a)} to ${name(b)}: ${ok} of ${l.length}`);
+        by.set(`${i}-${j}`, e);
+      }
+      return [...by.values()].map(e => {
+        const f = e.ok / e.n;
+        return { ...e, col: f >= 0.75 ? GOOD : f >= 0.4 ? FAIR : POOR, label: `${Math.round(100 * f)}%`, title: `Ranging tries answered. ${e.ways.join(", ")}` };
+      });
+    }
+    if (linkMode === "ble") {
+      // From each node's latest status (logged when its links change, or every half hour), so the signal can be old.
+      const by = new Map();
+      for (const a of ids) {
+        const b = buttons.get(a);
+        if (!b || !b.live() || !b.state) continue;
+        for (const x of b.state.neighbours) {
+          if (!ids.includes(x.id) || !pos.has(x.id) || !pos.has(a)) continue;
+          const i = Math.min(a, x.id), j = Math.max(a, x.id), e = by.get(`${i}-${j}`) || { i, j, rssi: [], phy: 0, ways: [] };
+          if (x.rssi !== 127) { e.rssi.push(x.rssi); e.ways.push(`${name(a)} hears ${name(x.id)} at ${x.rssi} dBm`); }
+          e.phy = e.phy || x.phy;
+          by.set(`${i}-${j}`, e);
+        }
+      }
+      return [...by.values()].map(e => {
+        const w = e.rssi.length ? Math.min(...e.rssi) : null, phy = PHY[e.phy] || "?";
+        return { ...e, col: w === null ? "#aaa" : w >= -75 ? GOOD : w >= -88 ? FAIR : POOR, label: `${e.rssi.join("/") || "?"} ${phy}`,
+          title: `BLE link, ${phy}. ${e.ways.join(", ") || "No signal reading"} (as of their latest status)` };
+      });
+    }
+    return es.map(e => {
+      const m = far(e.i, e.j), off = e.d - m, a = Math.abs(off), sign = off < 0 ? "−" : "+";
+      const l = { i: e.i, j: e.j, title: `${pair(e.i, e.j)}: ${e.d.toFixed(1)} m measured, ${m.toFixed(1)} m on the map` };
+      if (linkMode === "dist") return { ...l, cls: "", label: `${e.d.toFixed(1)} m` };
+      if (linkMode === "err") return { ...l, col: a < 1 ? GOOD : a < 3 ? FAIR : POOR, label: `${e.d.toFixed(1)} m (${sign}${a.toFixed(1)})` };
+      return { ...l, cls: a > 3 ? " bad" : "" };
+    });
+  }
   function render() {
     const s = svg();
     if (!s || !el("map-d").open) return;
@@ -713,12 +771,14 @@ const map = (() => {
     // Scale bar: 10, 20, 50 or 100 m, whichever is about 80 px.
     const bar = [5, 10, 20, 50, 100, 200, 500].find(m => m * view.scale > 60) || 500;
     out += `<g class="mbar"><line x1="10" y1="${H - 12}" x2="${10 + bar * view.scale}" y2="${H - 12}"/><text x="10" y="${H - 18}">${bar} m</text></g>`;
-    for (const e of es) {
-      const a = pos.get(e.i), b = pos.get(e.j), err = Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - e.d);
-      out += `<line class="mrange${err > 3 ? " bad" : ""}" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(b.x)}" y2="${sy(b.y)}"><title>${escHtml(name(e.i))}–${escHtml(name(e.j))}: ${e.d.toFixed(1)} m measured, ${err.toFixed(1)} m off</title></line>`;
+    let labels = "";  // (over the devices, under the nodes)
+    for (const l of links(ids, es, name)) {
+      const a = pos.get(l.i), b = pos.get(l.j), x1 = sx(a.x), y1 = sy(a.y), x2 = sx(b.x), y2 = sy(b.y);
+      out += `<line class="${l.col ? "mlink" : "mrange" + l.cls}"${l.col ? ` style="stroke:${l.col}"` : ""} x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><title>${escHtml(l.title)}</title></line>`;
+      if (l.label && (sel === null || l.i === sel || l.j === sel)) labels += `<text class="mlinkl" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 + 4}">${escHtml(l.label)}</text>`;
     }
     const dd = drawDevices(name);
-    out += dd.under || "";
+    out += (dd.under || "") + labels;
     for (const id of ids) {
       const p = pos.get(id), q = pl.get(id) || { mode: PLACE_FREE, flags: 0 }, x = sx(p.x), y = sy(p.y);
       // Filled with its owner's colour (as its own settings have them), light grey uncaptured, dark not heard from.
@@ -958,6 +1018,9 @@ const map = (() => {
     });
     el("map-dev").addEventListener("change", render);
     el("map-look").addEventListener("change", () => { look = el("map-look").value; lsSet("mapLook", look); render(); });
+    el("map-link").value = linkMode;
+    if (!el("map-link").value) el("map-link").value = linkMode = "plain";
+    el("map-link").addEventListener("change", () => { linkMode = el("map-link").value; lsSet("mapLink", linkMode); render(); });
     el("loc-sack").addEventListener("click", sackStart);
     el("loc-set").addEventListener("change", setChanged);
     el("loc-def").addEventListener("click", () => { if (confirm("Back to the default settings (and no node offsets)?")) { lsSet(LOC_SET, {}); setUi(); } });

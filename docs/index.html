@@ -52,6 +52,8 @@
   .map-svg .mnode { cursor: grab; }
   .map-svg .mrange { stroke: rgba(255, 255, 255, .45); stroke-width: 1.5; }
   .map-svg .mrange.bad { stroke: #f55; }
+  .map-svg .mlink { stroke-width: 2; }
+  .map-svg .mlinkl { font-size: 11px; text-anchor: middle; pointer-events: none; }
   .map-svg .mdev { stroke: #000; stroke-width: 1; opacity: .85; }
   .map-svg .mdevl { font-size: 10px; pointer-events: none; }
   .map-svg .mdevg { cursor: pointer; }
@@ -290,6 +292,7 @@
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
         <select id="map-look" title="Dots: each device at its likeliest place, shaped like its uncertainty. Hairy dots: with a short fading line towards each node that heard it lately. Blobs: where half the chance is. Locators: the selected device's lines all the way to the nodes, and its chance shaded"><option value="dots">Dots</option><option value="hairy">Hairy dots</option><option value="blobs">Blobs</option><option value="locators">Locators</option></select>
+        <select id="map-link" title="The lines between nodes. Ranges: one per measured pair, red when the map has them more than 3 m off it. Distance: the measured range (both ways averaged, offsets taken off). Measured vs map: the measured range, and how much longer (+) or shorter (−) it is than the map's distance. Range success: how many of the last 20 tries each way got an answer, while this page was listening. BLE links: each end's signal (dBm) and the PHY"><option value="plain">Between nodes: ranges</option><option value="dist">Distance</option><option value="err">Measured vs map</option><option value="ok">Range success</option><option value="ble">BLE links</option><option value="none">No lines</option></select>
       </div>
       <svg id="map-svg" class="map-svg"></svg>
       <div id="map-sel"></div>

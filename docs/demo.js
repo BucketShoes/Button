@@ -452,7 +452,9 @@
     if (mobile) lastMob = now;
     const out = new Map();
     const pair = (a, b) => {
-      const cm = Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
+      // (The longest pair, Bridge and Catapult, often gets no answer.)
+      const miss = Math.min(a, b) === 0xB001 && Math.max(a, b) === 0xB005 && Math.random() < 0.4;
+      const cm = miss ? 0xffff : Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
       if (!out.has(a)) out.set(a, []);
       out.get(a).push(...u16(b), ...u16(cm), 6);
       rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });

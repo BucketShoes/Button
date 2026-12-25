@@ -50,7 +50,9 @@ press **Connect a button**. You can connect several buttons. With no hardware, a
 - **Map** (`design/map.md`): the nodes laid out from their Wi-Fi (FTM) distances to each other, with the devices
   they hear among them. Drag a node to lock it where it really is, or make it mobile; Turn, Flip, Fit, Save layout,
   Free all, the phone's location and a satellite view. Calibrate, with the nodes in a pile, works out each board's
-  own FTM offset. The buttons' tooltips say the rest.
+  own FTM offset. **Between nodes** chooses what the lines between them show: the range measured, the measured range
+  against the map's distance, how many ranging tries got an answer, or the BLE links' signal and PHY. With a node
+  selected, only its own lines are labelled. The buttons' tooltips say the rest.
 - **Devices heard** (`design/trackers.md`, `design/locating.md`): every BLE device the buttons hear (trackers,
   phones, other buttons), live, with which buttons hear it and how loud; on the map as dots or blobs where they
   probably are.
