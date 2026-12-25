@@ -101,6 +101,21 @@ typedef struct {
     volatile uint8_t kind;  // LINK_*: what the other end said it is in its hello (ble_set_link_kind)
     bool len_asked;         // the data length request has gone (after any PHY change we asked for)
     uint32_t phy_try_at;    // host ms of our last request to move this link to Coded (0: none)
+    // Automatic PHY and TX power (link_tick, below).
+    uint8_t phy;            // our transmit PHY now (BLE_GAP_LE_PHY_*)
+    bool s2;                // on Coded: our transmit coding is S2 (else S8); fixed at each move onto Coded
+    bool pref_s2;           // the coding our last PHY request named (what a move onto Coded will use)
+    bool have_rssi;
+    int16_t rssi16;         // filtered RSSI, dBm x 16, with our own TX power change taken out (button links)
+    int8_t tx_dbm;          // our TX power on this link
+    uint32_t up_at;         // host ms the link came up
+    uint32_t good_since;    // host ms the filtered RSSI has been good enough for a faster PHY (0: it isn't)
+    uint32_t phy_req_at;    // host ms of our PHY request still waiting for its outcome (0: none)
+    uint32_t last_faster_at, last_slower_at;  // host ms of our last move each way (0: none yet)
+    uint8_t flaps;          // slower soon after faster: each one doubles the wait before trying faster again
+    uint8_t req_lv;         // the level (LV_*) our pending request asked for
+    bool req_faster;        // and it was a move faster
+    bool phone_prefs;       // ask_coded set this link's preference to Coded only (cleared if it's a button)
 } conn_t;
 
 static uint32_t host_ms(void) { return ble_npl_time_ticks_to_ms32(ble_npl_time_get()); }
@@ -130,6 +145,7 @@ static struct ble_npl_event s_coded_ev;  // (ble_coded_scan_now: scan_start, fro
 static volatile bool s_sched_coded;
 static struct ble_npl_callout s_adv_co;  // advertising retry, after a failure to configure or start
 static struct ble_npl_callout s_param_co;
+static struct ble_npl_callout s_link_co;  // link_tick: PHY and TX power by link
 
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static void request_params(uint16_t conn, bool coded);
@@ -378,12 +394,24 @@ static void msys_sample(void);
 // TERM1: 376 us), then header, payload and CRC at 64 us a byte, and TERM2 (24 us).
 #define PKT_1M_US(n) (((n) + 10) * 8)
 #define PKT_S8_US(n) (720 + (n) * 64)
+// 2M: a 2-byte preamble, then as 1M at 4 us a byte. S2: FEC block 1 as S8, then header, payload and CRC at 16 us a
+// byte, and TERM2 (6 us).
+#define PKT_2M_US(n) (((n) + 11) * 4)
+#define PKT_S2_US(n) (462 + (n) * 16)
 #define LISTEN_1M_US 200  // after a connectable advert packet: the 150 us gap and long enough to hear a preamble
 #define LISTEN_S8_US 500
 #define ATT_L2CAP 7       // header bytes a network frame carries on the air (ATT 3, L2CAP 4)
 static uint16_t s_adv_len[2], s_adv_period_ms[2] = {130, 530};
 static SemaphoreHandle_t s_air_mu;
 static uint32_t s_air_at;  // host ms the schedule's airtime was last brought up to
+
+// One packet of payload n on a link, at our transmit PHY (the peer's coding on Coded is its own choice: taken as ours).
+static uint32_t pkt_us(const conn_t *c, uint32_t n)
+{
+    if (!c || c->phy == BLE_GAP_LE_PHY_1M) return PKT_1M_US(n);
+    if (c->phy == BLE_GAP_LE_PHY_2M) return PKT_2M_US(n);
+    return c->s2 ? PKT_S2_US(n) : PKT_S8_US(n);
+}
 
 // The schedule's airtime since the last call: adverts and connection events (frames and scans are
 // counted as they happen).
@@ -413,7 +441,7 @@ static void air_accrue(void)
             if (!c->used || ble_gap_conn_find(c->h, &d) || !d.conn_itvl) continue;
             // One empty packet each way per event; a peripheral only every latency+1 events.
             uint64_t per = (uint64_t)d.conn_itvl * 1250 * (c->central ? 1 : d.conn_latency + 1);
-            uint32_t us = (uint32_t)((uint64_t)dt * 1000 * (c->coded ? PKT_S8_US(0) : PKT_1M_US(0)) / per);
+            uint32_t us = (uint32_t)((uint64_t)dt * 1000 * pkt_us(c, 0) / per);
             stats_air(AIR_LINKS, us, us);
         }
     }
@@ -424,7 +452,7 @@ static void air_accrue(void)
 static void air_frame(uint16_t conn, size_t n, bool rx)
 {
     conn_t *c = conn_get(conn);
-    uint32_t us = (uint32_t)(n + ATT_L2CAP) * (c && c->coded ? 64 : 8);
+    uint32_t us = pkt_us(c, n + ATT_L2CAP) - pkt_us(c, 0);
     stats_air(AIR_DATA, rx ? 0 : us, rx ? us : 0);
 }
 
@@ -834,7 +862,16 @@ static bool is_legacy_button(const struct ble_gap_ext_disc_desc *d)
     return false;
 }
 
-static void connect_to(const ble_addr_t *a, int8_t rssi)
+// Whichever advert was heard (legacy on 1M or extended on Coded), the controller initiates on both PHYs and connects
+// through the first advert it hears: in 1M range that's the legacy one (every 100-150 ms) and the link starts on
+// 1M; beyond it, the Coded one. link_tick then moves the link to the PHY its signal suits.
+// After a connect attempt fails, legacy adverts don't start another for a while: one comes every 100-150 ms, and a
+// button that can't be connected to (full, or going) would otherwise be tried again and again. The Coded path has
+// its own pace (the mesh scans).
+#define LEGACY_RETRY_MS 10000
+static uint32_t s_legacy_fail_at;  // host ms of the last failed connect attempt of ours (0: none)
+
+static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
 {
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
@@ -848,8 +885,8 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
         .latency = BTN_LATENCY,
         .supervision_timeout = CONN_SUPERVISION,
     };
-    rc = ble_gap_ext_connect(s_own_addr_type, a, CONNECT_TIMEOUT_MS, BLE_GAP_LE_PHY_CODED_MASK, NULL, NULL, &cp,
-                             gap_event, NULL);
+    rc = ble_gap_ext_connect(s_own_addr_type, a, CONNECT_TIMEOUT_MS, BLE_GAP_LE_PHY_1M_MASK | BLE_GAP_LE_PHY_CODED_MASK,
+                             &cp, NULL, &cp, gap_event, NULL);
     if (rc) {
         ESP_LOGW(TAG, "connect to button %04X: %d", addr_node_id(a), rc);
         scan_later(scan_gap_ms());
@@ -861,7 +898,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi)
     s_air_connect_at = s_connecting_at | 1;
     stats_connect(false);
     stats_scanlog(SL_CONNECT, (uint8_t)addr_node_id(a));
-    ESP_LOGI(TAG, "connecting to button %04X (%d dBm, Coded)", addr_node_id(a), rssi);
+    ESP_LOGI(TAG, "connecting to button %04X (%d dBm, heard on %s)", addr_node_id(a), rssi, legacy ? "1M" : "Coded");
 }
 
 // ---- central side: find the peer's network characteristic and subscribe --------
@@ -995,7 +1032,7 @@ static void phy_retry(void)
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
         if (!c->used || c->central || c->coded || c->kind == LINK_BUTTON) continue;
-        if (c->phy_try_at && now - c->phy_try_at < PHY_RETRY_MS) continue;
+        if (!c->phy_try_at || now - c->phy_try_at < PHY_RETRY_MS) continue;  // (the first ask: link_tick)
         ESP_LOGI(TAG, "conn %d: on 1M, asking for Coded again", c->h);
         ask_coded(c);
     }
@@ -1078,10 +1115,195 @@ static void ask_data_len(conn_t *c)
 static bool ask_coded(conn_t *c)
 {
     c->phy_try_at = host_ms() | 1;
+    c->phone_prefs = true;
     int rc = ble_gap_set_prefered_le_phy(c->h, BLE_GAP_LE_PHY_CODED_MASK, BLE_GAP_LE_PHY_CODED_MASK,
                                          BLE_GAP_LE_PHY_CODED_S8);
     if (rc) ESP_LOGW(TAG, "conn %d: coded phy request: %d", c->h, rc);
     return rc == 0;
+}
+
+// ---- automatic PHY and TX power, by link -------------------------------------------
+//
+// Once a second (every 5 s while off) each link's RSSI is read (HCI Read RSSI: the last packet heard from the peer)
+// and filtered: a fall is followed fast (half the step), a rise slowly (an eighth), so the filter leans to the
+// worse side. The host can't see missed events (the link layer retries a packet until it's acknowledged), so RSSI is
+// the measure, and the link is taken as symmetric: the peer hears us about as we hear it.
+//
+// PHY (button links, decided by their central only, so the two ends never start PHY changes against each other):
+// - Slower at once, as soon as the filtered RSSI is under the PHY's floor, straight to the PHY it suits (2M can go
+//   straight to Coded). A PHY change is agreed on the PHY in use, and the central's LL_PHY_UPDATE_IND names an
+//   instant a few events on: a peripheral that misses it by then stays on the old PHY and the link is lost. So the
+//   move has to happen while the link still works well, with margin above the old PHY's sensitivity.
+// - Faster only after the RSSI has been good enough for a while: 3 s for a new link's first move (a link that
+//   starts on Coded or 1M close by soon reaches 2M), then 20 s, doubled for each flap (slower within 2 minutes of
+//   a move faster) up to 16x, forgotten after 10 minutes with no move slower.
+// - S2 or S8: the controller fixes our transmit coding when the link moves onto Coded (the coding our last PHY
+//   request named, applied at the instant: NimBLE's controller, ble_ll_conn.c); a request that names only a new
+//   coding, with the PHY already Coded, starts no procedure and changes nothing. So the coding is chosen at the move
+//   onto Coded, and a link on S2 that gets worse can't go to S8: it rides on S2 (boosted) or drops, and is made
+//   again from the next advert on S8. Each side picks its own coding; a peripheral's is S8 (it names none).
+//   A link made through a Coded advert starts on S8.
+// Phone links stay on Coded (S8) as before (ask_coded): a phone that drops can only come back through a legacy
+// advert, in 1M range. Only their TX power moves.
+//
+// TX power (every link, our own transmitter): up to TX_HIGH_DBM when the link gets near its PHY's floor (headroom for
+// the PHY change, and more margin on the PHY it's on), down to TX_NEAR_DBM on 2M close by, otherwise the
+// controller's default. On button links the peer does the same from its own RSSI, so the RSSI used is corrected by
+// our own change (the peer's, taken to be the same); a boosted link also moves slower BOOST_STAY_DB later (some of
+// the boost spent on staying fast, some kept as headroom). Against older firmware (no boost there) the correction
+// makes the link look weaker than it is: it goes slower sooner, never later.
+//
+// Thresholds are on that corrected RSSI (dBm, at TX_BASE_DBM both ends). Sensitivities (C6 datasheet, roughly):
+// 2M -93, 1M -97, Coded S2 -101, S8 -105 dBm. PHY_LEAN_DB moves them all: more leans to the slower PHYs.
+#define LINK_TICK_MS 1000
+#define LINK_TICK_SLOW_MS 5000
+#define PHY_LEAN_DB 0
+#define FLOOR_2M (-80 + PHY_LEAN_DB)   // under it: off 2M
+#define FLOOR_1M (-85 + PHY_LEAN_DB)   // under it: off 1M, onto Coded
+#define S2_FROM (-88 + PHY_LEAN_DB)    // a move onto Coded is S2 at this or above, else S8
+#define UP_2M (-68 + PHY_LEAN_DB)      // faster when held at this or above
+#define UP_1M (-74 + PHY_LEAN_DB)
+#define CODED_WEAK (-90 + PHY_LEAN_DB) // on Coded: boosted under it
+#define PHY_MIN_AGE_MS 2000      // no PHY request in a link's first 2 s (its MTU and data length exchanges)
+#define HOLD_FIRST_MS 3000
+#define HOLD_FIRST_FOR_MS 60000
+#define HOLD_MS 20000
+#define FLAPS_MAX 4
+#define FLAP_MS 120000
+#define FLAPS_FORGET_MS 600000
+#define PHY_REQ_WAIT_MS 10000    // a request with no outcome by then is taken as lost
+#define PHONE_HELLO_MS 4000      // an incoming 1M link not known as a button by then is treated as a phone
+#define BUTTON_HELLO_MS 15000    // (from a public address)
+#define TX_BASE_DBM 9            // the controller's default (CONFIG_BT_LE_DFT_TX_POWER_LEVEL_P9)
+#define TX_HIGH_DBM 20
+#define TX_NEAR_DBM 0
+#define BOOST_MARGIN 6           // boosted within this of the PHY's floor
+#define BOOST_STAY_DB 6          // boosted: the floors this much lower
+#define NEAR_FROM (-50 + PHY_LEAN_DB)  // on 2M at this or above: TX_NEAR_DBM
+#define TX_HYST 6                // back from high or near only this far past the threshold
+enum { LV_2M, LV_1M, LV_S2, LV_S8 };
+static const char *const LV_NAME[] = {"2M", "1M", "Coded S2", "Coded S8"};
+
+static int link_level(const conn_t *c)
+{
+    return c->phy == BLE_GAP_LE_PHY_2M ? LV_2M : c->phy == BLE_GAP_LE_PHY_1M ? LV_1M : c->s2 ? LV_S2 : LV_S8;
+}
+
+static void set_tx(conn_t *c, int dbm)
+{
+    esp_power_level_t l = dbm >= 20 ? ESP_PWR_LVL_P20 : dbm >= 9 ? ESP_PWR_LVL_P9 : dbm >= 3 ? ESP_PWR_LVL_P3 : ESP_PWR_LVL_N0;
+    esp_err_t e = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, c->h, l);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "conn %d: tx power %d dBm: %s", c->h, dbm, esp_err_to_name(e));
+        return;
+    }
+    if (c->tx_dbm != dbm) ESP_LOGI(TAG, "conn %d: tx power %d -> %d dBm", c->h, c->tx_dbm, dbm);
+    c->tx_dbm = (int8_t)dbm;
+}
+
+static bool phy_request(conn_t *c, int lv, int a, uint32_t now)
+{
+    uint8_t mask = lv == LV_2M ? BLE_GAP_LE_PHY_2M_MASK : lv == LV_1M ? BLE_GAP_LE_PHY_1M_MASK : BLE_GAP_LE_PHY_CODED_MASK;
+    int rc = ble_gap_set_prefered_le_phy(c->h, mask, mask, lv == LV_S2 ? BLE_GAP_LE_PHY_CODED_S2 : BLE_GAP_LE_PHY_CODED_S8);
+    if (rc) {
+        ESP_LOGW(TAG, "conn %d: phy request (%s): %d", c->h, LV_NAME[lv], rc);
+        return false;
+    }
+    bool faster = lv < link_level(c);
+    ESP_LOGI(TAG, "conn %d: %s -> %s (RSSI %d dBm filtered, tx %d dBm)", c->h, LV_NAME[link_level(c)], LV_NAME[lv], a,
+             c->tx_dbm);
+    c->pref_s2 = lv == LV_S2;
+    c->req_lv = (uint8_t)lv;
+    c->req_faster = faster;
+    c->phy_req_at = now | 1;
+    c->good_since = 0;
+    if (faster) {
+        c->last_faster_at = now | 1;
+    } else {
+        if (c->last_faster_at && now - c->last_faster_at < FLAP_MS && c->flaps < FLAPS_MAX) c->flaps++;
+        c->last_slower_at = now | 1;
+    }
+    return true;
+}
+
+static void phy_policy(conn_t *c, int a, uint32_t now)
+{
+    if (now - c->up_at < PHY_MIN_AGE_MS) return;
+    if (c->phy_req_at) {
+        if (now - c->phy_req_at < PHY_REQ_WAIT_MS) return;
+        ESP_LOGW(TAG, "conn %d: phy request: no outcome in %d s", c->h, PHY_REQ_WAIT_MS / 1000);
+        c->phy_req_at = 0;
+    }
+    int lv = link_level(c);
+    int d = a + (c->tx_dbm >= TX_HIGH_DBM ? BOOST_STAY_DB : 0);  // (for the floors)
+    if ((lv == LV_2M && d < FLOOR_2M) || (lv == LV_1M && d < FLOOR_1M)) {
+        int to = lv == LV_2M && d >= FLOOR_1M ? LV_1M : d >= S2_FROM ? LV_S2 : LV_S8;
+        phy_request(c, to, a, now);
+        return;
+    }
+    int to = a >= UP_2M ? LV_2M : a >= UP_1M ? LV_1M : lv;
+    if (to >= lv) {
+        c->good_since = 0;
+        return;
+    }
+    if (c->flaps && c->last_slower_at && now - c->last_slower_at > FLAPS_FORGET_MS) c->flaps = 0;
+    if (!c->good_since) c->good_since = now | 1;
+    bool first = !c->last_faster_at && !c->last_slower_at && now - c->up_at < HOLD_FIRST_FOR_MS;
+    uint32_t hold = first ? HOLD_FIRST_MS : (uint32_t)HOLD_MS << c->flaps;
+    if (now - c->good_since >= hold) phy_request(c, to, a, now);
+}
+
+static void tx_policy(conn_t *c, int a)
+{
+    int lv = link_level(c);
+    int weak = lv == LV_2M ? FLOOR_2M + BOOST_MARGIN : lv == LV_1M ? FLOOR_1M + BOOST_MARGIN : CODED_WEAK;
+    int want = TX_BASE_DBM;
+    if (a < weak || (c->tx_dbm >= TX_HIGH_DBM && a < weak + TX_HYST)) want = TX_HIGH_DBM;
+    else if (lv == LV_2M && (a >= NEAR_FROM || (c->tx_dbm <= TX_NEAR_DBM && a >= NEAR_FROM - TX_HYST))) want = TX_NEAR_DBM;
+    if (want != c->tx_dbm) set_tx(c, want);
+}
+
+static void link_tick(struct ble_npl_event *ev)
+{
+    uint32_t now = host_ms();
+    for (int i = 0; i < MAX_CONN && s_synced; i++) {
+        conn_t *c = &s_conn[i];
+        if (!c->used) continue;
+        // An incoming link on 1M: a phone (Chrome connects through the legacy advert) is moved to Coded once its
+        // hello says so, or once a few seconds pass without one; a button's central moves its own link.
+        // (Buttons have public addresses; phones connect from random ones, so a public one waits longer for its hello.)
+        if (!c->central && !c->coded && !c->phy_try_at) {
+            uint32_t wait = c->peer.type == BLE_ADDR_PUBLIC ? BUTTON_HELLO_MS : PHONE_HELLO_MS;
+            if (c->kind == LINK_BUTTON) {
+                c->phy_try_at = now | 1;  // (nothing more to ask for: phy_retry leaves button links alone)
+                ask_data_len(c);
+            } else if (c->kind == LINK_PHONE || now - c->up_at >= wait) {
+                if (!ask_coded(c)) {
+                    request_params(c->h, false);
+                    ask_data_len(c);
+                }
+            }
+        }
+        // A button taken for a phone (its hello came late): our preference back to any PHY, or its central could
+        // never move it off Coded (a PHY change is to one both ends prefer).
+        if (c->phone_prefs && c->kind == LINK_BUTTON) {
+            c->phone_prefs = false;
+            int rc = ble_gap_set_prefered_le_phy(c->h, BLE_GAP_LE_PHY_ANY_MASK, BLE_GAP_LE_PHY_ANY_MASK, BLE_GAP_LE_PHY_CODED_ANY);
+            ESP_LOGI(TAG, "conn %d: a button after all: any PHY (%d)", c->h, rc);
+        }
+        int8_t rssi = 127;
+        if (ble_gap_conn_rssi(c->h, &rssi) || rssi == 127) continue;
+        bool button = c->kind == LINK_BUTTON;
+        int norm = rssi - (button ? c->tx_dbm - TX_BASE_DBM : 0);
+        int16_t q = (int16_t)(norm * 16);
+        if (!c->have_rssi) c->rssi16 = q;
+        else c->rssi16 += (int16_t)((q - c->rssi16) / (q < c->rssi16 ? 2 : 8));
+        c->have_rssi = true;
+        int a = c->rssi16 / 16;
+        if (c->central && button && !s_slow) phy_policy(c, a, now);
+        tx_policy(c, a);
+    }
+    ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(s_slow ? LINK_TICK_SLOW_MS : LINK_TICK_MS));
 }
 
 static void on_connect(uint16_t h)
@@ -1108,24 +1330,25 @@ static void on_connect(uint16_t h)
     rc = ble_gap_read_le_phy(h, &tx, &rx);
     if (rc) ESP_LOGW(TAG, "conn %d: read phy: %d", h, rc);
     c->coded = rc == 0 && tx == BLE_GAP_LE_PHY_CODED && rx == BLE_GAP_LE_PHY_CODED;
+    c->phy = rc == 0 ? tx : BLE_GAP_LE_PHY_1M;  // (on Coded from a connect: S8)
+    c->up_at = host_ms();
+    c->tx_dbm = TX_BASE_DBM;
+    set_tx(c, TX_BASE_DBM);  // (a connection handle keeps the power it was last given, link to link)
+    if (c->central) c->kind = LINK_BUTTON;  // (we only connect to buttons' adverts)
     if (drop_if_duplicate(c)) return;
 
     if (c->central) {
-        // A button we found on Coded: find its network characteristic.
+        // A button we found: find its network characteristic.
         ask_data_len(c);
         rc = ble_gattc_exchange_mtu(h, on_mtu, NULL);
         if (rc) gattc_fail(h, "mtu exchange request", rc);
     } else if (c->coded) {
         // Connected on Coded already (a button or an app): the central has chosen its parameters.
         ask_data_len(c);
-    } else {
-        // Chrome can only connect through the legacy 1M adverts; move the link to Coded where the
-        // central supports it. Interval, timeout and data length are asked for once the PHY has settled.
-        if (!ask_coded(c)) {
-            request_params(h, false);
-            ask_data_len(c);
-        }
     }
+    // Otherwise on 1M: a phone (Chrome can only connect through the legacy adverts) or a button that found our legacy
+    // advert. link_tick tells which from the hello, and moves a phone's link to Coded where the central supports it
+    // (interval, timeout and data length once the PHY has settled); a button's central moves its own.
 }
 
 static int gap_event(struct ble_gap_event *ev, void *arg)
@@ -1139,6 +1362,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (was_connecting) {
                 stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->connect.status);
                 air_connect_over();
+                s_legacy_fail_at = host_ms() | 1;
             }
             s_connecting = false;
             if (was_connecting) scan_later(scan_gap_ms());
@@ -1186,12 +1410,19 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (d->prim_phy != BLE_HCI_LE_PHY_CODED) {
             // A device on 1M (trackers, phones, buttons' legacy adverts): RSSI on Coded isn't comparable, and
             // buttons on Coded are mesh links already.
-            if (s_track) scan_seen(d->addr.val, d->addr.type, d->rssi, d->data, d->length_data, is_legacy_button(d));
+            bool button = is_legacy_button(d);
+            if (s_track) scan_seen(d->addr.val, d->addr.type, d->rssi, d->data, d->length_data, button);
+            // A button's legacy advert starts a link too (heard in the device scan most of the time, and every
+            // 100-150 ms where the Coded one is every 500 ms), with the gates scan_start has for the mesh scan.
+            if (!button || !(d->props & BLE_HCI_ADV_CONN_MASK) || s_slow || s_hold || s_connecting) break;
+            if (s_conns >= MAX_CONN - PHONE_SLOTS || linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id) break;
+            if (s_legacy_fail_at && host_ms() - s_legacy_fail_at < LEGACY_RETRY_MS) break;
+            connect_to(&d->addr, d->rssi, true);
             break;
         }
         if (s_connecting || !is_button_advert(d) || linked_to(&d->addr)) break;
         if (addr_node_id(&d->addr) == s_node_id) break;
-        connect_to(&d->addr, d->rssi);
+        connect_to(&d->addr, d->rssi, false);
         break;
     }
     case BLE_GAP_EVENT_DISC_COMPLETE:
@@ -1224,9 +1455,19 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         else
             ESP_LOGI(TAG, "conn %d: phy tx %s rx %s", h, phy_name(ev->phy_updated.tx_phy),
                      phy_name(ev->phy_updated.rx_phy));
-        if (c) c->coded = coded;
-        if (c && !c->central) request_params(h, coded);
-        if (c) ask_data_len(c);
+        if (c) {
+            c->coded = coded;
+            if (ev->phy_updated.status == 0) {
+                c->phy = ev->phy_updated.tx_phy;
+                if (c->phy == BLE_GAP_LE_PHY_CODED) c->s2 = c->pref_s2;  // (fixed at the instant: link_tick says why)
+            }
+            // Ours asked for faster and it didn't happen (the peer prefers otherwise): wait longer before trying again.
+            if (c->phy_req_at && c->req_faster && link_level(c) > c->req_lv && c->flaps < FLAPS_MAX) c->flaps++;
+            c->phy_req_at = 0;
+            c->have_rssi = false;  // (the filter starts again on the new PHY)
+            if (!c->central && c->kind != LINK_BUTTON) request_params(h, coded);  // (a button's central has its own)
+            ask_data_len(c);
+        }
         break;
     }
     case BLE_GAP_EVENT_CONN_UPDATE_REQ:
@@ -1286,6 +1527,7 @@ static void on_sync(void)
     track_start();
     scan_later(500 + esp_random() % 1500);
     ble_npl_callout_reset(&s_param_co, ble_npl_time_ms_to_ticks32(PARAM_CHECK_MS));
+    ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(LINK_TICK_MS));
     ESP_LOGI(TAG, "advertising as \"%s\" (legacy 1M + Coded), node %04X", ble_svc_gap_device_name(), s_node_id);
 }
 
@@ -1337,6 +1579,7 @@ void ble_init(const char *name)
     ble_npl_event_init(&s_coded_ev, scan_start, NULL);
     ble_npl_callout_init(&s_adv_co, nimble_port_get_dflt_eventq(), adv_retry_fn, NULL);
     ble_npl_callout_init(&s_param_co, nimble_port_get_dflt_eventq(), param_check, NULL);
+    ble_npl_callout_init(&s_link_co, nimble_port_get_dflt_eventq(), link_tick, NULL);
     nimble_port_freertos_init(host_task);
     diag_radio(DIAG_RADIO_HOST);
 }
@@ -1539,7 +1782,7 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy)
 {
     conn_t *c = conn_get(conn);
     if (!c) return false;
-    *phy = c->coded ? BLE_GAP_LE_PHY_CODED : BLE_GAP_LE_PHY_1M;
+    *phy = c->phy;
     int rc = ble_gap_conn_rssi(conn, rssi);
     if (rc) {
         ESP_LOGW(TAG, "conn %d: read rssi: %d", conn, rc);

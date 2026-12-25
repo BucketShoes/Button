@@ -41,8 +41,23 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     - The data (flags, service UUID, 16-bit node id, about 25 B) goes in one `AUX_ADV_IND` on a data channel.
       Connectable extended adverts can't chain, so the data must fit in that one AUX packet.
     - The connect request and response also happen on the secondary channel.
-- **Buttons connect to each other directly on Coded** (initiating on Coded PHY), so they never need to be brought
-  close together to link up.
+- **Buttons connect to each other through either advert.** A button's legacy advert (heard in the device scan, which
+  runs most of the time) or its Coded one (heard in the mesh scans) starts a connect, and the controller initiates
+  on 1M and Coded together, connecting through whichever advert it hears first: in 1M range the legacy one, every
+  100–150 ms, so the link starts on 1M; beyond it, the Coded one, so the link starts on Coded S8 and buttons never
+  need to be brought close together to link up. After a failed attempt, legacy adverts start no other for 10 s.
+- **Link PHY and TX power, automatic** (`link_tick` in `src/ble.c`; the comment there has the thresholds):
+  - Button links: the central moves the link between 2M, 1M and Coded by its filtered RSSI. Slower at once, as
+    soon as it's under the PHY's floor, while the link still works (the PHY change is agreed on the old PHY, and a
+    peripheral that misses the update by its instant loses the link). Faster only after holding good RSSI: 3 s for
+    a new link's first move, then 20 s, doubled for each flap.
+  - S2 or S8 is fixed when a link moves onto Coded: the controller applies a coding only at a PHY change, so a link
+    on S2 can't go to S8 in place. It rides on S2 with more TX power, or drops and is made again on S8.
+  - Phone links stay on Coded S8 (a phone that drops can only come back in 1M range). An incoming 1M link waits
+    for the hello to say phone or button before anything is asked of it.
+  - TX power by link: up to +20 dBm near the PHY's floor, 0 dBm on 2M close by, otherwise +9 dBm.
+  - What the host can't see: missed connection events (the link layer retries until acknowledged) and the
+    peer's RSSI of us (taken as the same: the link is assumed symmetric).
 - **PHY renegotiation on every connection, whoever the central is.** On connect, the button requests Coded
   (`ble_gap_set_prefered_le_phy`, Coded S=8, perhaps S=2 for admins). If the phone's controller doesn't support it,
   the link stays on 1M.
@@ -58,7 +73,7 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     network could stay split forever. For example 600 ms (more than one advert interval) every 10–20 s, which is
     a 3–6 % duty.
   - Faster Coded adverts (500 ms) pay for rarer scans.
-- **Who connects:** whoever hears an unlinked button's Coded advert initiates, so a lonely button can join on its
+- **Who connects:** whoever hears an unlinked button's advert initiates, so a lonely button can join on its
   own scan. If the pair ends up with two links, keep the one whose central has the lower address and drop the other.
 - **Healing:** a dropped button link is re-initiated straight to the peer's known address on Coded. Gossip already
   carries everyone's address, so it doesn't wait for a discovery scan.
