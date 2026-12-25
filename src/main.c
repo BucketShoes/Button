@@ -511,6 +511,9 @@ typedef struct {
     int64_t stopped_t;    // not running since (network ms; 0: running)
     int64_t press_t;      // its latest press (0: none)
     uint8_t hold, stage, result;
+    int8_t press_team;    // that press: the team it's for, and whether it can capture (no line, game pause or win
+    bool press_no;        // in the way, then or since)
+    uint32_t stage_ms;    // local ms its latest stage came in
     // The hold this button's forming is about (while s_form.on: its latest press from before this button let go;
     // later presses, captures in the game, don't change it).
     int64_t ep_t;
@@ -568,6 +571,15 @@ static void peer_run(peer_t *p, bool run, int64_t t)
     p->running = run;
 }
 
+// The team a button has just captured for, while it's still held (its capture point reached, its result not in yet),
+// or -1. Not for long: the stage is over by the pause, and a button that stopped there says nothing more.
+#define HOLD_TAKEN_MS 10000
+static int peer_taking(const peer_t *p)
+{
+    if (p->hold != HOLD_HELD || p->stage != HS_CAPTURED || p->press_no) return -1;
+    return now_ms() - p->stage_ms < HOLD_TAKEN_MS ? p->press_team : -1;
+}
+
 typedef struct {
     bool found, since_known;
     int owner;
@@ -600,6 +612,7 @@ typedef struct {
     int32_t wait_ms;
     int need;
 } line_rule_t;
+static int line_need(int team);
 static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
 {
     line_rule_t r = {false, 0, -1};
@@ -619,8 +632,7 @@ static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
         if (w < wait) wait = w;
     }
     if (!r.enabled) {
-        if (line_end_team(-1) == team) r.need = s_line.index - 1;
-        else if (line_end_team(1) == team) r.need = s_line.index + 1;
+        r.need = line_need(team);
         return r;
     }
     if (s_owner >= 0 && s_owned_since) {
@@ -629,6 +641,32 @@ static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
     }
     r.wait_ms = wait > 0 ? wait : 0;
     return r;
+}
+
+// A hold that could capture when it was pressed: has a neighbour's capture since taken away what let it? Only whether
+// team still owns a node beside this one, not the counts: a press is allowed at the end of a count, and the clocks
+// agreeing better a moment later mustn't take it back. A neighbour still held past its capture point counts as
+// captured already, though its capture event only comes when it's let go.
+static bool line_locked_out(int team)
+{
+    for (int side = -1; side <= 1; side += 2) {
+        int idx = s_line.index + side;
+        if (idx < 1 || idx > s_line.n) {
+            if (line_end_team(side) == team) return false;
+            continue;
+        }
+        line_node_t nd = line_node(idx);
+        if (!nd.found) return false;  // (never heard from: doesn't block)
+        const peer_t *p = peer_find(s_line.members[idx - 1]);
+        int taking = p ? peer_taking(p) : -1;
+        if ((taking >= 0 ? taking : nd.owner) == team) return false;
+    }
+    return true;
+}
+// The node team has to take first to get to this one: the next one towards its end (-1: it has no end).
+static int line_need(int team)
+{
+    return line_end_team(-1) == team ? s_line.index - 1 : line_end_team(1) == team ? s_line.index + 1 : -1;
 }
 
 static void apply_config(const config_t *in, uint32_t now);
@@ -1014,8 +1052,8 @@ static void on_face_press(uint32_t now)
 static void on_face_release(uint32_t held)
 {
     if (s_hold_stage == HS_BUILD) {
-        stop_build();
-        if (s_build_started && held >= 150) play_let_go();  // (not for taps)
+        if (!s_denied) stop_build();  // (locked out part way: its let-down may still be playing, on the same slot)
+        if (s_build_started && !s_denied && held >= 150) play_let_go();  // (not for taps)
     }
     if (s_hold_stage == HS_RESET) audio_stop(SLOT_DIAG);  // let go before the power-off
     // Uncaptured and let go before the capture: the next press tries the other team.
@@ -1059,10 +1097,26 @@ static void hold_progress(uint32_t now, uint32_t held)
         start_build(ms);
     }
 
+    // In a line, a neighbour captured while this one was being held, and that was what the team was coming from: the
+    // let-down, and no capture (from here on it's a denied press). Two captures too close together for either to have
+    // heard of the other still both count.
+    if (s_hold_stage == HS_BUILD && held < h1 && s_build_started && !s_denied && !won && in_line() &&
+        s_hold_target != s_owner && line_locked_out(s_hold_target)) {
+        s_denied = true;
+        s_denied_flash_until = now + DENIED_FLASH_MS;
+        s_need = line_need(s_hold_target);
+        s_need_until = now + NEED_SHOW_MS;
+        stop_build();
+        if (sounds_let_go(s_cfg.sound_set).count) play_let_go();
+        else AUDIO_PLAY(SLOT_EVENT, SND_DENIED);  // (sci-fi has no let-down)
+        tl_stage();
+        ESP_LOGI(TAG, "locked out at %lu ms: a neighbour was captured", (unsigned long)held);
+    }
+
     if (s_hold_stage == HS_BUILD && held >= h1) {
         s_hold_stage = HS_CAPTURED;
         tl_stage();
-        stop_build();
+        if (!s_denied) stop_build();
         if (s_denied && !won) {
             // (a line said no: nothing at the capture point either)
         } else if (s_hold_gp && !won) {
@@ -2892,11 +2946,12 @@ static void tl_hold(bool press, uint32_t held)
 static void tl_stage(void)
 {
     if (!s_tl_hold) return;
-    uint8_t b[3];
+    uint8_t b[4];
     uint32_t held = input_held_ms(&s_face);
     b[0] = (uint8_t)s_hold_stage;
     wr16le(b + 1, held > 65535 ? 65535 : held);
-    tl_put(EV_STAGE, b, 3);
+    b[3] = s_denied;
+    tl_put(EV_STAGE, b, 4);
 }
 static void tl_watch(uint16_t admin);
 // The hold's end: what it did, then the game state it left (a snapshot it held back, and what changed).
@@ -3025,6 +3080,8 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         p->press_t = t;
         p->hold = HOLD_HELD;
         p->stage = p->result = 0;
+        p->press_team = n >= 1 ? (int8_t)pl[0] : -1;
+        p->press_no = n >= 2 && pl[1];
         if (!s_form.on || t <= s_form.until) {
             p->ep_t = t;
             p->ep_hold = HOLD_HELD;
@@ -3032,7 +3089,11 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         }
         break;
     case EV_STAGE:
-        if (n >= 1 && p->hold == HOLD_HELD) p->stage = pl[0];
+        if (n >= 1 && p->hold == HOLD_HELD) {
+            p->stage = pl[0];
+            p->stage_ms = now_ms();
+            if (n >= 4 && pl[3] & 1) p->press_no = true;
+        }
         break;
     case EV_RESULT:
         if (n < 3) break;

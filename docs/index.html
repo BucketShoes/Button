@@ -1401,7 +1401,8 @@ const timeline = {
       case EV.GPAUSE: return `${u8(0) ? "game paused" : "game resumed"} ${this.who(u16(2))}`;
       case EV.WIN: return i8(0) >= 0 ? `${teamName(i8(0))} won` : "win undone";
       case EV.PRESS: return `lid pressed (for ${teamName(i8(0))})${u8(1) & 1 ? ", line says no" : ""}${u8(1) & 2 ? ", game paused" : ""}`;
-      case EV.STAGE: return `lid still pressed at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
+      case EV.STAGE: if (n >= 4 && u8(3) & 1 && !u8(0)) return `locked out at ${(u16(1) / 1000).toFixed(1)} s: a neighbour in the line was captured`;
+        return `lid still pressed at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
       case EV.RESULT: return `let go after ${(u16(0) / 1000).toFixed(1)} s: ` +
         (n >= 4 ? RESULT_NAME[u8(3)] || u8(3) : ["nothing", "captured", "paused", "reset", "power off"][u8(2)] || "");
       case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
@@ -1538,8 +1539,8 @@ const TL = (() => {
           if (hold && hold.b === null) { hold.b = p; hold.result = 5; }  // restarted while held: abandoned
           boot = { p, reason: d[0], boots: u32(d, 1) };
           break;
-        case EV.PRESS: hold = { a: p, b: null, team: i8(d, 0), flags: d[1], stage: 0, result: null, ms: 0 }; holds.push(hold); break;
-        case EV.STAGE: if (hold && hold.b === null) hold.stage = d[0]; break;
+        case EV.PRESS: hold = { a: p, b: null, team: i8(d, 0), denied: !!(d[1] & 1), stage: 0, result: null, ms: 0 }; holds.push(hold); break;
+        case EV.STAGE: if (hold && hold.b === null) { hold.stage = d[0]; if (d[3] & 1) hold.denied = true; } break;
         case EV.RESULT:
           if (hold && hold.b === null) {
             hold.b = p; hold.stage = d[2]; hold.ms = u16(d, 0);
@@ -2028,7 +2029,7 @@ class Btn {
     const h = r.hold && r.hold.b === null ? r.hold : null;
     this.state = {
       ...st, owner: g.owner, winner: g.winner, won: g.winner >= 0, running: g.run, gamePaused: g.gp, power: g.power,
-      time: g.clk, owned: g.owned, held: !!h, target: h ? h.team : -1, holdStage: h ? h.stage : 0,
+      time: g.clk, owned: g.owned, held: !!h, target: h && !h.denied ? h.team : -1, holdStage: h ? h.stage : 0,
       heldMs: h ? Math.max(0, p - h.a) : 0,
       boots: r.boot ? r.boot.boots : 1, resetReason: r.boot ? r.boot.reason : 0,
       uptime: r.boot ? Math.max(0, (p - r.boot.p) / 1000) : 0,
@@ -2316,7 +2317,7 @@ class Btn {
     else if (s.sparse) text += ` · idle ${c.idle[0]} min+ (half the LEDs)`;
     if (s.gamePaused) text += " · game paused";
     // A hold under way: how far it's got (shown as it goes; only final when it's let go).
-    if (s.held) text += ` · lid pressed ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : ` for ${teamName(s.target)}`);
+    if (s.held) text += ` · lid pressed ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : s.target >= 0 ? ` for ${teamName(s.target)}` : ", the line says no");
     o.textContent = text;
     o.style.background = col && (s.running || s.won) ? col : "";
     o.style.color = col && (s.running || s.won) ? "#111" : "";
