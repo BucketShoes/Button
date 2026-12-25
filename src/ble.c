@@ -59,6 +59,11 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 // more interval. (The central still transmits every event.)
 #define BTN_LATENCY 1
 
+// TX power on links (link_tick has the rules).
+#define TX_BASE_DBM 9            // the controller's default (CONFIG_BT_LE_DFT_TX_POWER_LEVEL_P9)
+#define TX_MAX_DBM 9             // the most a link is given (the C6 goes to +20)
+#define TX_OFF_DBM 6             // off (as the adverts then: adv_configure)
+
 // Coded scans for other buttons: 600 ms of listening (more than one 500-550 ms advert interval),
 // often for the first minute after boot, then every 15 s or so. Not while powered off.
 #define SCAN_MS 600
@@ -150,6 +155,8 @@ static struct ble_npl_callout s_link_co;  // link_tick: PHY and TX power by link
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static void request_params(uint16_t conn, bool coded);
 static bool ask_coded(conn_t *c);
+static void set_tx(conn_t *c, int dbm);
+static void link_tick_kick(void);
 static void air_frame(uint16_t conn, size_t n, bool rx);
 static void track_start(void);
 static void track_ev_fn(struct ble_npl_event *ev);
@@ -615,6 +622,13 @@ static void restart_ev_fn(struct ble_npl_event *ev)
             s_conn[i].param_tries = 0;
             request_params(s_conn[i].h, s_conn[i].coded);
         }
+    // And their TX power: low while off, the base when on (link_tick takes it from there).
+    for (int i = 0; i < MAX_CONN; i++)
+        if (s_conn[i].used) {
+            s_conn[i].have_rssi = false;
+            set_tx(&s_conn[i], s_slow ? TX_OFF_DBM : TX_BASE_DBM);
+        }
+    link_tick_kick();
 }
 
 static void restart_adverts(void)
@@ -1146,17 +1160,23 @@ static bool ask_coded(conn_t *c)
 // Phone links stay on Coded (S8) as before (ask_coded): a phone that drops can only come back through a legacy
 // advert, in 1M range. Only their TX power moves.
 //
-// TX power (every link, our own transmitter): up to TX_HIGH_DBM when the link gets near its PHY's floor (headroom for
-// the PHY change, and more margin on the PHY it's on), down to TX_NEAR_DBM on 2M close by, otherwise the
-// controller's default. On button links the peer does the same from its own RSSI, so the RSSI used is corrected by
-// our own change (the peer's, taken to be the same); a boosted link also moves slower BOOST_STAY_DB later (some of
-// the boost spent on staying fast, some kept as headroom). Against older firmware (no boost there) the correction
-// makes the link look weaker than it is: it goes slower sooner, never later.
+// TX power (every link, our own transmitter): TX_BASE_DBM, and up to TX_MAX_DBM when the link gets near its PHY's
+// floor (headroom for the PHY change, and more margin on the PHY it's on). TX_MAX_DBM is +9 for now, the same as the
+// base, so there's no boost yet: the power rail has shown instability around PWR_EN rising while 3V3 draws high
+// current, and +20 dBm draws about three times the current. Raise it to try range at more power. There is no step
+// below the base: the C6 is thought to draw about the same at 0 and +9 dBm (not measured here), so a close link gains
+// more from a faster PHY.
+// On button links the peer does the same from its own RSSI, so the RSSI used is corrected by our own boost (the
+// peer's, taken to be the same); a boosted link also moves slower BOOST_STAY_DB later (some of the boost spent on
+// staying fast, some kept as headroom). Against older firmware (no boost there) the correction makes the link look
+// weaker than it is: it goes slower sooner, never later.
+// Off: every link (phones only, then) is at TX_OFF_DBM, as the off adverts, and nothing is measured or moved: off is
+// for sitting on a shelf, short range is enough to turn it on. The tick runs then only while a new incoming link
+// waits for its hello (its first seconds), and never with no links.
 //
 // Thresholds are on that corrected RSSI (dBm, at TX_BASE_DBM both ends). Sensitivities (C6 datasheet, roughly):
 // 2M -93, 1M -97, Coded S2 -101, S8 -105 dBm. PHY_LEAN_DB moves them all: more leans to the slower PHYs.
 #define LINK_TICK_MS 1000
-#define LINK_TICK_SLOW_MS 5000
 #define PHY_LEAN_DB 0
 #define FLOOR_2M (-80 + PHY_LEAN_DB)   // under it: off 2M
 #define FLOOR_1M (-85 + PHY_LEAN_DB)   // under it: off 1M, onto Coded
@@ -1174,13 +1194,9 @@ static bool ask_coded(conn_t *c)
 #define PHY_REQ_WAIT_MS 10000    // a request with no outcome by then is taken as lost
 #define PHONE_HELLO_MS 4000      // an incoming 1M link not known as a button by then is treated as a phone
 #define BUTTON_HELLO_MS 15000    // (from a public address)
-#define TX_BASE_DBM 9            // the controller's default (CONFIG_BT_LE_DFT_TX_POWER_LEVEL_P9)
-#define TX_HIGH_DBM 20
-#define TX_NEAR_DBM 0
 #define BOOST_MARGIN 6           // boosted within this of the PHY's floor
 #define BOOST_STAY_DB 6          // boosted: the floors this much lower
-#define NEAR_FROM (-50 + PHY_LEAN_DB)  // on 2M at this or above: TX_NEAR_DBM
-#define TX_HYST 6                // back from high or near only this far past the threshold
+#define TX_HYST 6                // back from boosted only this far past the threshold
 enum { LV_2M, LV_1M, LV_S2, LV_S8 };
 static const char *const LV_NAME[] = {"2M", "1M", "Coded S2", "Coded S8"};
 
@@ -1191,7 +1207,14 @@ static int link_level(const conn_t *c)
 
 static void set_tx(conn_t *c, int dbm)
 {
-    esp_power_level_t l = dbm >= 20 ? ESP_PWR_LVL_P20 : dbm >= 9 ? ESP_PWR_LVL_P9 : dbm >= 3 ? ESP_PWR_LVL_P3 : ESP_PWR_LVL_N0;
+    esp_power_level_t l = dbm >= 20   ? ESP_PWR_LVL_P20
+                          : dbm >= 18 ? ESP_PWR_LVL_P18
+                          : dbm >= 15 ? ESP_PWR_LVL_P15
+                          : dbm >= 12 ? ESP_PWR_LVL_P12
+                          : dbm >= 9  ? ESP_PWR_LVL_P9
+                          : dbm >= 6  ? ESP_PWR_LVL_P6
+                          : dbm >= 3  ? ESP_PWR_LVL_P3
+                                      : ESP_PWR_LVL_N0;
     esp_err_t e = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, c->h, l);
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "conn %d: tx power %d dBm: %s", c->h, dbm, esp_err_to_name(e));
@@ -1235,7 +1258,7 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
         c->phy_req_at = 0;
     }
     int lv = link_level(c);
-    int d = a + (c->tx_dbm >= TX_HIGH_DBM ? BOOST_STAY_DB : 0);  // (for the floors)
+    int d = a + (c->tx_dbm > TX_BASE_DBM ? BOOST_STAY_DB : 0);  // (for the floors)
     if ((lv == LV_2M && d < FLOOR_2M) || (lv == LV_1M && d < FLOOR_1M)) {
         int to = lv == LV_2M && d >= FLOOR_1M ? LV_1M : d >= S2_FROM ? LV_S2 : LV_S8;
         phy_request(c, to, a, now);
@@ -1258,9 +1281,25 @@ static void tx_policy(conn_t *c, int a)
     int lv = link_level(c);
     int weak = lv == LV_2M ? FLOOR_2M + BOOST_MARGIN : lv == LV_1M ? FLOOR_1M + BOOST_MARGIN : CODED_WEAK;
     int want = TX_BASE_DBM;
-    if (a < weak || (c->tx_dbm >= TX_HIGH_DBM && a < weak + TX_HYST)) want = TX_HIGH_DBM;
-    else if (lv == LV_2M && (a >= NEAR_FROM || (c->tx_dbm <= TX_NEAR_DBM && a >= NEAR_FROM - TX_HYST))) want = TX_NEAR_DBM;
+    if (a < weak || (c->tx_dbm > TX_BASE_DBM && a < weak + TX_HYST)) want = TX_MAX_DBM;
     if (want != c->tx_dbm) set_tx(c, want);
+}
+
+// An incoming 1M link whose hello hasn't settled what it is yet (link_tick moves it once it has).
+static bool hello_pending(const conn_t *c) { return c->used && !c->central && !c->coded && !c->phy_try_at; }
+
+// The tick runs while it has something to do: on with any link; off only while a link is new (hello_pending).
+static bool link_tick_wanted(void)
+{
+    for (int i = 0; i < MAX_CONN && s_synced; i++)
+        if (s_conn[i].used && (!s_slow || hello_pending(&s_conn[i]))) return true;
+    return false;
+}
+
+static void link_tick_kick(void)
+{
+    if (link_tick_wanted() && !ble_npl_callout_is_active(&s_link_co))
+        ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(LINK_TICK_MS));
 }
 
 static void link_tick(struct ble_npl_event *ev)
@@ -1272,7 +1311,7 @@ static void link_tick(struct ble_npl_event *ev)
         // An incoming link on 1M: a phone (Chrome connects through the legacy advert) is moved to Coded once its
         // hello says so, or once a few seconds pass without one; a button's central moves its own link.
         // (Buttons have public addresses; phones connect from random ones, so a public one waits longer for its hello.)
-        if (!c->central && !c->coded && !c->phy_try_at) {
+        if (hello_pending(c)) {
             uint32_t wait = c->peer.type == BLE_ADDR_PUBLIC ? BUTTON_HELLO_MS : PHONE_HELLO_MS;
             if (c->kind == LINK_BUTTON) {
                 c->phy_try_at = now | 1;  // (nothing more to ask for: phy_retry leaves button links alone)
@@ -1291,6 +1330,7 @@ static void link_tick(struct ble_npl_event *ev)
             int rc = ble_gap_set_prefered_le_phy(c->h, BLE_GAP_LE_PHY_ANY_MASK, BLE_GAP_LE_PHY_ANY_MASK, BLE_GAP_LE_PHY_CODED_ANY);
             ESP_LOGI(TAG, "conn %d: a button after all: any PHY (%d)", c->h, rc);
         }
+        if (s_slow) continue;  // (off: nothing measured or moved)
         int8_t rssi = 127;
         if (ble_gap_conn_rssi(c->h, &rssi) || rssi == 127) continue;
         bool button = c->kind == LINK_BUTTON;
@@ -1300,10 +1340,10 @@ static void link_tick(struct ble_npl_event *ev)
         else c->rssi16 += (int16_t)((q - c->rssi16) / (q < c->rssi16 ? 2 : 8));
         c->have_rssi = true;
         int a = c->rssi16 / 16;
-        if (c->central && button && !s_slow) phy_policy(c, a, now);
+        if (c->central && button) phy_policy(c, a, now);
         tx_policy(c, a);
     }
-    ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(s_slow ? LINK_TICK_SLOW_MS : LINK_TICK_MS));
+    if (link_tick_wanted()) ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(LINK_TICK_MS));
 }
 
 static void on_connect(uint16_t h)
@@ -1332,8 +1372,8 @@ static void on_connect(uint16_t h)
     c->coded = rc == 0 && tx == BLE_GAP_LE_PHY_CODED && rx == BLE_GAP_LE_PHY_CODED;
     c->phy = rc == 0 ? tx : BLE_GAP_LE_PHY_1M;  // (on Coded from a connect: S8)
     c->up_at = host_ms();
-    c->tx_dbm = TX_BASE_DBM;
-    set_tx(c, TX_BASE_DBM);  // (a connection handle keeps the power it was last given, link to link)
+    c->tx_dbm = s_slow ? TX_OFF_DBM : TX_BASE_DBM;
+    set_tx(c, c->tx_dbm);  // (a connection handle keeps the power it was last given, link to link)
     if (c->central) c->kind = LINK_BUTTON;  // (we only connect to buttons' adverts)
     if (drop_if_duplicate(c)) return;
 
@@ -1386,6 +1426,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (s_connecting) ESP_LOGI(TAG, "conn %d: incoming link while our connect is pending", h);
         }
         on_connect(h);
+        link_tick_kick();
         advertise();  // stay visible for more centrals while there are free slots
         track_start();
         break;
@@ -1527,7 +1568,6 @@ static void on_sync(void)
     track_start();
     scan_later(500 + esp_random() % 1500);
     ble_npl_callout_reset(&s_param_co, ble_npl_time_ms_to_ticks32(PARAM_CHECK_MS));
-    ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(LINK_TICK_MS));
     ESP_LOGI(TAG, "advertising as \"%s\" (legacy 1M + Coded), node %04X", ble_svc_gap_device_name(), s_node_id);
 }
 

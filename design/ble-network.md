@@ -55,7 +55,10 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     on S2 can't go to S8 in place. It rides on S2 with more TX power, or drops and is made again on S8.
   - Phone links stay on Coded S8 (a phone that drops can only come back in 1M range). An incoming 1M link waits
     for the hello to say phone or button before anything is asked of it.
-  - TX power by link: up to +20 dBm near the PHY's floor, 0 dBm on 2M close by, otherwise +9 dBm.
+  - TX power by link: +9 dBm, raised near the PHY's floor up to a cap that is +9 dBm for now (no boost: the power
+    rail's instability around PWR_EN rising under load, and +20 dBm draws about three times the current; range at
+    1M and 2M at +9 dBm on this board isn't tested yet). Off: +6 dBm, as the off adverts, nothing measured or
+    moved, and the once-a-second tick runs only while a new link waits for its hello.
   - What the host can't see: missed connection events (the link layer retries until acknowledged) and the
     peer's RSSI of us (taken as the same: the link is assumed symmetric).
 - **PHY renegotiation on every connection, whoever the central is.** On connect, the button requests Coded
