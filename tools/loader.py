@@ -39,12 +39,25 @@ parts = partitions()
 # ---- the loader
 ldr_dir = os.path.join(project, "loader")
 ldr_bin = os.path.join(build, "loader.bin")
+SHARED = ("board.h", "board.c", "sense.h", "sense.c", "update_desc.h", "Kconfig.projbuild")
 ldr_sources = sorted(
     [p for p in glob.glob(os.path.join(ldr_dir, "src", "*")) if os.path.isfile(p)]
     + [os.path.join(ldr_dir, f) for f in ("CMakeLists.txt", "platformio.ini", "sdkconfig.defaults")]
-    + [os.path.join(project, "src", f) for f in ("board.h", "board.c", "sense.h", "sense.c", "update_desc.h", "Kconfig.projbuild")]
+    + [os.path.join(project, "src", f) for f in SHARED]
     + [os.path.join(project, "boards", board + ".defaults")]
 )
+
+
+def git(*args):
+    try:
+        return subprocess.run(["git", *args, "--", "loader"] + ["src/" + f for f in SHARED], cwd=project,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except Exception:  # no git: built when its files change
+        return ""
+
+
+# As loader/CMakeLists.txt makes its version: a commit of the same files builds it again, without "-dirty".
+ldr_version = git("log", "-1", "--format=%h", "--abbrev=10") + ("-dirty" if git("status", "--porcelain") else "")
 
 
 def build_loader(source, target, env):
@@ -72,7 +85,7 @@ def build_loader(source, target, env):
     return 0
 
 
-loader = env.Command(ldr_bin, ldr_sources, env.VerboseAction(build_loader, "Update loader"))  # noqa: F821
+loader = env.Command(ldr_bin, ldr_sources + [env.Value(ldr_version)], env.VerboseAction(build_loader, "Update loader"))  # noqa: F821
 env.Depends("$BUILD_DIR/${PROGNAME}.bin", loader)  # noqa: F821
 image = (hex(parts["loader"][0]), ldr_bin)
 env.Append(FLASH_EXTRA_IMAGES=[image], UPLOADERFLAGS=list(image))  # noqa: F821
