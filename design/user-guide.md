@@ -56,6 +56,10 @@ press **Connect a button**. You can connect several buttons. With no hardware, a
   probably are.
 - **Scan log** (`design/logging.md`): each button's own log of what it heard, second by second, its FTM ranges and
   links, downloaded from the page; Erase starts it again (before a game).
+- **Update firmware** (`design/update.md`), under a button's Advanced: a page of its own that writes a new firmware over
+  Bluetooth. Pick the file, connect, restart the button into its loader, connect to that ("Update" and its id), write.
+  Stay near it: it's out of the game meanwhile and comes back on with a fresh one. If it's cut off, connect to
+  "Update …" and write again. The button needs one USB flash first, for the loader.
 
 The protocol is in [ble-protocol.md](ble-protocol.md).
 

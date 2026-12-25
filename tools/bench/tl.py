@@ -1,5 +1,5 @@
 # tl.py <flash700.bin> [since]: the timeline as text, one event a line, from flash read at 0x700000 (b43's 8 MB
-# layout: the timeline is 0x20000 into it). tl.py --part <timeline.bin> [since]: from the partition alone (any
+# layout: the timeline is 0x20000 into it, 128 KB until 2026-12-25 and 256 since). tl.py --part <timeline.bin> [since]: from the partition alone (any
 # layout; dumpall.py cuts it out).
 import struct, sys, time
 NAMES = {0:'SNAP',1:'CAPTURE',2:'OWNER',3:'CLOCK',4:'RUN',5:'GPAUSE',6:'WIN',7:'PRESS',8:'RESULT',9:'POWER',10:'BOOT',11:'JUMP',12:'STAGE',13:'SETTINGS',14:'LINE',15:'STATUS',16:'ACTION',17:'PROPOSE',18:'CONFIRM',19:'PLACE'}
@@ -8,7 +8,7 @@ if PART:
     del sys.argv[1]
 d = open(sys.argv[1], 'rb').read()
 if not PART:
-    d = d[0x20000:0x40000]
+    d = d[0x20000:0x60000]
 secs = []
 for i in range(len(d) // 4096):
     m, seq = struct.unpack_from('<II', d, i * 4096)

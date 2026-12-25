@@ -30,6 +30,11 @@ CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
 
+# Firmware update over BLE (design/update.md): an image the loader has just written starts on trial, and a reset
+# before the firmware keeps it (src/update.c) starts the loader instead. It's the bootloader that does this, so the
+# option only reaches a board with a USB flash. loader/sdkconfig.defaults sets it too.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
 # BLE (NimBLE host). Two advertising sets through the
 # extended advertising API: legacy 1M (Chrome can only connect through that) and
 # connectable Coded PHY (range). Links are moved to Coded after connecting.

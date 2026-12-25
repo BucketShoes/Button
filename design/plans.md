@@ -264,7 +264,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 
 ## OTA
-over the air updates new firmware
+Built 2026-12-25: a BLE update loader and `docs/update.html` (`design/update.md`).
 
 
 ##  iTag ble trackers

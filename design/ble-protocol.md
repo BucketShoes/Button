@@ -32,7 +32,7 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 6 | network frames | write, write without response, notify |
 | 7 | wake log (up to 248 bytes) | read |
 | 8 | radio stats (468 bytes) | read |
-| 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, one per line (text) | read |
+| 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, then (from 2026-12-25) the board, the update loader's version (`-`: none) and the node id, one per line (text) | read |
 | 10 (`5c0b000a-…`) | radio stats details and scan chain log (up to 152 bytes) | read |
 | 11 (`5c0b000b-…`) | USB debug status (32 bytes, see op 26; not used by the page) | read |
 
@@ -187,6 +187,7 @@ The first byte is the opcode.
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
 | 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
+| 27 | `LOAD` (4 bytes) | restart into the update loader (`design/update.md`): this button only, a direct write only. Refused on a low battery without USB, or a dead one |
 
 Sound ids:
 

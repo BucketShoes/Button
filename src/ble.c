@@ -17,6 +17,7 @@
 #include "esp_app_desc.h"
 #include "scan.h"
 #include "stats.h"
+#include "update.h"
 
 static const char *TAG = "ble";
 
@@ -329,8 +330,9 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         } else if (which == CHR_FW) {
             const esp_app_desc_t *d = esp_app_get_description();
             const uint8_t *e = d->app_elf_sha256;  // the start of the ELF hash: this exact binary
-            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s", d->version, e[0], e[1], e[2],
-                             e[3], e[4], d->date, d->time);
+            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s\n%s\n%s\n%04X", d->version, e[0],
+                             e[1], e[2], e[3], e[4], d->date, d->time, update_board(), update_loader_version(),
+                             s_node_id);
             n = k < 0 ? 0 : (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1;
         } else if (which == CHR_LINK) {
             link_info(conn, buf);

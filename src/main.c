@@ -71,6 +71,7 @@
 #include "scan.h"
 #include "stats.h"
 #include "tlog.h"
+#include "update.h"
 #include "config.h"
 #include "display.h"
 #include "leds.h"
@@ -1262,6 +1263,7 @@ enum {
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
     OP_LOG_ERASE = 25,
     OP_USB_DEBUG = 26,   // u8 sub, args: USB serial/JTAG debugging (usb_debug; design/ble-protocol.md); this button only   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
+    OP_LOADER = 27,      // "LOAD": restart into the update loader (design/update.md); a direct write only, never through the network
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep
@@ -1274,6 +1276,7 @@ static uint32_t since_restart_s(void) { return (uint32_t)((esp_rtc_get_time_us()
 #define BOOT_CHECK 0x5A3CB007u
 static uint32_t s_factory_off_at;  // OP_FACTORY_OFF: when to go (0 = not asked)
 static uint32_t s_reboot_at;       // OP_REBOOT: when to go (0 = not asked)
+static uint32_t s_loader_at;       // OP_LOADER: when to go (0 = not asked)
 static uint32_t s_usb_detach_at;   // OP_REBOOT: when to take the USB D+ pull-up off (0 = not asked)
 static uint32_t s_usb_attach_at;   // and when to put it back (0 = it is on)
 // The reboot command looks like an unplug and replug to the PC: the USB serial/JTAG's D+ pull-up is overridden off
@@ -2175,6 +2178,7 @@ static void sleep_now(deep_t kind, bool back)
         over_save();
     }
     if (kind == DEEP_OVER) s_cell_lvl = BATT_OVER;  // (before anything below looks at charge_hold)
+    update_keep();  // (a deep-sleep wake is a reset to the bootloader: it would end a new image's trial)
     diag_ev(DEV_DEEP, (uint8_t)kind, back);
     s_deep_kind = kind;
     s_deep_check = kind ^ DEEP_CHECK;
@@ -3550,6 +3554,15 @@ static void ble_service(uint32_t now)
             } else {
                 ESP_LOGW(TAG, "config write ignored (%d bytes, version %d)", m.len, m.data[0]);
             }
+        } else if (m.data[0] == OP_LOADER) {
+            // (here, not in handle_command: an admin action for every button would leave the game without any)
+            if (m.len != 5 || memcmp(m.data + 1, "LOAD", 4)) continue;
+            if (batt_level() >= BATT_DEAD || (batt_level() == BATT_LOW && !on_usb())) {
+                ESP_LOGW(TAG, "update loader: not on a low battery (%d mV)", s_batt_mv);
+                continue;
+            }
+            ESP_LOGW(TAG, "update loader requested from the page");
+            s_loader_at = (now + 500) | 1;  // (a moment first, so the write's response goes out)
         } else {
             handle_command(m.data, m.len, now);
         }
@@ -4719,6 +4732,7 @@ void app_main(void)
             period = radio_in < 1 ? 1 : (uint32_t)radio_in;
         int32_t edge = ident_next_ms(t);  // identify: wake on its start and each flash edge
         if (edge >= 0 && (uint32_t)edge < period) period = edge < 1 ? 1 : (uint32_t)edge;
+        if (update_on_trial() && period > 1000) period = 1000;  // (off sleeps long: its first 10 s with the radio)
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(period));
         uint32_t now = now_ms();
         uint32_t dt = now - last;
@@ -4846,6 +4860,13 @@ void app_main(void)
             slog_flush();
             esp_restart();
         }
+        if (s_loader_at && (int32_t)(now - s_loader_at) >= 0) {
+            s_loader_at = 0;
+            mesh_flush();
+            slog_flush();
+            if (update_boot_loader()) esp_restart();
+        }
+        update_tick(now, s_radio);
         if (s_pwr == PWR_ON) countdown_blips();
         // Final minute of a countdown: keep the speaker awake so the blips are on time.
         int32_t tw = s_owner >= 0 ? to_win_ms(s_owner) : -1;

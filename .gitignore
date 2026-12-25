@@ -7,6 +7,10 @@ sdkconfig.devkitc_c6
 sdkconfig.devkitm_c6
 sdkconfig.old
 build/
+# The update loader's generated config (loader/), and the images for docs/update.html (tools/loader.py)
+/loader/sdkconfig.*
+!/loader/sdkconfig.defaults
+/update-files/
 
 # Local audio sources and generated flash images (large; regenerate with tools/)
 *.mp3

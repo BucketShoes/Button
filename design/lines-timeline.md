@@ -114,7 +114,7 @@ items replaced.
 
 ### As built
 
-- **Storage** (`src/tlog.c`): a 128 KB `timeline` partition in the unused flash after the coredump (about 12k
+- **Storage** (`src/tlog.c`): a 256 KB (128 KB until 2026-12-25) `timeline` partition in the unused flash after the coredump (about 12k
   records; the audio partition may be cut later for more). A ring of 4 KB sectors; each header has its sequence
   number and the network time it was opened. Record: u8 length, u16 origin, u24 time, u8 type, payload (a
   snapshot: the high 40 bits of its time first). At a start, a scan finds each origin's newest event and its last

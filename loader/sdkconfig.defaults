@@ -1,0 +1,41 @@
+# The update loader's ESP-IDF config, read after ../boards/<board>.defaults. tools/loader.py deletes
+# loader/sdkconfig.<board> when this changes, so it's made again.
+
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# Its own partition table is never written (the board's is the app's: ../partitions*.csv). An app image doesn't
+# depend on its offset.
+CONFIG_PARTITION_TABLE_SINGLE_APP=y
+
+# The app it writes starts on trial (as in ../sdkconfig.defaults, whose bootloader acts on it).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# A task that hangs restarts it.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+
+# The app's records in RTC RAM (diagnostics, wake log, the game, network time) must come through an update:
+# none of it given to the heap.
+# CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP is not set
+
+# BLE: one phone, legacy advertising (all Chrome can connect through), 2M for the transfer.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=y
+CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_2M_PHY=y
+# CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_CODED_PHY is not set
+# CONFIG_BT_NIMBLE_EXT_ADV is not set
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+# CONFIG_BT_NIMBLE_ROLE_CENTRAL is not set
+# CONFIG_BT_NIMBLE_ROLE_OBSERVER is not set
+# CONFIG_BT_NIMBLE_SECURITY_ENABLE is not set
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+# Room for what arrives while a flash erase or write has the CPU (both run with the cache off).
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=48

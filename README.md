@@ -147,8 +147,11 @@ parts; see `design/hardware.md`, "Other boards".
 
 Chip options are in `sdkconfig.defaults`, then the env's `boards/<board>.defaults`; delete the generated
 `sdkconfig.<env>` after editing either.
-The flash layout is in `partitions.csv` (8 MB): a 3 MB app, a 1 MB `audio` partition, the 2 MB scan log, the timeline
-ring and the core dumps. 4 MB boards use `partitions_4mb.csv`.
+The flash layout is in `partitions.csv` (8 MB): the update loader, the app, a 1 MB `audio` partition, the 2 MB scan log,
+the timeline ring and the core dumps. 4 MB boards use `partitions_4mb.csv`.
+
+After one USB upload, a board can be updated over Bluetooth: open the [update page](docs/update.html) and pick the file
+the build left in `update-files/` (`design/update.md`).
 
 <details>
 <summary>Optional: a music clip</summary>
@@ -177,6 +180,8 @@ See [Documatation index](INDEX.md) for more detailed list of documentation/markd
 |---|---|
 | [`src/`](src) | Firmware (ESP-IDF via PlatformIO): see [Building the firmware](#building-the-firmware) |
 | [`docs/index.html`](docs/index.html) | The control page, served by GitHub Pages ([`demo.js`](docs/demo.js) is its demo mode; [`sw.js`](docs/sw.js) and the manifest make it installable and usable offline) |
+| [`docs/update.html`](docs/update.html) | The firmware update page |
+| [`loader/`](loader) | The update loader: the small firmware that writes a new one over Bluetooth |
 | [`design/user-guide.md`](design/user-guide.md) | The user guide: everything the button and the page do, in detail |
 | [`design/ble-protocol.md`](design/ble-protocol.md) | The Bluetooth protocol, if you want to write your own controller |
 | [`design/hardware.md`](design/hardware.md) | Pin map, power, displays, LEDs and audio, as built on board b43 |

@@ -25,6 +25,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 | Lines and the event timeline | [design/lines-timeline.md](design/lines-timeline.md) |
 | Game mechanics nodes could run (ideas) | [design/mechanics.md](design/mechanics.md) |
 | All state as events (built) | [design/event-sync.md](design/event-sync.md) |
+| Firmware update over Bluetooth | [design/update.md](design/update.md) |
 | Wi-Fi and remote-access options | [design/wifi.md](design/wifi.md) |
 | This index | [INDEX.md](INDEX.md) |
 
@@ -110,6 +111,11 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **Kind:** design for how the network moves state: all of it as events (no latest-wins streams), built 2026-12-05.
 - **Holds:** why; what's agreed; what each stream became; passing events on; holds; lines; admin actions; the page; order of work; as built (values and choices made while building, what's not done).
 - **New notes:** decisions in *Agreed* or their topic's section; build details in *As built*.
+
+### design/update.md
+- **Kind:** design and reference for updating the firmware over Bluetooth.
+- **Holds:** the steps; what happens when one fails; what's kept; the loader; its partitions, build and protocol.
+- **New notes:** a failure case in *How it goes*; a byte layout in *Protocol*.
 
 ### design/wifi.md
 - **Kind:** option study for reaching the network without a BLE browser.

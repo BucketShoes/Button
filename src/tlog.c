@@ -311,9 +311,20 @@ int64_t tlog_init(void)
     s_n = (int)(s_part->size / SECTOR);
     // The newest sector, and the run of sectors before it that are still in sequence.
     uint32_t newest = 0;
+    bool resized = false;
     for (int i = 0; i < s_n; i++) {
         uint32_t seq;
-        if (sector_hdr(i, &seq) && sector_of(seq) == i && seq > newest) newest = seq;
+        if (!sector_hdr(i, &seq)) continue;
+        if (sector_of(seq) != i) resized = true;
+        else if (seq > newest) newest = seq;
+    }
+    if (resized) {
+        // A sector where this ring wouldn't put it: written by a ring of another size (128 KB until 2026-12-25), so
+        // sectors in place and out of place are from different times. All of it goes, or old sectors would turn up
+        // in the middle of the new ring's.
+        ESP_LOGW(TAG, "the ring's size changed: erased");
+        if (esp_partition_erase_range(s_part, 0, (size_t)s_n * SECTOR) != ESP_OK) goto fail;
+        newest = 0;
     }
     if (!newest) {
         s_first = 1;
