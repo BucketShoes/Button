@@ -57,7 +57,8 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     for the hello to say phone or button before anything is asked of it.
   - TX power by link: +9 dBm, raised near the PHY's floor up to a cap that is +9 dBm for now (no boost: the power
     rail's instability around PWR_EN rising under load, and +20 dBm draws about three times the current; range at
-    1M and 2M at +9 dBm on this board isn't tested yet). Off: +6 dBm, as the off adverts, nothing measured or
+    1M and 2M at +9 dBm on this board isn't tested yet). On 2M only, with plenty to spare, lower: 0 dBm, then
+    -15 dBm (a faster PHY first: it saves more than a lower power). Off: +6 dBm, as the off adverts, nothing measured or
     moved, and the once-a-second tick runs only while a new link waits for its hello.
   - What the host can't see: missed connection events (the link layer retries until acknowledged) and the
     peer's RSSI of us (taken as the same: the link is assumed symmetric).

@@ -1163,13 +1163,16 @@ static bool ask_coded(conn_t *c)
 // TX power (every link, our own transmitter): TX_BASE_DBM, and up to TX_MAX_DBM when the link gets near its PHY's
 // floor (headroom for the PHY change, and more margin on the PHY it's on). TX_MAX_DBM is +9 for now, the same as the
 // base, so there's no boost yet: the power rail has shown instability around PWR_EN rising while 3V3 draws high
-// current, and +20 dBm draws about three times the current. Raise it to try range at more power. There is no step
-// below the base: the C6 is thought to draw about the same at 0 and +9 dBm (not measured here), so a close link gains
-// more from a faster PHY.
-// On button links the peer does the same from its own RSSI, so the RSSI used is corrected by our own boost (the
-// peer's, taken to be the same); a boosted link also moves slower BOOST_STAY_DB later (some of the boost spent on
-// staying fast, some kept as headroom). Against older firmware (no boost there) the correction makes the link look
-// weaker than it is: it goes slower sooner, never later.
+// current, and +20 dBm draws about three times the current. Raise it to try range at more power.
+// Lower only on 2M, with plenty to spare: 0 dBm at NEAR_0_FROM, -15 dBm at NEAR_N15_FROM. A faster PHY saves more than
+// a lower power (C6 datasheet, BLE TX peak: +20 dBm 315 mA, +9 190, 0 130, -15 94; RX 71), so a link is moved faster
+// first and only a link already on 2M is turned down. (By those figures 2M at +20 dBm also beats 1M at +9 per byte:
+// half the time at 1.7x the current.)
+// On button links the peer does the same from its own RSSI, so the RSSI used is corrected by our own change from the
+// base (the peer's, taken to be the same); a boosted link also moves slower BOOST_STAY_DB later (some of the boost
+// spent on staying fast, some kept as headroom). Against older firmware (no changes there) the correction makes a
+// boosted link look weaker than it is (slower sooner), and a lowered one stronger: at -15 dBm we'd stay down until
+// that peer heard us at about -89 dBm, near 2M's sensitivity. So all buttons want this firmware before it's relied on.
 // Off: every link (phones only, then) is at TX_OFF_DBM, as the off adverts, and nothing is measured or moved: off is
 // for sitting on a shelf, short range is enough to turn it on. The tick runs then only while a new incoming link
 // waits for its hello (its first seconds), and never with no links.
@@ -1196,7 +1199,9 @@ static bool ask_coded(conn_t *c)
 #define BUTTON_HELLO_MS 15000    // (from a public address)
 #define BOOST_MARGIN 6           // boosted within this of the PHY's floor
 #define BOOST_STAY_DB 6          // boosted: the floors this much lower
-#define TX_HYST 6                // back from boosted only this far past the threshold
+#define TX_HYST 6                // back from boosted or lowered only this far past the threshold
+#define NEAR_0_FROM (-50 + PHY_LEAN_DB)    // on 2M at this or above: 0 dBm
+#define NEAR_N15_FROM (-35 + PHY_LEAN_DB)  // and at this or above: -15 dBm
 enum { LV_2M, LV_1M, LV_S2, LV_S8 };
 static const char *const LV_NAME[] = {"2M", "1M", "Coded S2", "Coded S8"};
 
@@ -1214,7 +1219,8 @@ static void set_tx(conn_t *c, int dbm)
                           : dbm >= 9  ? ESP_PWR_LVL_P9
                           : dbm >= 6  ? ESP_PWR_LVL_P6
                           : dbm >= 3  ? ESP_PWR_LVL_P3
-                                      : ESP_PWR_LVL_N0;
+                          : dbm >= 0  ? ESP_PWR_LVL_N0
+                                      : ESP_PWR_LVL_N15;
     esp_err_t e = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, c->h, l);
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "conn %d: tx power %d dBm: %s", c->h, dbm, esp_err_to_name(e));
@@ -1282,6 +1288,12 @@ static void tx_policy(conn_t *c, int a)
     int weak = lv == LV_2M ? FLOOR_2M + BOOST_MARGIN : lv == LV_1M ? FLOOR_1M + BOOST_MARGIN : CODED_WEAK;
     int want = TX_BASE_DBM;
     if (a < weak || (c->tx_dbm > TX_BASE_DBM && a < weak + TX_HYST)) want = TX_MAX_DBM;
+    else if (lv == LV_2M) {
+        // (Hysteresis: a level already in use is kept down to TX_HYST under its threshold.)
+        int h15 = c->tx_dbm <= -15 ? TX_HYST : 0, h0 = c->tx_dbm <= 0 ? TX_HYST : 0;
+        if (a >= NEAR_N15_FROM - h15) want = -15;
+        else if (a >= NEAR_0_FROM - h0) want = 0;
+    }
     if (want != c->tx_dbm) set_tx(c, want);
 }
 
