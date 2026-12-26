@@ -54,7 +54,7 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
   each sector of the current epoch in order (frames 13 and 14, `design/ble-protocol.md`). Saved as a `.bin` file:
   `SLOGFILE`, u16 node, f64 the page's wall-clock ms at the download, u32 the network ms then (so times can be
   turned into local times), then each sector as u16 length and its bytes.
-- **CSV:** the page's Logs section turns such a file into two CSV files: readings (a row per device per second:
+- **CSV:** the page's Logs section (inside Map) turns such a file into two CSV files: readings (a row per device per second:
   local time, network ms, the span's length, slot, address, kind, company, name, the RSSI bin's range, the advert
   count, listening %)
   and the rest (times, slots, FTM sessions, links).

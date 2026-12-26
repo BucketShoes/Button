@@ -22,6 +22,11 @@
   #nav[hidden] { display: none; }
   #nav button { padding: 5px; line-height: 0; }
   #nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  /* One per node: a short name, in its owner's colour, faint when it isn't heard. */
+  #nav-nodes { display: contents; }
+  #nav button.nn { min-width: 36px; height: 36px; padding: 0 4px; font: 700 12px/1 system-ui, sans-serif; border-width: 2px; }
+  #nav button.nn.own { color: #111; }
+  #nav button.nn.off { opacity: .45; }
   #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; margin-left: auto; }
   main { max-width: 760px; margin: 0 auto; padding: 12px 16px 24px; }
   button, select, input { font: inherit; color: var(--text); background: #2d2738; border: 1px solid var(--line);
@@ -44,8 +49,12 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 12px 0; }
   .card.off { opacity: .6; }
   .card.linked { border-left: 4px solid var(--ok); }
-  .lkb { font-size: 12px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--ok); white-space: nowrap; }
+  /* Connected to this page: a Bluetooth mark, filled for the active link, an outline for a passive one, amber while reconnecting. */
+  .lkb { flex: none; width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--ok); color: var(--ok); }
   .lkb.act { background: var(--ok); color: #111; }
+  .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
+  .lkb[hidden] { display: none; }
+  .lkb svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linejoin: round; }
   .card h2 { font-size: 17px; margin: 0; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); display: inline-block; }
   .dot.ok { background: var(--ok); }
@@ -209,7 +218,7 @@
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
   footer a, .note a { color: var(--accent); }
-  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
+  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { min-width: 34px; height: 34px; padding: 0 2px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
 </style>
 </head>
 <body>
@@ -217,13 +226,10 @@
   <nav id="nav" aria-label="Sections" hidden>
     <button data-to="game" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4"/><rect x="3" y="10" width="18" height="4"/><rect x="3" y="16" width="18" height="4"/></svg></button>
     <button data-to="all-d" title="Global actions" aria-label="Global actions"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l7 5V5L8 10zM18 9a4 4 0 0 1 0 6"/></svg></button>
-    <button data-to="sched-d" title="Radio schedule" aria-label="Radio schedule"><svg viewBox="0 0 24 24"><path d="M12 12v9M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13"/><circle cx="12" cy="12" r="1.5"/></svg></button>
     <button data-to="lines-d" title="Lines" aria-label="Lines"><svg viewBox="0 0 24 24"><path d="M7 12h3M14 12h3"/><circle cx="4.5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19.5" cy="12" r="2.5"/></svg></button>
     <button data-to="map-d" title="Map" aria-label="Map"><svg viewBox="0 0 24 24"><path d="M12 21c-4-5-6.5-8-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 13 16 16 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></svg></button>
-    <button data-to="logs-d" title="Logs" aria-label="Logs"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM9 11h6M9 15h6"/></svg></button>
-    <button data-to="dev-d" title="Devices heard" aria-label="Devices heard"><svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg></button>
     <button data-to="tl-d" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></button>
-    <button data-to="det-title" title="Each button" aria-label="Each button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/></svg></button>
+    <span id="nav-nodes"></span>
   </nav>
   <div id="wall" title="Wall clock">--:--:--</div>
 </header>
@@ -232,10 +238,10 @@
     Your browser can't use Bluetooth. For Android use Chrome; For iPhone/iPad use Bluefy; For macOS or Windows use Chrome or Edge.
   </div>
   <div class="row">
-    <button id="add" class="primary">+ Connect a button</button>
-    <span class="note">One connection shows every button in the network. Connect to the ones you'll walk between
+    <button id="add" class="primary">+ Connect to a node</button>
+    <span class="note">One connection shows every node in the network. Connect to the ones you'll walk between
       while you're near them, so the page can switch when you move out of range of one.
-      <span id="demo-link">No buttons? <a href="?demo">Try the demo</a> (simulated buttons).</span></span>
+      <span id="demo-link">No nodes? <a href="?demo">Try the demo</a> (simulated buttons).</span></span>
   </div>
   <div id="demo-note" class="note" hidden>Demo: these buttons are simulated in this page. Lid presses and captures happen by themselves;
     the controls work too. <a href="./">Leave the demo</a></div>
@@ -252,6 +258,11 @@
     <details id="all-d">
       <summary>Global actions <span id="all-count"></span></summary>
       <div class="row">
+        <button data-all="start" title="Every node's own Start: clocks run, for whoever owns each one. Also ends a game pause">Start all</button>
+        <button data-all="pause" title="Every node's own Pause: it stays paused until its Start or the next capture (Pause game, above, puts each one back as it was instead)">Pause all</button>
+        <button data-all="reset" class="danger" title="Every node back to uncaptured, with full clocks">Reset all</button>
+      </div>
+      <div class="row">
         <select id="all-sound"></select>
         <button data-all="play">Play</button>
         <button data-all="stopsound">Stop</button>
@@ -260,36 +271,13 @@
         <button data-all="identify">Identify all</button>
         <button data-all="on">Power on all</button>
         <button data-all="off" class="danger">Power off all</button>
-        <button data-all="disconnect" title="This page lets go of every button it's connected to (they carry on). Reconnect is in each button's Advanced.">Disconnect all</button>
+        <button data-all="disconnect" title="This page lets go of every node it's connected to (they carry on). Reconnect is in each node's Advanced.">Disconnect all</button>
       </div>
-      <p class="note">Game pause stops every clock; game resume puts each button back as it was, so a
-        button that was paused or uncaptured stays that way. While game-paused a button can't be captured; a 6 s hold on it takes it
-        out of the game pause into a regular pause. Commands go out once and the buttons pass them on to each other, so they
-        reach buttons you aren't connected to as well. To copy settings, use "Copy to all" in a button's settings.</p>
-    </details>
-    <details id="sched-d">
-      <summary>Radio schedule <span class="note">(the whole network)</span></summary>
-      <div class="grid">
-        <label title="Ranging in each FTM window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">FTM ranging</label>
-        <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
-        <label title="How long one tracker period lasts, not the spacing between scans or FTM windows. The tracker scan is one or more of these back to back, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Tracker period length</label>
-        <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
-        <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
-        <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
-        <label title="A 0.6 s Coded scan for other nodes (the mesh scan) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
-        <span class="unit"><input type="number" id="s-mesh" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
-        <label title="Where the mesh scan goes in each cycle. Insert: 0.6 s of its own at the cycle's start. FTM: in place of the cycle's last FTM window. Tracker: during the first tracker scan, which hears less for those 0.6 s.">Mesh scan phase</label>
-        <select id="s-phase"><option value="0">Insert</option><option value="1">FTM</option><option value="2">Tracker</option></select>
-      </div>
-      <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
-      <p class="note">One schedule for every node, on network time: cycles of the mesh scan, then the tracker scan and an
-        FTM window (160 ms and 100 ms a round) in turn. The tracker period length is how long the nodes listen for
-        trackers per report, not how often; the tracker scan is that times the tracker periods per window. An FTM
-        window's length comes from the number of nodes, and one starts every tracker scan plus window. The nodes in it
-        are those whose status said they range in the last 30 min (it drops nodes only every 10 min). A change is saved
-        on one node, reaches the others by itself, and each takes it on at once, the newest change made on any of them
-        winning. A node waits at least 1 s after its last FTM window before its next, so a tracker scan under 1 s means
-        every other window.</p>
+      <p class="note">Game pause stops every clock; game resume puts each node back as it was, so one
+        that was paused or uncaptured stays that way. While game-paused a node can't be captured; a 6 s hold on it takes it
+        out of the game pause into a regular pause. Start all and Pause all are each node's own Start and Pause instead.
+        Commands go out once and the nodes pass them on to each other, so they reach the ones you aren't connected to as
+        well. To copy settings, use "Copy to all" in a node's settings.</p>
     </details>
     <details id="lines-d">
       <summary>Lines <span id="lines-count" class="note"></span></summary>
@@ -325,6 +313,23 @@
         <button data-o="w" title="Move the origin west (about 185 m here)">◀</button><button data-o="n" title="North (about 220 m)">▲</button><button data-o="s" title="South">▼</button><button data-o="e" title="East">▶</button>
         <button data-o="here" title="Work the origin out from your location (asks for it) and the nodes' places">My location</button>
         <button data-o="field" title="The game field's origin">Field</button></div>
+      <details id="dev-d">
+        <summary>Devices heard <span id="dev-count" class="note"></span></summary>
+        <div class="row">
+          <select id="dev-kind">
+            <option value="">All kinds</option><option value="1">iTags</option><option value="2">Nodes</option>
+            <option value="3,4,5,6">Phones and the like</option><option value="0,7">Others</option>
+          </select>
+          <label><input type="checkbox" id="dev-gone"> Show gone</label>
+        </div>
+        <div id="dev-list" class="dev-list"></div>
+        <p class="note">What each node hears over Bluetooth (trackers, phones, headphones, other nodes), live: each
+          device's strongest signal on each button that hears it, in dBm (closer to 0 is nearer), strongest first, with how
+          long ago where it's more than a few seconds. "×" means it advertised more than once in a period (an iTag does
+          for a while after its button is pressed). A button's last reading of a device it no longer hears is kept, with
+          its age. Phones change their address every 15 minutes or so, so one phone shows up as a new device each time.
+          Scanning is set in each button's settings.</p>
+      </details>
       <details id="loc-d">
         <summary>Placing devices</summary>
         <div class="row" id="loc-set"></div>
@@ -348,6 +353,45 @@
           in this browser. Replay takes scan logs or a page recording, puts the nodes where the map has them now, and
           measures how well the buttons' own adverts are placed. Runs only while the map is open.</p>
       </details>
+      <details id="sched-d">
+        <summary>Radio schedule <span class="note">(the whole network)</span></summary>
+        <div class="grid">
+          <label title="Ranging in each FTM window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">FTM ranging</label>
+          <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
+          <label title="How long one tracker period lasts, not the spacing between scans or FTM windows. The tracker scan is one or more of these back to back, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Tracker period length</label>
+          <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
+          <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
+          <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
+          <label title="A 0.6 s Coded scan for other nodes (the mesh scan) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
+          <span class="unit"><input type="number" id="s-mesh" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
+          <label title="Where the mesh scan goes in each cycle. Insert: 0.6 s of its own at the cycle's start. FTM: in place of the cycle's last FTM window. Tracker: during the first tracker scan, which hears less for those 0.6 s.">Mesh scan phase</label>
+          <select id="s-phase"><option value="0">Insert</option><option value="1">FTM</option><option value="2">Tracker</option></select>
+        </div>
+        <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
+        <p class="note">One schedule for every node, on network time: cycles of the mesh scan, then the tracker scan and an
+          FTM window (160 ms and 100 ms a round) in turn. The tracker period length is how long the nodes listen for
+          trackers per report, not how often; the tracker scan is that times the tracker periods per window. An FTM
+          window's length comes from the number of nodes, and one starts every tracker scan plus window. The nodes in it
+          are those whose status said they range in the last 30 min (it drops nodes only every 10 min). A change is saved
+          on one node, reaches the others by itself, and each takes it on at once, the newest change made on any of them
+          winning. A node waits at least 1 s after its last FTM window before its next, so a tracker scan under 1 s means
+          every other window.</p>
+      </details>
+      <details id="logs-d">
+        <summary>Logs</summary>
+        <div class="row">
+          <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
+          <span id="rec-size" class="note"></span>
+        </div>
+        <div class="row">
+          <button id="rec-save">Save recording</button>
+          <button id="rec-clear" class="danger">Clear recording</button>
+          <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
+        </div>
+        <p class="note">Each button's own scan log (what it heard, second by second, its FTM ranges and links) is
+          downloaded from its Advanced section, over a direct connection. A downloaded file is turned into two CSV files
+          here (readings, and the rest).</p>
+      </details>
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
         each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
         ones (a chest, a flag) follow quickly. Distances can't tell a layout from its mirror image, or which way is north,
@@ -363,38 +407,6 @@
         elsewhere it's a point on a grid of about 220 m, worked out from your location and the nodes when you first
         connect after 4 hours. If the nodes sit on the wrong ground in the satellite view, step the origin with the
         arrows: each step is obviously right or wrong.</p>
-    </details>
-    <details id="logs-d">
-      <summary>Logs</summary>
-      <div class="row">
-        <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
-        <span id="rec-size" class="note"></span>
-      </div>
-      <div class="row">
-        <button id="rec-save">Save recording</button>
-        <button id="rec-clear" class="danger">Clear recording</button>
-        <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
-      </div>
-      <p class="note">Each button's own scan log (what it heard, second by second, its FTM ranges and links) is
-        downloaded from its Advanced section, over a direct connection. A downloaded file is turned into two CSV files
-        here (readings, and the rest).</p>
-    </details>
-    <details id="dev-d">
-      <summary>Devices heard <span id="dev-count" class="note"></span></summary>
-      <div class="row">
-        <select id="dev-kind">
-          <option value="">All kinds</option><option value="1">iTags</option><option value="2">Buttons</option>
-          <option value="3,4,5,6">Phones and the like</option><option value="0,7">Others</option>
-        </select>
-        <label><input type="checkbox" id="dev-gone"> Show gone</label>
-      </div>
-      <div id="dev-list" class="dev-list"></div>
-      <p class="note">What each button hears over Bluetooth (trackers, phones, headphones, other buttons), live: each
-        device's strongest signal on each button that hears it, in dBm (closer to 0 is nearer), strongest first, with how
-        long ago where it's more than a few seconds. "×" means it advertised more than once in a period (an iTag does
-        for a while after its button is pressed). A button's last reading of a device it no longer hears is kept, with
-        its age. Phones change their address every 15 minutes or so, so one phone shows up as a new device each time.
-        Scanning is set in each button's settings.</p>
     </details>
     <details id="tl-d">
       <summary>Timeline <span id="tl-count" class="note"></span></summary>
@@ -421,7 +433,7 @@
         file's back in. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
-  <h3 class="sect" id="det-title" hidden>Each button</h3>
+  <h3 class="sect" id="det-title" hidden>Each node</h3>
   <div id="cards"></div>
   <div class="pageopts">
     <label id="wake-l" hidden title="Stops the phone locking while this page is open"><input type="checkbox" id="wake"> Keep screen on
@@ -441,7 +453,7 @@
     <div class="row head">
       <span class="dot"></span>
       <h2 class="name grow">Button</h2>
-      <span class="lkb" hidden></span>
+      <span class="lkb" role="img" hidden><svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg></span>
       <span class="lineb muted"></span>
       <span class="batt muted"></span>
     </div>
@@ -2023,10 +2035,14 @@ class Btn {
     this.row.className = "ovr";
     this.row.innerHTML = `<div class="nm"><div class="n"></div><div class="b"></div></div>` +
       [0, 1].map(t => `<div class="tb" data-team="${t}"><span class="tv"></span><span class="pie"></span></div>`).join("");
-    this.row.addEventListener("click", () => {
+    const show = () => {
       $(this.el, "details").open = false;
-      this.el.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+      this.el.scrollIntoView();  // (at once, as the section links)
+    };
+    this.row.addEventListener("click", show);
+    this.nav = document.createElement("button");
+    this.nav.addEventListener("click", show);
+    document.getElementById("nav-nodes").append(this.nav);
     document.getElementById("ov").append(this.row);
     const sel = $(this.el, ".sound");
     SOUNDS.forEach((n, i) => sel.add(new Option(n, i)));
@@ -2323,18 +2339,33 @@ class Btn {
     });
   }
 
+  // Its name in a few letters, for the top bar: the id at the end of a default name, else the start of it, with any
+  // number it ends in (Tower 1, Tower 2).
+  shortName() {
+    const n = this.label().trim(), id = n.match(/[-_ ]([0-9A-F]{4})$/i), num = n.match(/\D(\d{1,2})$/);
+    return id ? id[1].toUpperCase() : num ? n.slice(0, 4 - num[1].length).trim() + num[1] : n.slice(0, 4).trim();
+  }
+  renderNav(live) {
+    const s = this.state, c = this.cfg, who = s && c ? (s.won ? s.winner : s.owner) : -1, b = this.nav;
+    b.className = "nn" + (who >= 0 ? " own" : "") + (live ? "" : " off");
+    b.textContent = this.shortName();
+    b.title = this.label();
+    b.style.background = who >= 0 ? c.colour[who] : "";
+  }
+
   render() {
     const s = this.state, c = this.cfg, e = this.el;
     this.renderRow();
     const live = this.live();
+    this.renderNav(live);
     $(e, ".dot").classList.toggle("ok", live);
     e.classList.toggle("off", !live);
     const lk = this.link(), lkb = $(e, ".lkb"), act = lk && lk === net.active;
     lkb.hidden = !lk;
     if (lk) {
-      lkb.textContent = !lk.up ? "reconnecting…" : act ? "connected: active" : "connected: passive";
-      lkb.className = "lkb" + (act ? " act" : "");
-      lkb.title = act ? "This page's link to the network: everything comes in through this button" : "This page is connected to it too, ready to take over (make it the active one at the top)";
+      lkb.className = "lkb" + (!lk.up ? " gone" : act ? " act" : "");
+      lkb.title = !lk.up ? "Connected, reconnecting…" : act ? "Connected, active: this page's link to the network, everything comes in through this node" : "Connected, passive: ready to take over (make it the active one at the top)";
+      lkb.setAttribute("aria-label", lkb.title);
     }
     e.classList.toggle("linked", !!lk);
     $(e, ".net").textContent = this.netText();
@@ -2366,8 +2397,8 @@ class Btn {
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }
     else if (s.owner >= 0) { text = `${teamName(s.owner)} ${s.running ? "owns it" : "owns it – paused"}`; col = c.colour[s.owner]; }
     else text = `Uncaptured${s.running ? "" : " · not started"}`;
-    if (s.power === 2) text = "Powered off · Power on, or press its lid";
-    else if (s.power === 1) text = "Peeking (showing battery) · press its lid twice, or hold 1.5 s, or Power on";
+    if (s.power === 2) text = "Powered off · Power on, or hold its lid 3 s";
+    else if (s.power === 1) text = "Peeking (showing battery) · hold its lid 3 s, or tap it three times, or Power on";
     else if (s.power === 3) text += " · auto-off: dark, still in the game · a tap or any command brings it back";
     else if (s.dimmed) text += ` · idle ${c.idle[1]} min+ (dimmed; auto-off at ${c.idle[2]} min)`;
     else if (s.sparse) text += ` · idle ${c.idle[0]} min+ (half the LEDs)`;
@@ -2537,7 +2568,7 @@ allSound.value = SOUNDS.indexOf("Whistle");
   const bar = document.querySelector("header"), pad = () => { document.documentElement.style.scrollPaddingTop = `${bar.offsetHeight + 8}px`; };
   new ResizeObserver(pad).observe(bar);  // (its height depends on how many rows the links take)
   document.getElementById("nav").addEventListener("click", ev => {
-    const b = ev.target.closest("button");
+    const b = ev.target.closest("button[data-to]");  // (a node's has its own)
     if (!b) return;
     const to = document.getElementById(b.dataset.to);
     if (to.tagName === "DETAILS") to.open = true;
@@ -2551,6 +2582,9 @@ document.getElementById("game").addEventListener("click", ev => {
   let data;
   switch (b.dataset.all) {
     case "gpause": data = cmd(OP.GAME_PAUSE); break;
+    case "start": data = cmd(OP.START); break;
+    case "pause": data = cmd(OP.PAUSE); break;
+    case "reset": if (!confirm(`Reset all ${live.length} nodes? Owners and clocks go back to the start.`)) return; data = cmd(OP.RESET); break;
     case "gresume": data = cmd(OP.GAME_RESUME); break;
     // A second from now on the network clock, so they all flash together (or show how far apart the clocks are).
     case "identify": data = cmd(OP.IDENTIFY, ["u16", 3000], ["u32", (net.now() + 1000) >>> 0]); break;
@@ -2559,7 +2593,7 @@ document.getElementById("game").addEventListener("click", ev => {
     case "stopsound": data = cmd(OP.STOP_SOUND); break;
     case "on": data = cmd(OP.POWER_ON); break;
     case "off":
-      if (!confirm(`Power off all ${live.length} buttons?`)) return;
+      if (!confirm(`Power off all ${live.length} nodes?`)) return;
       data = cmd(OP.POWER_OFF); closeLinksSoon([...net.links]); break;
     case "disconnect": for (const l of [...net.links]) l.close(); return;
   }

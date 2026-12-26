@@ -34,7 +34,7 @@ network time and a list of nodes every node works out the same way.
   status says it doesn't range keeps its place in the list while it's in it, but nobody calls it. Calling needs its
   SoftAP MAC, from its place event (one per node). In node-id order, this node by its own statuses too. (2026-12-23
   only: place, power and status links, as of 15 s before.)
-- **Radio schedule** (from 2026-12-24; the page's Radio schedule section, `config_t` version 11, 9 and 10 being
+- **Radio schedule** (from 2026-12-24; the page's Radio schedule section, inside Map, `config_t` version 11, 9 and 10 being
   trials of it): one for the whole network. Every node keeps the newest change any node has made (by its network
   time in ms, then node id), adopts it into its own settings when another node's settings event brings it (logged as
   a settings event), and follows it at once. Settings:
