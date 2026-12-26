@@ -40,8 +40,8 @@ network time and a list of nodes every node works out the same way.
   a settings event), and follows it at once. Settings:
   - **FTM ranging:** auto (both ways if the both-ways window is 1600 ms or less, so up to 8 nodes; one way beyond),
     one way, or both ways. One way, windows 2i and 2i + 1 share an order and take the two ways in turn.
-  - **Period:** the network's period, any number of ms (100-60000; default 1000). The tracker scan is made of these,
-    and each is one scan report and one scan-log record on every node, the same stretch of network time on all of
+  - **Tracker period length:** the network's period (how long each lasts, not a spacing), any number of ms
+    (100-60000; default 1000). The tracker scan is made of these, and each is one scan report and one scan-log record on every node, the same stretch of network time on all of
     them, so their RSSIs compare. 3550 ms covers a whole advert interval of a tracker advertising every 3.5 s.
   - **Tracker periods per window:** the tracker scan (BLE, Wi-Fi stopped) before each FTM window, in periods (1-60;
     default 1): e.g. 1 x 3550 ms for a low rate, 8 x 1000 ms for trackers heard in finer steps.

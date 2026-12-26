@@ -272,7 +272,7 @@
       <div class="grid">
         <label title="Ranging in each FTM window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">FTM ranging</label>
         <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
-        <label title="The network's period: the tracker scan is made of these, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Period</label>
+        <label title="How long one tracker period lasts, not the spacing between scans or FTM windows. The tracker scan is one or more of these back to back, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Tracker period length</label>
         <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
         <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
         <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
@@ -283,10 +283,13 @@
       </div>
       <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
       <p class="note">One schedule for every node, on network time: cycles of the mesh scan, then the tracker scan and an
-        FTM window (160 ms and 100 ms a round) in turn. The nodes in it are those whose status said they range in the last
-        30 min (it drops nodes only every 10 min). A change is saved on one node, reaches the others by itself, and each
-        takes it on at once, the newest change made on any of them winning. A node waits at least 1 s after its last FTM
-        window before its next, so a tracker scan under 1 s means every other window.</p>
+        FTM window (160 ms and 100 ms a round) in turn. The tracker period length is how long the nodes listen for
+        trackers per report, not how often; the tracker scan is that times the tracker periods per window. An FTM
+        window's length comes from the number of nodes, and one starts every tracker scan plus window. The nodes in it
+        are those whose status said they range in the last 30 min (it drops nodes only every 10 min). A change is saved
+        on one node, reaches the others by itself, and each takes it on at once, the newest change made on any of them
+        winning. A node waits at least 1 s after its last FTM window before its next, so a tracker scan under 1 s means
+        every other window.</p>
     </details>
     <details id="lines-d">
       <summary>Lines <span id="lines-count" class="note"></span></summary>
@@ -2592,17 +2595,19 @@ function schedFill() {
     document.getElementById("s-mesh").value = c.meshEvery ? c.meshEvery : "";
     document.getElementById("s-phase").value = String(c.meshPhase ?? 0);
   }
-  const t = schedTimes(c, n), who = c.schedMs ? `changed by ${hex4(c.schedBy)}` : "the defaults";
-  const mesh = ["a 0.6 s mesh scan", "a 0.6 s mesh scan in place of the last window", "a mesh scan in the first tracker scan"][t.ph];
-  info.textContent = `${who}. With ${n} ranging: cycles of ${mesh}, then ${t.k} x (${t.l} ms tracker scan, ` +
-    `${t.w} ms FTM window, ${t.passes === 2 ? "both ways" : "one way"}): ${(t.p / 1000).toFixed(2)} s` +
-    (t.l < 1000 ? "; tracker scan under 1 s: every other window" : "");
+  const t = schedTimes(c, n), who = c.schedMs ? `Last changed on ${hex4(c.schedBy)}` : "Default settings (never changed)";
+  const sec = ms => `${+(ms / 1000).toFixed(3)} s`;
+  const slots = `${t.k} × (${sec(t.l)} tracker scan + ${sec(t.w)} FTM window, ${t.passes === 2 ? "both ways" : "one way"})`;
+  const cycle = [`a 0.6 s mesh scan, then ${slots}`, `${slots}, with a 0.6 s mesh scan in place of the last window`,
+    `${slots}, with a 0.6 s mesh scan during the first tracker scan`][t.ph];
+  info.textContent = `${who}. With ${n} node${n === 1 ? "" : "s"} ranging, each cycle (${sec(t.p)}) is ${cycle}.` +
+    (t.l < 1000 ? " The tracker scan is under 1 s, so each node ranges in every other window." : "");
 }
 document.getElementById("s-save").addEventListener("click", () => {
   const b = schedNewest(), live = b && b.live() ? b : [...buttons.values()].find(x => x.live() && x.cfg);
   if (!live) { alert("No node reachable to save it on."); return; }
   const period = +document.getElementById("s-period").value;
-  if (!(period >= 0.1 && period <= 60)) { alert("Period: 0.1 to 60 s"); return; }
+  if (!(period >= 0.1 && period <= 60)) { alert("Tracker period length: 0.1 to 60 s"); return; }
   live.write("config", encodeConfig({
     ...live.cfg, ftmDir: +document.getElementById("s-dir").value || 0, periodMs: Math.round(period * 1000),
     trackerPeriods: Math.round(Math.min(60, Math.max(1, +document.getElementById("s-periods").value || 1))),
