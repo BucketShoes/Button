@@ -1759,8 +1759,10 @@ static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_ove
 //               a moving car) costs a few short wakes every SHIP_HOLD_MS and never lights it
 //   SHIP_NUMB   the same, for a lid that bounces while held down: afterwards it has to be let go first
 typedef enum { SHIP_WAIT, SHIP_HOLD, SHIP_DEAF, SHIP_NUMB } ship_t;
-#define SHIP_HOLD_MS    10000
-#define SHIP_STEP_MS    1000   // to let go after "LEt gO", and for each tap
+#define SHIP_HOLD_MS    5000
+#define SHIP_GO_MS      3000   // "LEt gO": to let go
+#define SHIP_GO_MIN_MS  800    // (shown at least this long: let go as it starts up, it would go by unseen)
+#define SHIP_TAP_MS     2000   // for each tap
 #define SHIP_TAPS       3
 #define SHIP_BOUNCES    3
 static RTC_NOINIT_ATTR uint32_t s_lid_step, s_lid_closed, s_lid_bounces, s_lid_until, s_lid_check;
@@ -2519,7 +2521,7 @@ static bool ship_wake(void)
     if (s_lid_closed & (uint32_t)esp_sleep_get_ext1_wakeup_status()) ship_sleep(down ? SHIP_NUMB : SHIP_WAIT, t + SHIP_HOLD_MS, 0);
     return false;
 }
-// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", each done within SHIP_STEP_MS or it's dark again.
+// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", each done in its time or it's dark again.
 static void show_text(const char *a, const char *b)
 {
     uint8_t seg[4];
@@ -2532,12 +2534,15 @@ static bool ship_handshake(void)
 {
     periph_power(true);
     show_text(" LEt", " gO ");
-    if (!lid_wait(false, SHIP_STEP_MS)) return false;
+    uint32_t from = now_ms();
+    if (!lid_wait(false, SHIP_GO_MS)) return false;
+    uint32_t ms = now_ms() - from;
+    if (ms < SHIP_GO_MIN_MS) vTaskDelay(pdMS_TO_TICKS(SHIP_GO_MIN_MS - ms));
     for (int left = SHIP_TAPS; left > 0; left--) {
         char b[5] = "    ";
         b[3] = (char)('0' + left);
         show_text(" tAP", b);
-        if (!lid_wait(true, SHIP_STEP_MS) || !lid_wait(false, SHIP_STEP_MS)) return false;
+        if (!lid_wait(true, SHIP_TAP_MS) || !lid_wait(false, SHIP_TAP_MS)) return false;
     }
     return true;
 }
@@ -2825,9 +2830,10 @@ static void wake_init(void)
 static uint8_t s_release_armed;  // the WAKE_PINS (a bit each) that wake it on opening
 static void wake_rearm(void)
 {
-    // Off, with the lid still held after its hold ran out (or from switching it off): the closed switches wake it on
-    // opening instead, so it can sleep meanwhile and the next press is noticed.
-    bool by_release = s_pwr == PWR_OFF && s_face.state && !s_off_press;
+    // Off, with the lid held (counting towards a peek, held on after that, or from switching it off): the closed
+    // switches wake it on opening instead. Armed for closed, every light sleep would end at once, over and over, for
+    // as long as it's held (thousands of wakes a hold), and once let go the next press might not be noticed.
+    bool by_release = s_pwr == PWR_OFF && s_face.state;
     for (int i = 0; i < 4; i++) {
         if (WAKE_PINS[i] < 0) continue;
         bool open = gpio_get_level(WAKE_PINS[i]), high = !open && by_release && i <= IN_FACE3;
@@ -4821,8 +4827,8 @@ void app_main(void)
     if (s_lid_check != lid_seal() || s_lid_step > SHIP_NUMB) s_lid_step = s_lid_closed = 0, s_lid_check = lid_seal();
     // Shipping, the lid or a step's timer: the steps of a hold go back to sleep in here, before anything else is
     // loaded (no battery reading, not in the wake log). A new press goes on, once, for the reading; so does one that
-    // has been held long enough. With USB there, all of it goes the usual way.
-    if (from_deep && deep_kind_saved() == DEEP_SHIP && !on_usb()) {
+    // has been held long enough. (USB appearing or going isn't a step: the usual way, below.)
+    if (from_deep && deep_kind_saved() == DEEP_SHIP) {
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
         if (cause == ESP_SLEEP_WAKEUP_TIMER || (pins && !(pins & pin_bit(PIN_VBUS_SENSE)))) s_ship_held = ship_wake();
@@ -5126,6 +5132,14 @@ void app_main(void)
         }
         pwr_t pwr_before = s_pwr;  // a press that turns it on isn't a game press
         int fe = input_update(&s_face, any_face, now);
+        if (fe > 0 && s_pwr == PWR_PEEK && s_intent == INTENT_SHIP) {
+            // Peeking from shipping (USB appeared): a press starts shipping's own hold, dark, as it would without the
+            // peek. (Taps here turned it on.)
+            s_ship_next = SHIP_HOLD;
+            s_ship_until = lp_now_ms() + SHIP_HOLD_MS;
+            s_ship_bounces = 0;
+            deep_sleep(DEEP_SHIP);
+        }
         if (fe > 0 && s_pwr == PWR_PEEK) {
             s_peek_hold = true;
             if (++s_peek_presses >= PEEK_ON_PRESSES) {  // tapping away: wants it on

@@ -159,9 +159,9 @@ The protocol is in [ble-protocol.md](ble-protocol.md).
 - **Shipping** (the page's Shipping button):
   - Deep sleep with BLE off and everything unpowered, on battery or USB.
   - A lid press wakes it, and so does USB appearing or going (BOOT can't: IO9 isn't an LP pin).
-  - **Turning it on:** hold the lid for 10 s. It stays dark until then and shows "LEt gO". Let go within 1 s, then tap three times as it counts "tAP 3", "tAP 2", "tAP 1", each within 1 s. Anything else and it's dark again: a weight on it lights it for 1 s once, and not again until it's let go; tapping or rattling never lights it.
-  - It sleeps through nearly all of that hold. A hold let go too soon makes it ignore the lid until 10 s after it began; if it's being pressed again by then, the 10 s count from that moment.
-  - USB appearing peeks; USB going just sleeps again. After the peek it goes back to shipping, unless the peek turned it on.
+  - **Turning it on:** hold the lid for 5 s, plugged in or not. It stays dark until then and shows "LEt gO". Let go within 3 s, then tap three times as it counts "tAP 3", "tAP 2", "tAP 1", each within 2 s. Anything else and it's dark again: a weight on it lights it for 3 s once, and not again until it's let go; tapping or rattling never lights it.
+  - It sleeps through nearly all of that hold. A hold let go too soon makes it ignore the lid until 5 s after it began; if it's being pressed again by then, the 5 s count from that moment.
+  - USB appearing peeks (the battery, for 6 s), then it goes back to shipping; USB going just sleeps again. Taps in that peek don't turn it on: a press ends it and starts the 5 s hold.
 - **Peek:**
   - Holding the lid for 3 s while off shows the battery for about 6 s. It's dark until then, so a bump or a tap does nothing.
   - It turns on only on a clear intent, so a bump doesn't wake it: let go, then either hold it again for 3 s (the ring fills white, and the peek lasts as long as the hold) or tap three times during the peek. The hold that woke it doesn't count, and doesn't keep it lit.
