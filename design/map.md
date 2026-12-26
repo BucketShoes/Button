@@ -97,12 +97,14 @@ network time and a list of nodes every node works out the same way.
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
   it has 3 links and isn't still searching for more (the Coded scan or a connect attempt), or 60 s.
 - **No Wi-Fi at all before the mesh forms:** the Wi-Fi driver isn't even initialised (`esp_wifi_init`, which ties
-  it into light sleep) until the mesh has 3 links and 1 s more, or 30 s after boot, and not at all while ranging
+  it into light sleep) until the mesh has 3 links and 1 s more, or a link and 30 s after boot, and not at all while ranging
   is switched off in the settings (`wifi_gate` in `mesh.c`; once set up it stays so if ranging is switched off). It
   used to be initialised at radio start and left stopped; both core dumps of 2026-12-10 (059a, 1052) were IDF's
   `vTaskStepTick` assert after an automatic light sleep ran past its wake time, every few seconds after a start, in
   that state (Espressif's advisory AR2024-006 describes resets from Wi-Fi initialised but not started with auto
-  light sleep on the C6, in older IDF versions). Whether this stops them is to be seen on the buttons.
+  light sleep on the C6, in older IDF versions). The same assert was back on 2026-12-27 on 059A, 1052 and 5DFE, 30.5
+  to 31 s after a start, as the driver was set up, so light sleep is now blocked from there until the first window is
+  over.
 - **Each session:** the result (distance, and the spread of the round trips as a guide to trust) goes out at once
   as a range item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the
   device reports; a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that

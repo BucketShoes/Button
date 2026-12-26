@@ -163,6 +163,7 @@ void mesh_set_off(bool off)
     if (off == s_off) return;
     s_off = off;
     s_off_since = s_now;
+    if (off) ftm_setup_done();  // (no window will come to end it)
     ESP_LOGI(TAG, "%s", off ? "powered off: dropping button links shortly" : "on: button links allowed");
 }
 
@@ -1076,7 +1077,7 @@ static bool ftm_ready(void)
 }
 
 // Wi-Fi isn't touched at all (not even the driver's init, which ties it into light sleep) until the mesh has 3
-// links and 1 s more, or 30 s after boot, and never while ranging is switched off in the settings: the IDF's Wi-Fi
+// links and 1 s more, or a link and 30 s after boot (without one there's nothing to range with), and never while ranging is switched off in the settings: the IDF's Wi-Fi
 // set up but stopped, with auto light sleep, is where both core dumps of 2026-12-10 crashed (vTaskStepTick's assert
 // after a light sleep ran long). (Once set up it stays so, stopped, if ranging is switched off later.)
 #define WIFI_LINKS 3
@@ -1092,7 +1093,7 @@ static void wifi_gate(void)
     if (n >= WIFI_LINKS && !links_at) links_at = s_now | 1;
     uint32_t boot_ms = (uint32_t)(esp_timer_get_time() / 1000);
     bool links = links_at && s_now - links_at >= WIFI_AFTER_LINKS_MS;
-    if (!links && boot_ms < WIFI_AFTER_BOOT_MS) return;
+    if (!links && (!n || boot_ms < WIFI_AFTER_BOOT_MS)) return;
     done = true;
     ESP_LOGI(TAG, "Wi-Fi from now: %d links, %lu s after boot", n, (unsigned long)(boot_ms / 1000));
     ftm_init();
