@@ -14,7 +14,7 @@ Notes on how the button moves between power states, what each state keeps runnin
 | On | powered | full: network, Coded, phones | runs | idle → auto-off; lid 17 s / BOOT 3 s / page → off; dead battery → dead sleep |
 | Auto-off | dark; ring and displays 1.5 s every 20 s (won: the ring blinks on-off-on-off-on; battery read then) | as on | runs | tap or any command → on (no startup test); countdown at 5:05 or a win → on; idle (setting) → off, not while a countdown runs; dead battery → dead sleep |
 | Peek | powered (battery shown 6 s) | as on | as it was | 3 presses or a new 3 s hold → on; otherwise back to off / shipping / low sleep |
-| Off | dark | legacy adverts every 2–2.5 s, phones only | clocks paused (teams owner stays) | lid held 3 s → peek; page → on; low battery or 8 days → low sleep |
+| Off | dark | legacy adverts every 2–2.5 s, phones only | switched off by someone: clocks paused (teams owner stays); after an idle time: they run on, a win without the alarm | lid held 3 s → peek; page → on; low battery or 8 days → low sleep |
 | Shipping (deep) | off | none | saved | lid held 10 s, let go within 1 s, 3 taps within 1 s each → on (below); USB appearing → peek → shipping again; USB going → sleeps again |
 | Low (deep) | off | none | saved | lid held 3 s → peek (can turn on); USB → peek → off; timer every 6 h; PWR_EN held while on USB |
 | Dead (deep) | off | none | saved, clocks run on the LP timer | lid → "bAtt Lo" (no sound) → sleeps again; never peeks or turns on (once a wake reading is back above dead, a 3 s hold peeks as from low); a reading at every wake: hourly, every minute on USB; up to low → low sleep; ten rest readings in a row below 3.15 V (each ≥ 10 s after the last counted, the last ≥ 10 min after the first; any rest reading counts) → overdischarge (one at or above 3.15 V clears the count, nothing else does); PWR_EN held while on USB |
@@ -87,7 +87,7 @@ The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in eve
 | Half the LEDs | 11 min | every second ring and strip LED off |
 | Dim | 31 min | 10 % brightness |
 | Auto-off | 61 min | dark, still in the game and network (11 min at most when low) |
-| Off | 121 min | auto-off becomes off; not while a countdown runs on this button |
+| Off | 121 min | auto-off becomes off; not while a countdown runs on this button (a count-up runs on while off) |
 
 Idle means no press and no BLE command on this button.
 

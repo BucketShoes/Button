@@ -22,9 +22,14 @@
   #nav[hidden] { display: none; }
   #nav button { padding: 5px; line-height: 0; }
   #nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  /* One per node: a short name, in its owner's colour, faint when it isn't heard. */
+  /* One per node: a short name over the count that's ticking, in its owner's colour, faint when it isn't heard; being
+     taken, that team's colour fills it clockwise. */
   #nav-nodes { display: contents; }
-  #nav button.nn { min-width: 36px; height: 36px; padding: 0 4px; font: 700 12px/1 system-ui, sans-serif; border-width: 2px; }
+  #nav button.nn { min-width: 46px; height: 36px; padding: 0 2px; font: 700 12px/1.15 system-ui, sans-serif; border-width: 2px; }
+  #nav button.nn span { display: block; }
+  #nav button.nn .nt { font: 700 11px/1.15 ui-monospace, Consolas, monospace; }
+  #nav button.nn .nt:empty { display: none; }
+  #nav button.nn.held { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   #nav button.nn.own { color: #111; }
   #nav button.nn.off { opacity: .45; }
   #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; margin-left: auto; }
@@ -218,15 +223,13 @@
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
   footer a, .note a { color: var(--accent); }
-  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { min-width: 34px; height: 34px; padding: 0 2px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
+  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
 </style>
 </head>
 <body>
 <header>
   <nav id="nav" aria-label="Sections" hidden>
     <button data-to="game" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4"/><rect x="3" y="10" width="18" height="4"/><rect x="3" y="16" width="18" height="4"/></svg></button>
-    <button data-to="all-d" title="Global actions" aria-label="Global actions"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l7 5V5L8 10zM18 9a4 4 0 0 1 0 6"/></svg></button>
-    <button data-to="lines-d" title="Lines" aria-label="Lines"><svg viewBox="0 0 24 24"><path d="M7 12h3M14 12h3"/><circle cx="4.5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19.5" cy="12" r="2.5"/></svg></button>
     <button data-to="map-d" title="Map" aria-label="Map"><svg viewBox="0 0 24 24"><path d="M12 21c-4-5-6.5-8-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 13 16 16 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></svg></button>
     <button data-to="tl-d" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></button>
     <span id="nav-nodes"></span>
@@ -510,7 +513,7 @@
         <label title="Minutes with no press and no page command. 0 = never; 34560 (24 days) at most.">Idle: half the LEDs</label><span class="unit"><input type="number" class="f-idle0 num" min="0" max="34560" step="1"> mins</span>
         <label title="10 % brightness">Idle: dim</label><span class="unit"><input type="number" class="f-idle1 num" min="0" max="34560" step="1"> mins</span>
         <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
-        <label title="Auto-off becomes off: out of the network and the clocks pause (holding the lid 3 s peeks; then another 3 s hold or three taps turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
+        <label title="Auto-off becomes off: out of the network, but its clock runs on; one that runs out meanwhile is a win with no alarm, shown when it's next turned on. Switched off by someone, the clocks pause instead (holding the lid 3 s peeks; then another 3 s hold or three taps turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
         <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="Keeps the switched power rails (PWR_EN) on while on or auto-off, as USB does, instead of switching them on for each auto-off display flash. Each switch-on is a current step that browned out one button; held on, the dark displays and LEDs draw a little all the time. Off with a dead battery.">Power rails held on</label><input type="checkbox" class="f-pwrhold">
@@ -2041,6 +2044,7 @@ class Btn {
     };
     this.row.addEventListener("click", show);
     this.nav = document.createElement("button");
+    this.nav.innerHTML = `<span class="nv"></span><span class="nt"></span>`;
     this.nav.addEventListener("click", show);
     document.getElementById("nav-nodes").append(this.nav);
     document.getElementById("ov").append(this.row);
@@ -2318,7 +2322,7 @@ class Btn {
       box.style.borderColor = col;
       box.style.background = own ? col : "";
       box.classList.toggle("own", own);
-      box.classList.toggle("tick", live && s.running && s.owner === t && !s.won && s.power !== 2);
+      box.classList.toggle("tick", live && s.running && s.owner === t && !s.won && (s.power !== 2 || timed));  // (off after an idle time, it counts on)
       box.classList.toggle("won", live && s.won && s.winner === t);
       let tv = !live ? "--:--" : timed ? fmtMs(this.liveTime(t), !c.countUp) : this.gameMode() === MODE_ONE ? " " : "–";  // (no-break space, keeps the box height)
       if (live && this.line && this.line.id && !s.won) {
@@ -2346,11 +2350,21 @@ class Btn {
     return id ? id[1].toUpperCase() : num ? n.slice(0, 4 - num[1].length).trim() + num[1] : n.slice(0, 4).trim();
   }
   renderNav(live) {
-    const s = this.state, c = this.cfg, who = s && c ? (s.won ? s.winner : s.owner) : -1, b = this.nav;
-    b.className = "nn" + (who >= 0 ? " own" : "") + (live ? "" : " off");
-    b.textContent = this.shortName();
+    const s = this.state, c = this.cfg, b = this.nav, known = s && c, who = known ? (s.won ? s.winner : s.owner) : -1;
+    // The count that's ticking: in a line, the sooner of the teams' waits to take it; else its owner's clock.
+    let t = "";
+    if (known && live && !s.won) {
+      const w = this.line && this.line.id ? [0, 1].map(k => lineRule(this, k)).filter(r => r.enabled && r.wait > 0).map(r => r.wait) : [];
+      if (w.length) t = fmtMs(Math.min(...w), true);
+      else if (s.running && s.owner >= 0 && this.gameMode() !== MODE_TEAMS) t = fmtMs(this.liveTime(s.owner), !c.countUp);
+    }
+    const held = known && live && s.held && s.holdStage === 0 && !s.won && !s.gamePaused && s.target >= 0;
+    b.className = "nn" + (held ? " held" : who >= 0 ? " own" : "") + (live ? "" : " off");
+    $(b, ".nv").textContent = this.shortName();
+    $(b, ".nt").textContent = t;
     b.title = this.label();
-    b.style.background = who >= 0 ? c.colour[who] : "";
+    const base = who >= 0 ? c.colour[who] : "#2d2738";
+    b.style.background = held ? `conic-gradient(${c.colour[s.target]} ${Math.min(360, 360 * s.heldMs / c.holdMs)}deg, ${base} 0)` : who >= 0 ? base : "";
   }
 
   render() {
@@ -2397,7 +2411,7 @@ class Btn {
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }
     else if (s.owner >= 0) { text = `${teamName(s.owner)} ${s.running ? "owns it" : "owns it – paused"}`; col = c.colour[s.owner]; }
     else text = `Uncaptured${s.running ? "" : " · not started"}`;
-    if (s.power === 2) text = "Powered off · Power on, or hold its lid 3 s";
+    if (s.power === 2) text = `Powered off${s.running && s.owner >= 0 && !s.won && this.gameMode() !== MODE_TEAMS ? `, still counting for ${teamName(s.owner)}` : s.won ? `, ${teamName(s.winner)} won` : ""} · Power on, or hold its lid 3 s`;
     else if (s.power === 1) text = "Peeking (showing battery) · hold its lid 3 s, or tap it three times, or Power on";
     else if (s.power === 3) text += " · auto-off: dark, still in the game · a tap or any command brings it back";
     else if (s.dimmed) text += ` · idle ${c.idle[1]} min+ (dimmed; auto-off at ${c.idle[2]} min)`;

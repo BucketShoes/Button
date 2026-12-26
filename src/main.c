@@ -1056,11 +1056,14 @@ static void game_reset(uint32_t now)
 }
 
 static void activity(uint32_t now);
+static bool switched_on(void);  // (the power choice; further down)
 static void game_win(int t, uint32_t now)
 {
     s_winner = t;
     s_running = false;
-    s_win_alarm_until = now + WIN_ALARM_MS;
+    // (Off, counting on from an idle time, or the time away worked out as it comes back: no alarm, then or when it's
+    // next turned on. It shows who won.)
+    s_win_alarm_until = now + (switched_on() ? WIN_ALARM_MS : 0);
     s_win_next_sound = now;
     activity(now);  // a win is an event: it stays on (lit, the fanfare) for the whole idle time
     ESP_LOGI(TAG, "TEAM %d WINS", t + 1);
@@ -1724,6 +1727,7 @@ static uint32_t s_last_activity;
 typedef enum { INTENT_ON, INTENT_OFF, INTENT_SHIP } intent_t;
 static const char *const INTENT_NAME[] = {"on", "off", "shipping"};
 static intent_t s_intent;
+static bool switched_on(void) { return s_intent == INTENT_ON; }
 
 static void intent_set(intent_t i)
 {
@@ -2611,7 +2615,6 @@ static void power_set(pwr_t to, uint32_t now)
     if (to == PWR_OFF) {
         // Saved as off before the off sound: a reset during it (a brown-out on a loud sound) must come
         // back off, not as the last loop pass left it (on).
-        if (game_mode() != MODE_TEAMS) s_running = false;  // clocks pause while off
         game_save_as(PWR_OFF);
     }
     if (to == PWR_OFF || to == PWR_AUTO) {
@@ -2664,6 +2667,14 @@ static void line_wake(uint32_t now)
         power_set(PWR_ON, now);
     }
     activity(now);
+}
+
+// Switched off by someone (the lid, BOOT, the page, shipping): the clocks stop, also when it was already off or peeking.
+// Off after an idle time, or back to off after a peek, is power_set alone: they run on, as in auto-off.
+static void switch_off(uint32_t now)
+{
+    if (game_mode() != MODE_TEAMS) s_running = false;
+    power_set(PWR_OFF, now);
 }
 
 static uint32_t auto_off_ms(void)
@@ -3733,7 +3744,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         factory_reset(now);
         break;
     case OP_POWER_OFF:
-        power_set(PWR_OFF, now);
+        switch_off(now);
         intent_set(INTENT_OFF);  // (also out of shipping, from a shipping peek)
         break;
     case OP_SET_PLACE:
@@ -3822,7 +3833,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             // start after it would go straight back (only a new firmware would bring it out). So off instead,
             // still in the network, as a button with a good battery is (a stopgap: design/plans.md).
             ESP_LOGW(TAG, "factory off requested: off instead (this board has nothing that wakes it from deep sleep)");
-            power_set(PWR_OFF, now);
+            switch_off(now);
             intent_set(INTENT_OFF);
             break;
         }
@@ -5049,6 +5060,10 @@ void app_main(void)
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
         }
+        // (off with a clock running: up at the moment it runs out, so the win is logged at its time)
+        int32_t win = s_pwr == PWR_OFF && s_running && s_owner >= 0 && s_winner < 0 ? to_win_ms(s_owner) : -1;
+        if (win >= 0 && (uint32_t)win < period) period = win < 1 ? 1 : (uint32_t)win;
+        if (s_pwr == PWR_OFF && s_tl_on && s_winner != s_tl.winner) period = 20;  // (and the pass that logs it)
         // (off, the lid pressed: its hold is timed here; held on after that, once more to arm its release, see wake_rearm)
         if (s_pwr == PWR_OFF && s_face.state && (s_off_press || !s_release_armed || !any_face_raw())) period = 20;
         if (s_pwr != PWR_OFF) {  // (ranging's next step: its turns keep time)
@@ -5092,7 +5107,7 @@ void app_main(void)
             s_boot_off_showing = s_pwr != PWR_OFF && held < BOOT_OFF_MS;
             if (held >= BOOT_OFF_MS && s_boot_off_done != press) {
                 s_boot_off_done = press;
-                power_set(PWR_OFF, now);
+                switch_off(now);
                 intent_set(INTENT_OFF);
             }
             if (held >= BOOT_FACTORY_MS && s_boot_factory_done != press) {
@@ -5135,7 +5150,7 @@ void app_main(void)
             if (s_face.state) hold_progress(now, input_held_ms(&s_face));
             if (s_lid_off_request) {
                 s_lid_off_request = false;
-                power_set(PWR_OFF, now);
+                switch_off(now);
             }
             if (fe < 0) {
                 on_face_release(s_face.last_active_ms - s_face.press_ms);
@@ -5160,7 +5175,7 @@ void app_main(void)
         }
         if (s_factory_off_at && (int32_t)(now - s_factory_off_at) >= 0) {
             s_factory_off_at = 0;
-            if (s_pwr != PWR_OFF) power_set(PWR_OFF, now);  // the off sound, peripherals down
+            switch_off(now);  // the off sound, peripherals down
             intent_set(INTENT_SHIP);  // kept through every wake but a press or command that turns it on
             deep_sleep(DEEP_SHIP);
         }

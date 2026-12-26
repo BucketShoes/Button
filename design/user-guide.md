@@ -23,7 +23,7 @@ press **Connect to a node**. You can connect to several. With no hardware, add `
 
 - **Keep screen on** (at the bottom of the page, on by default): stops the phone locking while the page is in front, so a ref can glance at it mid-game. Chrome allows it straight away; a browser that wants a tap first gets one from the next tap anywhere on the page. Next to it, "(on)" means it is working. Untick it to save battery; the choice is remembered.
 - **Game bar** (top): pause and resume the whole game, and play a sound (whistle by default) on every button. Game resume undoes the game pause: each button goes back to exactly what it was doing, so a button that was paused or uncaptured stays that way.
-- **Icons in the top bar:** a link to each section, which it opens, then one to each node's panel: a short form of its name, in its owner's colour, faint while it isn't heard. They appear once a node is connected.
+- **Icons in the top bar:** links to the overview, the map and the timeline, then one to each node's panel: a short form of its name over the count that's ticking on it (its owner's clock; in a line, the sooner of the waits until a team can take it), in its owner's colour, faint while it isn't heard. While someone holds it, it fills clockwise in the colour of the team taking it. They appear once a node is connected.
 - **Overview:** one row per button, sized so about 5 fit on a phone screen. Name and battery on the left, then a box per team (team names once at the top of each column):
   - thick border in the team colour, filled for the owner;
   - underlined time while that clock is ticking, blinking on a win. In one-timer mode the shared clock shows in the owner's box only, and the other box is empty;
@@ -142,16 +142,17 @@ The protocol is in [ble-protocol.md](ble-protocol.md).
   - A tap, or any command from the page or the network, brings it straight back as if it had stayed on. The tap isn't a game press, and there's no startup test.
   - The ring, strip and displays show the state for 1.5 s every 20 s (at the set brightness, all the LEDs, both displays), for anyone too far away to tap it. After a win the ring blinks on-off-on-off-on in it, so it reads as already won. The battery is read then too.
   - A countdown running on it brings it back for its last 5 min (at 5:05), and a win brings it back too.
-  - After 121 min idle it turns off, unless a countdown is running on it.
+  - After 121 min idle it turns off, unless a countdown is running on it. Any other clock runs on while it's off (see Off).
 - **Turning it off:**
   - Hold the lid for about 18 s (hold + 14 s, plus the capture call if the hold captured), hold BOOT for 3 s, use the page's Power off (the page then lets go of its link to that button), or let auto-off run out.
-  - Clocks pause; a teams-only owner stays. The game is saved to flash as well.
+  - Turned off by someone, the clocks pause; a teams-only owner stays. Off by itself after an idle time, or a peek ending, they run on. The game is saved to flash as well.
 - **The power choice:** on, off or shipping, whichever was last chosen, is saved in flash.
   - Any reset (USB, a crash, the cell swapped) comes back to it. A new firmware image comes up on, so a flash shows the startup test.
   - Only a press, a hold or a page command changes it. Nothing else turns the button on or takes it out of shipping. Auto-off and a dead battery don't change it.
 - **The game state:** kept in RTC RAM, which survives deep sleep and every reset but a power-on, with the LP timer for the time away (a clock that ran out meanwhile wins). Every shutdown also writes it to flash. After a power-on (the cell swapped) it comes back from flash with the clocks paused. A reboot from the page starts fresh.
 - **Off:**
   - PWR_EN is low, so only the ESP is powered, and it light-sleeps.
+  - A clock that was running when it went off by itself runs on. If it runs out meanwhile that's the win, logged at its time, with no alarm: it shows who won when it's next turned on.
   - BLE keeps advertising slowly (legacy only, every 2–2.5 s), so the page can connect and power it on, or identify it.
   - It checks the battery hourly, briefly powering VSYS to read it.
   - BLE only runs for 8 days; then it goes to deep sleep (a 3 s hold peeks, as before).
