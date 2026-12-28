@@ -55,6 +55,7 @@ const slog = (() => {
     if (!link || !link.up) return alert("Download needs a direct connection to this button (its scan log isn't passed through the network).");
     if (job) return alert("A download is already going.");
     job = { link, b, info: null, after: 0, sectors: [], cur: null, t0: performance.now(), timer: null };
+    link.fast("slog", true);  // (2M or 1M for the download, then back to Coded)
     status("asking…");
     await req(link, [0]).catch(() => {});
     tickle();
@@ -112,6 +113,7 @@ const slog = (() => {
     const j = job;
     job = null;
     clearTimeout(j.timer);
+    j.link.fast("slog", false);
     const st = j.b.el.querySelector(".slog-st");
     if (err && !j.sectors.length) { if (st) st.textContent = err; return; }
     // The file: "SLOGFILE", u16 node, f64 wall-clock ms at the download (NaN: the network time wasn't known), u32

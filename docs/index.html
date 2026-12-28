@@ -914,7 +914,12 @@ const teamName = t => t === 0 ? "Team 1" : t === 1 ? "Team 2" : "Uncaptured";
 // walking out of its range. What an admin does is an event too, from this page's own origin: sent through the
 // active link and passed on like any other, so it can't be lost or happen twice.
 const FRAME_VERSION = 2, F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6;
-const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_NAMES2 = 15, F_BACKFILL = 16;  // devices heard (design/trackers.md); 8 (mute) is between buttons
+const F_SCAN = 7, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_NAMES2 = 15, F_BACKFILL = 16;
+// Asks the button to move this link to 2M or 1M (u8 1) or back to Coded S8 (u8 0): a browser can't ask for a PHY
+// itself. Fast while this page catches up at a connect, and during a scan-log download; Coded otherwise, for range.
+// The catch-up is over when no old event (CATCHUP_OLD_MS or more behind now: live ones keep coming in a busy game)
+// has come for CATCHUP_QUIET_MS.
+const F_LINKPHY = 17, CATCHUP_QUIET_MS = 3000, CATCHUP_MAX_MS = 120000, CATCHUP_OLD_MS = 10000;  // devices heard (design/trackers.md); 8 (mute) is between buttons
 const S_EV = 4, K_BUTTON = 1, K_ADMIN = 2, ALL = 0xffff;
 // Timeline events (stream 4; see src/main.c, "timeline", for what each carries).
 const EV = { SNAP: 0, CAPTURE: 1, OWNER: 2, CLOCK: 3, RUN: 4, GPAUSE: 5, WIN: 6, PRESS: 7, RESULT: 8, POWER: 9, BOOT: 10,
@@ -1794,6 +1799,8 @@ const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&l
 class Link {
   constructor(device) {
     this.device = device;
+    this.fastWhy = new Set();  // what wants this link fast ("catchup", "slog")
+    this.fastSent = null;      // what the button was last told (null: nothing yet on this connect)
     this.queue = Promise.resolve();
     this.up = false;
     this.closed = false;
@@ -1841,15 +1848,29 @@ class Link {
       this.up = true;
       this.retry = 0;
       this.lastRx = performance.now();
+      this.fastSent = null;
       if (net.active === this) { this.hello(true); net.sendSummary(this); }  // (still the active one: say so again)
       else if (!net.active || !net.active.up) net.makeActive(this);
       else this.hello(false);
+      // The catch-up comes on the active link: fast (Chrome connected on 1M, so it has that) until the events stop.
+      this.lastItems = this.catchupFrom = performance.now();
+      if (net.active === this) this.fast("catchup", true);
+      else this.fast(null, false);  // (Coded at once)
       this.readLink();
     } catch (e) {
       console.warn(e);
       this.error = e.message;
       this.scheduleReconnect();
     }
+  }
+  fast(why, on) {
+    if (why) on ? this.fastWhy.add(why) : this.fastWhy.delete(why);
+    const want = this.fastWhy.size > 0;
+    if (!this.up || want === this.fastSent) return;
+    this.fastSent = want;
+    const [f, dv] = frame(F_LINKPHY, 1);
+    dv.setUint8(6, want ? 1 : 0);
+    this.write(f).catch(e => console.warn("link phy:", e.message));
   }
   hello(active) {
     this.active = active;
@@ -1875,9 +1896,13 @@ class Link {
           timeline.changed();
         }
         break;
-      case F_ITEMS:
+      case F_ITEMS: {
+        const n = net.now();
+        for (let o = 6; o + 8 <= dv.byteLength; o += 8 + dv.getUint8(o + 7))
+          if (n === null || ((n - dv.getUint32(o + 3, true)) | 0) >= CATCHUP_OLD_MS) { this.lastItems = performance.now(); break; }
         if (this === net.active) net.onItems(dv);
         break;
+      }
       case F_SCAN:
         if (this === net.active) devices.onScan(dv);
         break;
@@ -1898,6 +1923,8 @@ class Link {
   }
   onDisconnect() {
     this.up = false;
+    this.fastWhy.delete("catchup");
+    this.fastSent = null;
     this.info = null;
     if (net.active === this) net.pickActive(true);
     if (!this.closed) this.scheduleReconnect();
@@ -2600,6 +2627,11 @@ function renderLinks() {
 function tick() {
   const d = new Date();
   document.getElementById("wall").textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  // The catch-up is over when the events stop (or it has gone on too long): the link back to Coded, for range.
+  for (const l of net.up()) if (l.fastWhy.has("catchup")) {
+    const t = performance.now();
+    if (t - l.lastItems > CATCHUP_QUIET_MS || t - l.catchupFrom > CATCHUP_MAX_MS) l.fast("catchup", false);
+  }
   // A link that's up but silent (buttons send a heartbeat every second) is broken: reconnect it.
   for (const l of net.up()) if (performance.now() - l.lastRx > SILENT_RECONNECT_MS) {
     console.warn(`${l.label()}: no data for ${SILENT_RECONNECT_MS / 1000} s, reconnecting`);

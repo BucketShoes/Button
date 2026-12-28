@@ -42,7 +42,7 @@ static const char *TAG = "mesh";
 //   RANGEREQ   (phones) send me every FTM range you know
 //   RANGES     entries: u16 from, u16 to, u16 cm (0xFFFF: no answer), u8 spread (5 cm), u16 age s
 #define FRAME_VERSION 2
-enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14, F_NAMES2 = 15, F_BACKFILL = 16 };
+enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14, F_NAMES2 = 15, F_BACKFILL = 16, F_LINKPHY = 17 };
 enum { S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 // A button's hello flags: bit1 it serves a page's backfill; bit2 turn your mesh on (and power on, if off); bit3 and
@@ -1341,6 +1341,9 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         break;
     case F_LOGREQ:
         if (l->ready && l->active) on_logreq(l, p + HDR, n - HDR);
+        break;
+    case F_LINKPHY:  // (a page: u8 1 this link fast, 0 back to Coded)
+        if (l->kind != K_BUTTON && n >= HDR + 1) ble_phone_fast(l->conn, p[HDR] == 1);
         break;
     case F_BACKFILL:
         if (l->ready && l->active) on_backfill(l, p + HDR, n - HDR);

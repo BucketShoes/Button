@@ -99,6 +99,9 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);
 // symmetric.
 #define BLE_LINK_REPORT_LEN 2
 void ble_set_mobile(bool mobile);
+// A page asks for its link fast (2M, else 1M) while it catches up or downloads, or back to Coded S8 (mesh.c
+// F_LINKPHY). The browser can't ask for a PHY itself, so the button does, and the phone's controller agrees.
+void ble_phone_fast(uint16_t conn, bool fast);
 // The mesh setting (mesh.c mesh_set_mesh): off, the adverts leave out the "want mesh" flag, no mesh scans run, and
 // no node is connected to (unless the reach function says so). The node itself runs as normal.
 void ble_set_mesh(bool on);
