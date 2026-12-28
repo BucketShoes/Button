@@ -103,7 +103,7 @@ are gone. "As built" at the end has the values and the choices made while buildi
     group (a chain, so every member works out the same groups);
   - any member whose latest hold event is a press or a stage is counted in (still held);
   - one whose result is a reset is confirmed; any other result (let go earlier, held on to power-off) drops it out;
-  - the line is the group in the order they were pressed (the same ms: by node id).
+  - the line is the group in node-id order.
 - **Until it's confirmed:** a late event ("I let go at 4 s: a capture, not a reset") changes the group whenever it
   arrives, and every member works out the same new line. It's cheap to count every held button in and take it out
   if it wasn't.
@@ -125,9 +125,8 @@ are gone. "As built" at the end has the values and the choices made while buildi
     confirm that arrives later still sets the line, unless an admin has set it since. (Stopping each one at its own
     next press, as first built, didn't line up in time at all: one member could take a latecomer another had
     stopped listening for.)
-- **Order** at forming: as they were pressed (by node id until 2026-12-29; what matters is that every button works
-  out the same one from the same events). A member found later goes on the end, so no one already placed on
-  the field by the number they showed has to move (slotting it in would renumber the others). It gets
+- **Order** at forming: by node id. A member found later goes on the end, so no one already placed on
+  the field by the number they showed has to move (slotting it in by node id would renumber the others). It gets
   the same line colour, so it looks like a founder; the "LinE" sweep down the line on each button may cycle only
   the founders on some, which is fine.
 - **The same machinery later for "hold two buttons together to capture":** the capture sounds less final until

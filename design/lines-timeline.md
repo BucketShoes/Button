@@ -63,10 +63,10 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 - **Hold them together** (a stack pressed at once, or everyone holding): each button sees the others holding in
   their hot items. While two or more hold at once, they flash a shared random colour on a shared beat (network
   time). The ones whose hold-resets land within ±1 s of each other form a new line (since then by when they were
-  pressed: `event-sync.md`, "Lines"), numbered in the order they were pressed;
-  the admins put them on the field by the number each shows. (By node id until 2026-12-29: every button has the same
-  events, so any fixed order lets each work out the same numbers by itself, but that one gave the same buttons the same
-  places every time.)
+  pressed: `event-sync.md`, "Lines"), numbered in node-id order;
+  the admins put them on the field by the number each shows. (Every button has the same events, so any fixed order lets
+  each work out the same numbers by itself. In the order pressed was built and put back the same day, 2026-12-29, by the
+  user's decision: the same buttons keep the same places.)
 - **A hold-reset alone** leaves its line.
 - **On joining:** "LinE" / "A  3" (line A, 3rd) for 15 s, in the line's colours. Taps don't end it: the usual way is to
   stack the buttons and push, so they get tapped by accident. A quadruple tap shows it again, for 2 s.

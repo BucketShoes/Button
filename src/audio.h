@@ -9,8 +9,8 @@
 
 void audio_init(void);
 void audio_play(int slot, const note_t *notes, int n);  // replaces whatever the slot was playing
+void audio_play_from(int slot, const note_t *notes, int n, uint32_t ms);  // the same from ms into it (synth_play_from)
 void audio_stop(int slot);
-void audio_set_tempo(int slot, float rate);  // how fast it goes through its notes, also while playing (1: as written)
 #define VOLUME_MAX 125
 void audio_set_volume(int v);  // percent: 0 mute, 1..100 = -40..0 dB, up to VOLUME_MAX = +10 dB
 void audio_set_allowed(bool on);  // false while VSYS is off: amp + PDM off, sounds dropped

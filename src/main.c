@@ -193,21 +193,11 @@ static bool medieval(void) { return s_cfg.sound_set == SOUNDS_MEDIEVAL; }
 #define PLAIN_GAIN_MEDIEVAL 128
 static void play(sound_t s)
 {
-    for (int i = 0; i < s.count; i++) audio_play(s.v[i].slot, s.v[i].notes, s.v[i].n);
+    for (int i = 0; i < s.count; i++) audio_play_from(s.v[i].slot, s.v[i].notes, s.v[i].n, s.v[i].from);
 }
-static void build_tempo(float rate)
-{
-    audio_set_tempo(SLOT_BUILD, rate);
-    audio_set_tempo(SLOT_BUILD2, rate);
-}
-static void start_build(uint32_t ms)  // ends at the capture
-{
-    build_tempo(1);
-    play(sounds_build(s_cfg.sound_set, ms));
-}
+static void start_build(uint32_t ms) { play(sounds_build(s_cfg.sound_set, ms)); }  // ends at the capture
 static void stop_build(void)
 {
-    build_tempo(1);
     audio_stop(SLOT_BUILD);
     audio_stop(SLOT_BUILD2);
 }
@@ -398,6 +388,8 @@ static rgb_t team_colour(int t)
 static bool s_hold_slow;
 static float s_hold_prog, s_hold_rate;
 static uint32_t s_hold_prog_at, s_hold_late;
+static uint32_t s_hold_len;               // how long this hold is expected to take to the capture, as things stand
+static uint32_t s_build_len, s_build_at;  // the hold the build-up playing was made for (0: none yet), and when it started
 static uint32_t hold_capture_ms(void) { return s_cfg.hold_ms + s_hold_late; }
 static uint32_t hold_count_ms(void) { return hold_capture_ms() + s_hold_shift; }  // the count to the pause starts
 static uint32_t hold_pause_ms(void) { return hold_count_ms() + PAUSE_EXTRA_MS; }
@@ -561,14 +553,9 @@ static void sort_ids(uint16_t *ids, int n)
             ids[b - 1] = t;
         }
 }
-// A line's id from its members, whatever their order: the same buttons get the same letter.
 static uint16_t line_id_of(const uint16_t *ids, int n)
 {
-    uint16_t s[LINE_MEMBERS];
-    if (n > LINE_MEMBERS) n = LINE_MEMBERS;
-    memcpy(s, ids, (size_t)n * sizeof s[0]);
-    sort_ids(s, n);
-    uint16_t id = (uint16_t)esp_rom_crc32_le(0x4C696E65u, (const uint8_t *)s, (uint32_t)(n * sizeof s[0]));
+    uint16_t id = (uint16_t)esp_rom_crc32_le(0x4C696E65u, (const uint8_t *)ids, (uint32_t)(n * sizeof ids[0]));
     return id ? id : 1;
 }
 
@@ -872,9 +859,8 @@ static void line_watch(uint32_t now)
 // FORM_WINDOW_MS of the one before, by their network times) are a group; a member still held counts in, one whose
 // result is a reset is confirmed, any other result drops it out. A late event changes the group whenever it
 // comes, and every member works out the same new line.
-// The line's id stays put once formed: at its reset each member proposes one (the group it saw, in the order they were
-// pressed, the id from those; by node id until 2026-12-29, which gave the same buttons the same places every time); the
-// earliest proposal from the group wins (then the lower id), and members it
+// The line's id stays put once formed: at its reset each member proposes one (the group it saw, in node-id order,
+// the id from those); the earliest proposal from the group wins (then the lower id), and members it
 // didn't have (heard of later) go on the end. So a late member joins the line that's there, as the same line.
 // Then it's made final: the winning proposer confirms the line as it has it, latecomers included, at the end of
 // its "LinE" display (FORM_CONFIRM_MS), and every member takes that list as it is, whenever it comes. Without a
@@ -899,7 +885,7 @@ static bool ep_counts(const peer_t *p)  // still held, or let go at the reset
     return p->ep_hold == HOLD_HELD || (p->ep_hold == HOLD_DONE && p->ep_result == RES_RESET);
 }
 // The group this button's latest press is in: counted are those held (held_only) or held and reset (else).
-// Node ids, in the order they were pressed (the same ms: by id). 0 if this button has no press.
+// Node ids, sorted. 0 if this button has no press.
 static int form_group(uint16_t *ids, bool held_only)
 {
     const peer_t *me = peer_find(mesh_id());
@@ -921,7 +907,7 @@ static int form_group(uint16_t *ids, bool held_only)
     }
     // By press time, then split where the gap is more than the window: the run with this button's in it.
     for (int a = 1; a < n; a++)
-        for (int b = a; b > 0 && (at[b - 1] > at[b] || (at[b - 1] == at[b] && c[b - 1]->id > c[b]->id)); b--) {
+        for (int b = a; b > 0 && at[b - 1] > at[b]; b--) {
             const peer_t *t = c[b];
             c[b] = c[b - 1];
             c[b - 1] = t;
@@ -936,6 +922,7 @@ static int form_group(uint16_t *ids, bool held_only)
     while (hi + 1 < n && at[hi + 1] - at[hi] <= FORM_WINDOW_MS) hi++;
     int m = 0;
     for (int i = lo; i <= hi; i++) ids[m++] = c[i]->id;
+    sort_ids(ids, m);
     return m;
 }
 static bool id_in(uint16_t id, const uint16_t *ids, int n)
@@ -989,7 +976,7 @@ static void form_update(uint32_t now)
     int mn = 0;
     for (int k = 0; k < w->prop_n; k++)
         if (id_in(w->prop[k], g, n)) m[mn++] = w->prop[k];
-    for (int k = 0; k < n; k++)  // (g is in the order they were pressed)
+    for (int k = 0; k < n; k++)  // (g is in node-id order)
         if (!id_in(g[k], w->prop, w->prop_n) && mn < LINE_MEMBERS) m[mn++] = g[k];
     form_join(w->prop_id, m, mn, now);
 }
@@ -1167,6 +1154,8 @@ static void on_face_press(uint32_t now)
     s_hold_prog = 0;
     s_hold_prog_at = 0;
     s_hold_rate = 1;
+    s_hold_len = s_cfg.hold_ms;
+    s_build_len = 0;
     s_hold_gp = s_game_paused;
     s_off_warn_started = false;
 
@@ -1241,7 +1230,8 @@ static void on_face_release(uint32_t held)
 
 // While a hold builds up in a line: true if a neighbour's capture has locked it out. Waiting for the result of a hold
 // beside it that finishes first, it slows down so as to finish when it would give up on it; once it's heard that that one
-// was let go, it catches up to its usual time, or captures at once if that's past.
+// was let go, it catches up to its usual time, or captures at once if that's past. (The ring slows; the sound is
+// build_follow's.)
 static bool hold_locked_out(uint32_t held)
 {
     const uint32_t h1 = s_cfg.hold_ms;
@@ -1260,9 +1250,25 @@ static bool hold_locked_out(uint32_t held)
     if (left <= 0 || ms < 1) s_hold_prog = h1;
     else {
         float r = left / ms;
-        if (fabsf(r - s_hold_rate) > 0.02f * s_hold_rate) build_tempo(s_hold_rate = r);
+        if (fabsf(r - s_hold_rate) > 0.02f * s_hold_rate) s_hold_rate = r;
     }
+    s_hold_len = ms >= 1 ? held + (uint32_t)ms : held;
     return false;
+}
+
+// The build-up is always one made for the hold's length as it's expected to be (s_hold_len), so a hold waiting for the one
+// beside it sounds like any hold a second or two longer, and once that one is let go, like a usual one again from there.
+// (Until 2026-12-29 the usual one's playback was slowed down: a 3 s one stretched over 6 s has its beats twice as far
+// apart as any real one, so it sounded slower than the one for 8 s.)
+#define BUILD_CHANGE_MS 60  // not for less than this, nor more often
+static void build_follow(uint32_t now, uint32_t held)
+{
+    if (held >= s_hold_len) return;  // (about to capture)
+    uint32_t d = s_hold_len > s_build_len ? s_hold_len - s_build_len : s_build_len - s_hold_len;
+    if (s_build_len && (d < BUILD_CHANGE_MS || now - s_build_at < BUILD_CHANGE_MS)) return;
+    s_build_len = s_hold_len;
+    s_build_at = now;
+    play(sounds_build_from(s_cfg.sound_set, s_hold_len, held));
 }
 
 static void game_tick(uint32_t now, uint32_t dt);
@@ -1271,12 +1277,8 @@ static void hold_progress(uint32_t now, uint32_t held)
     const bool won = s_winner >= 0;
 
     // The build-up into the capture (the sound set's), made for the whole hold time, so it
-    // means the same thing at 3 s or 20 s.
-    if (s_hold_stage == HS_BUILD && !won && !s_hold_gp && !s_denied && !s_build_started) {
-        s_build_started = true;
-        uint32_t ms = s_cfg.hold_ms > held ? s_cfg.hold_ms - held : 1;
-        start_build(ms);
-    }
+    // means the same thing at 3 s or 20 s. (Played below, once it's known whether this hold has to wait.)
+    if (s_hold_stage == HS_BUILD && !won && !s_hold_gp && !s_denied && !s_build_started) s_build_started = true;
 
     // In a line, a neighbour captured while this one was being held, and that was what the team was coming from: the
     // let-down, and no capture (from here on it's a denied press).
@@ -1292,6 +1294,7 @@ static void hold_progress(uint32_t now, uint32_t held)
         tl_stage();
         ESP_LOGI(TAG, "locked out at %lu ms: a neighbour was captured", (unsigned long)held);
     }
+    if (s_hold_stage == HS_BUILD && s_build_started && !s_denied && !won) build_follow(now, held);
 
     if (s_hold_stage == HS_BUILD && (s_hold_slow && !s_denied ? s_hold_prog >= s_cfg.hold_ms : held >= hold_capture_ms())) {
         if (s_hold_slow && held > s_cfg.hold_ms) s_hold_late = held - s_cfg.hold_ms;

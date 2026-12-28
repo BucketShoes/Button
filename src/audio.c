@@ -30,6 +30,7 @@ typedef struct {
     int slot;           // SLOT_*, or CMD_PCM
     const note_t *notes;
     int n;
+    uint32_t from;      // ms into it to start at
     int64_t at_us;      // esp_timer time to start at, to the sample (0: as soon as possible)
     bool deferred;      // a stop moved on to MIN_PLAY_US of audible sound (see apply_at)
 } cmd_t;
@@ -172,7 +173,7 @@ static bool apply_at(cmd_t *c, int64_t t)
         return false;
     }
     if (c->slot != CMD_PCM) {
-        synth_play(c->slot, c->notes, c->n);
+        synth_play_from(c->slot, c->notes, c->n, c->from);
         if (!is_stop(c)) s_audible[c->slot] = t > s_amp_ready_us ? t : s_amp_ready_us;
     } else if (c->n && s_pcm_part) {
         s_pcm_pos = 0;
@@ -462,15 +463,15 @@ void audio_set_allowed(bool on)
     if (s_task) xTaskNotifyGive(s_task);
 }
 
-void audio_play(int slot, const note_t *notes, int n)
+void audio_play(int slot, const note_t *notes, int n) { audio_play_from(slot, notes, n, 0); }
+void audio_play_from(int slot, const note_t *notes, int n, uint32_t ms)
 {
     if (slot < 0 || slot >= SLOT_COUNT) return;
     diag_ev(DEV_SOUND, (uint8_t)slot, (uint16_t)n);
-    send((cmd_t){.slot = slot, .notes = notes, .n = n, .at_us = notes && n > 0 ? group_at() : 0});
+    send((cmd_t){.slot = slot, .notes = notes, .n = n, .from = ms, .at_us = notes && n > 0 ? group_at() : 0});
 }
 
 void audio_stop(int slot) { audio_play(slot, NULL, 0); }
-void audio_set_tempo(int slot, float rate) { synth_set_tempo(slot, (int32_t)(rate * 65536.0f)); }
 
 void audio_start_at(int64_t at_us)
 {
@@ -494,8 +495,8 @@ void audio_set_volume(int v)
 // No speaker on this board: sounds are dropped (the synth is still set up for whatever reads its tables).
 void audio_init(void) { synth_init(); }
 void audio_play(int slot, const note_t *notes, int n) {}
+void audio_play_from(int slot, const note_t *notes, int n, uint32_t ms) {}
 void audio_stop(int slot) {}
-void audio_set_tempo(int slot, float rate) {}
 void audio_set_volume(int v) {}
 void audio_set_allowed(bool on) {}
 bool audio_busy(void) { return false; }
