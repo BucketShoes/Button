@@ -93,7 +93,7 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     only with plenty of headroom (2M from -60 dBm, kept to -66; 1M from -68, kept to -74, the RSSI of the phone,
     which transmits weaker than a button and likely hears worse), else Coded S8, never S2. Slower at once, while the
     link still works; faster only after 10 s of good RSSI and 30 s since the last move (browsers take PHY changes
-    badly, and may refuse one: then it stays). After 5 min fast, Coded until the page asks again. An incoming 1M
+    badly, and may refuse one: then it's asked again, a slower move after 10 s, a faster one after 30 s). After 5 min fast, Coded until the page asks again. An incoming 1M
     link waits for the hello to say phone or button before anything is asked of it.
   - TX power by link: +9 dBm, raised near the PHY's floor up to a cap that is +9 dBm for now (no boost: the power
     rail's instability around PWR_EN rising under load, and +20 dBm draws about three times the current; range at

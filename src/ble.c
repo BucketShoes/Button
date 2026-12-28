@@ -1422,7 +1422,8 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
 // drops can only come back through a legacy advert in 1M range: so slower much sooner than a button link (at
 // once, while the link still works: a PHY change is agreed on the old PHY), and never S2 (it can't go to S8 later
 // without going through a worse PHY). Faster only after PHONE_UP_HOLD_MS of good RSSI and PHONE_MOVE_GAP_MS since
-// the last move: browsers take PHY changes badly, and may not take one at all (then it stays: the best there is).
+// the last move: browsers take PHY changes badly, and may not take one at all: it's asked again,
+// a slower move once PHY_REQ_WAIT_MS has passed with no outcome, a faster one after PHONE_MOVE_GAP_MS.
 // After PHONE_FAST_MAX_MS fast, Coded until the page asks again (a phone in a pocket, a page that never says it's
 // done: the rest of a backfill comes on Coded, and by then it has most of the recent events).
 #define PHONE_2M_FROM (-60)
