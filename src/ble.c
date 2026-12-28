@@ -506,6 +506,13 @@ void ble_set_stress(bool on)
         if (s_conn[i].used && s_conn[i].kind == LINK_BUTTON) ble_gap_terminate(s_conn[i].h, BLE_ERR_REM_USER_CONN_TERM);
 }
 
+// The adverts' flags byte, in manufacturer data under company id 0xFFFF (the id the Bluetooth SIG keeps for tests
+// and unregistered use: 5 bytes, where service data under a 16-bit UUID would need one assigned to us). Present only
+// while the button wants mesh links (ADV_WANT_MESH): while off it's left out, and buttons that are on don't connect.
+#define ADV_MFG_ID 0xFFFF
+#define ADV_WANT_MESH 0x01
+static bool want_mesh(void) { return !s_slow; }
+
 static void adv_configure(void)
 {
     s_adv_ready = false;
@@ -542,6 +549,11 @@ static void adv_configure(void)
     f.uuids128 = &SVC_UUID;
     f.num_uuids128 = 1;
     f.uuids128_is_complete = 1;
+    static const uint8_t mfg[3] = {ADV_MFG_ID & 0xff, ADV_MFG_ID >> 8, ADV_WANT_MESH};
+    if (want_mesh()) {
+        f.mfg_data = mfg;
+        f.mfg_data_len = sizeof mfg;
+    }
     if (set_adv_fields(ADV_LEGACY, &f, false)) return;
     struct ble_hs_adv_fields r = {0};
     r.name = (const uint8_t *)name;
@@ -795,6 +807,23 @@ void ble_set_scan(bool on)
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
+// The stats count Coded scans (stats_scan: their number and time); a mesh scan on 1M only as airtime (scan receive).
+static uint32_t s_mesh_scans;  // mesh scans started
+static uint8_t s_scan_phase;   // which of them are on 1M while the device scan is off (bit 0; random at sync)
+static bool s_scan_1m;         // the running mesh scan is on 1M
+static void mesh_scan_stats(bool start, bool on_1m)
+{
+    if (start) {
+        s_scan_1m = on_1m;
+        if (!on_1m) stats_scan(true);
+    } else if (s_scan_1m) {
+        stats_air(AIR_SCAN, 0, (host_ms() - s_scan_at) * 1000);
+        s_scan_1m = false;
+    } else {
+        stats_scan(false);
+    }
+}
+
 static void scan_start(struct ble_npl_event *ev)
 {
     if (!s_synced) return;
@@ -815,17 +844,20 @@ static void scan_start(struct ble_npl_event *ev)
         scan_later(scan_gap_ms());
         return;
     }
-    struct ble_gap_ext_disc_params coded = {
+    struct ble_gap_ext_disc_params mesh = {
         .itvl = BLE_GAP_SCAN_ITVL_MS(SCAN_MS),
         .window = BLE_GAP_SCAN_WIN_MS(SCAN_MS),
         .passive = 1,
     };
     // Scanning for devices: it gives way, and the Coded scan takes 1M adverts too meanwhile (the controller
-    // shares the time between the two).
+    // shares the time between the two). That device scan hears buttons' legacy adverts most of the time anyway, so
+    // with it on, every mesh scan is on Coded. With it off, every other mesh scan is on 1M instead, for the legacy
+    // adverts (each button its own phase, picked at random: several in reach of one between them hear it sooner).
     bool track = s_track;
+    bool on_1m = !track && ((s_mesh_scans++ ^ s_scan_phase) & 1);
     track_stop();
     int rc = ble_gap_ext_disc(s_own_addr_type, SCAN_MS / 10, 0, 0, BLE_HCI_SCAN_FILT_NO_WL, 0,
-                              track ? &TRACK_PARAMS : NULL, &coded, gap_event, NULL);
+                              on_1m ? &mesh : track ? &TRACK_PARAMS : NULL, on_1m ? NULL : &mesh, gap_event, NULL);
     if (rc) {
         ESP_LOGW(TAG, "coded scan start: %d", rc);
         stats_scan_skip(SKIP_ERROR);
@@ -833,11 +865,11 @@ static void scan_start(struct ble_npl_event *ev)
         scan_later(scan_gap_ms());
         track_start();
     } else {
-        set_kind(SCAN_CODED);
-        stats_scan(true);
-        stats_scanlog(SL_SCAN, 0);
+        set_kind(SCAN_CODED);  // (the mesh scan, on either PHY)
         s_scan_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
-        ESP_LOGI(TAG, "scanning (Coded%s, %d ms)", track ? " and 1M" : "", SCAN_MS);
+        mesh_scan_stats(true, on_1m);
+        stats_scanlog(SL_SCAN, on_1m);
+        ESP_LOGI(TAG, "scanning (%s, %d ms)", on_1m ? "1M" : track ? "Coded and 1M" : "Coded", SCAN_MS);
     }
 }
 
@@ -846,6 +878,23 @@ static bool linked_to(const ble_addr_t *a)
     for (int i = 0; i < MAX_CONN; i++)
         if (s_conn[i].used && ble_addr_cmp(&s_conn[i].peer, a) == 0) return true;
     return false;
+}
+
+// An advert's flags byte (ADV_MFG_ID's manufacturer data), or -1 if it has none.
+static int adv_flags(const uint8_t *p, int n)
+{
+    for (int i = 0; i + 1 < n;) {
+        uint8_t l = p[i], t = p[i + 1];
+        if (!l || i + 1 + l > n) break;
+        if (t == 0xFF && l >= 4 && (p[i + 2] | p[i + 3] << 8) == ADV_MFG_ID) return p[i + 4];
+        i += 1 + l;
+    }
+    return -1;
+}
+static bool adv_wants_mesh(const struct ble_gap_ext_disc_desc *d)
+{
+    int f = adv_flags(d->data, d->length_data);
+    return f >= 0 && (f & ADV_WANT_MESH);
 }
 
 // A Coded connectable extended advert carrying our service UUID: another button.
@@ -879,17 +928,47 @@ static bool is_legacy_button(const struct ble_gap_ext_disc_desc *d)
 // Whichever advert was heard (legacy on 1M or extended on Coded), the controller initiates on both PHYs and connects
 // through the first advert it hears: in 1M range that's the legacy one (every 100-150 ms) and the link starts on
 // 1M; beyond it, the Coded one. link_tick then moves the link to the PHY its signal suits.
-// After a connect attempt fails, legacy adverts don't start another for a while: one comes every 100-150 ms, and a
-// button that can't be connected to (full, or going) would otherwise be tried again and again. The Coded path has
-// its own pace (the mesh scans).
-#define LEGACY_RETRY_MS 10000
-static uint32_t s_legacy_fail_at;  // host ms of the last failed connect attempt of ours (0: none)
+// A button our connect attempt failed on isn't tried again for RETRY_MS: its legacy advert comes every 100-150 ms,
+// and one that can't be connected to (full, or going) would otherwise be tried again and again, each attempt holding
+// the scanner for up to CONNECT_TIMEOUT_MS. Other buttons can be tried meanwhile.
+#define RETRY_MS 10000
+#define RETRY_N 8
+static struct {
+    ble_addr_t a;
+    uint32_t until;  // host ms (0: free)
+} s_retry[RETRY_N];
+static ble_addr_t s_connect_addr;  // the button our pending connect is to
+
+static bool retry_held(const ble_addr_t *a)
+{
+    uint32_t now = host_ms();
+    for (int i = 0; i < RETRY_N; i++)
+        if (s_retry[i].until && (int32_t)(s_retry[i].until - now) > 0 && ble_addr_cmp(&s_retry[i].a, a) == 0) return true;
+    return false;
+}
+
+static void retry_hold(const ble_addr_t *a)
+{
+    uint32_t now = host_ms();
+    int k = -1;  // the slot: this button's, else a free or expired one, else the one ending soonest
+    for (int i = 0; i < RETRY_N && k < 0; i++)
+        if (s_retry[i].until && ble_addr_cmp(&s_retry[i].a, a) == 0) k = i;
+    for (int i = 0; i < RETRY_N && k < 0; i++)
+        if (!s_retry[i].until || (int32_t)(s_retry[i].until - now) <= 0) k = i;
+    if (k < 0) {
+        k = 0;
+        for (int i = 1; i < RETRY_N; i++)
+            if ((int32_t)(s_retry[i].until - s_retry[k].until) < 0) k = i;
+    }
+    s_retry[k].a = *a;
+    s_retry[k].until = (now + RETRY_MS) | 1;
+}
 
 static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
 {
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
-    if (s_scan_kind == SCAN_CODED) stats_scan(false);
+    if (s_scan_kind == SCAN_CODED) mesh_scan_stats(false, false);
     set_kind(SCAN_NONE);
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
@@ -908,6 +987,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
         return;
     }
     s_connecting = true;
+    s_connect_addr = *a;
     s_connecting_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
     s_air_connect_at = s_connecting_at | 1;
     stats_connect(false);
@@ -1018,7 +1098,7 @@ static void scan_chain_check(void)
     } else if (!s_connecting && ble_gap_disc_active() && s_scan_kind == SCAN_CODED && now - s_scan_at > SCAN_MS + 2000) {
         int rc = ble_gap_disc_cancel();
         ESP_LOGW(TAG, "scan chain: scan running %lu ms, never reported its end (cancel: %d)", (unsigned long)(now - s_scan_at), rc);
-        stats_scan(false);
+        mesh_scan_stats(false, false);
         heal = HEAL_SCAN;
     } else if (!s_connecting && !ble_gap_disc_active() && !ble_npl_callout_is_active(&s_scan_co)) {
         ESP_LOGW(TAG, "scan chain: no scan scheduled");
@@ -1414,7 +1494,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (was_connecting) {
                 stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->connect.status);
                 air_connect_over();
-                s_legacy_fail_at = host_ms() | 1;
+                retry_hold(&s_connect_addr);
             }
             s_connecting = false;
             if (was_connecting) scan_later(scan_gap_ms());
@@ -1465,16 +1545,17 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             // buttons on Coded are mesh links already.
             bool button = is_legacy_button(d);
             if (s_track) scan_seen(d->addr.val, d->addr.type, d->rssi, d->data, d->length_data, button);
-            // A button's legacy advert starts a link too (heard in the device scan most of the time, and every
-            // 100-150 ms where the Coded one is every 500 ms), with the gates scan_start has for the mesh scan.
-            if (!button || !(d->props & BLE_HCI_ADV_CONN_MASK) || s_slow || s_hold || s_connecting) break;
-            if (s_conns >= MAX_CONN - PHONE_SLOTS || linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id) break;
-            if (s_legacy_fail_at && host_ms() - s_legacy_fail_at < LEGACY_RETRY_MS) break;
+            // A button's legacy advert starts a link too (heard in the device scan, or a mesh scan on 1M; every
+            // 100-150 ms where the Coded one is every 500 ms), with the gates scan_start has for the mesh scan, if
+            // the advert says the button wants mesh links.
+            if (!button || !(d->props & BLE_HCI_ADV_CONN_MASK) || !adv_wants_mesh(d)) break;
+            if (s_slow || s_hold || s_connecting || s_conns >= MAX_CONN - PHONE_SLOTS) break;
+            if (linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr)) break;
             connect_to(&d->addr, d->rssi, true);
             break;
         }
-        if (s_connecting || !is_button_advert(d) || linked_to(&d->addr)) break;
-        if (addr_node_id(&d->addr) == s_node_id) break;
+        if (s_connecting || !is_button_advert(d) || !adv_wants_mesh(d) || linked_to(&d->addr)) break;
+        if (addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr)) break;
         connect_to(&d->addr, d->rssi, false);
         break;
     }
@@ -1485,7 +1566,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             break;
         }
         set_kind(SCAN_NONE);
-        stats_scan(false);
+        mesh_scan_stats(false, false);
         stats_scan_done();
         stats_scanlog(SL_SCAN_DONE, 0);
         ESP_LOGI(TAG, "scan done%s", s_connecting ? " (connecting: no next scan yet)" : "");
@@ -1574,6 +1655,7 @@ static void on_sync(void)
     s_node_id = (uint16_t)(a[1] << 8 | a[0]);
     s_synced_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
     s_synced = true;
+    s_scan_phase = (uint8_t)(esp_random() & 1);
     s_adv_ready = false;
     advertise();
     set_kind(SCAN_NONE);

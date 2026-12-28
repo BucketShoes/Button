@@ -11,8 +11,9 @@
 // one empty packet each way (as peripheral, only every latency+1 events); a frame's bytes on top (it
 // rides in an event, in place of the empty packet); scans and connect attempts as receive time. Not
 // counted: radio ramp-up and turnaround, retries, scan responses, extra events to send data on links
-// with latency. Coded is counted as S8. A change of power state is seen up to 5 s late by the
-// schedule part.
+// with latency. A link's packets are counted at its PHY (2M, 1M, Coded S2 or S8: ours, the peer's taken as the
+// same); adverts on Coded as S8. Mesh scans on 1M count as scan receive time, not in scans/scan_ms. A change of
+// power state is seen up to 5 s late by the schedule part.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -34,7 +35,7 @@ enum { HEAL_NO_TIMER, HEAL_CONNECTING, HEAL_SCAN, STATS_HEALS };
 
 // Scan chain log (RAM only: the last SCANLOG_N steps, read with the details).
 enum {
-    SL_SCAN = 1,      // a scan started
+    SL_SCAN = 1,      // a mesh scan started: arg 0 on Coded, 1 on 1M
     SL_SCAN_DONE,     // it ran its time
     SL_SKIP,          // a due scan didn't start: arg SKIP_*
     SL_SCAN_FAIL,     // the start call failed: arg its error
@@ -56,7 +57,7 @@ typedef struct {
     uint32_t tx_frames, tx_bytes;    // network frames (ATT values) sent, all links
     uint32_t rx_frames, rx_bytes;    // and received
     uint32_t phone_tx_bytes, phone_rx_bytes;  // of which on phone links
-    uint32_t scans, scan_ms;         // Coded scans started, time spent in them
+    uint32_t scans, scan_ms;         // Coded scans started, time spent in them (mesh scans on 1M aren't counted here)
     uint32_t air_ms[STATS_AIR][2];   // estimated airtime by category (AIR_*): [0] transmit, [1] receive
 } stats_t;
 

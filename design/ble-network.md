@@ -45,7 +45,12 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   runs most of the time) or its Coded one (heard in the mesh scans) starts a connect, and the controller initiates
   on 1M and Coded together, connecting through whichever advert it hears first: in 1M range the legacy one, every
   100–150 ms, so the link starts on 1M; beyond it, the Coded one, so the link starts on Coded S8 and buttons never
-  need to be brought close together to link up. After a failed attempt, legacy adverts start no other for 10 s.
+  need to be brought close together to link up. A button whose connect failed isn't tried again for 10 s.
+  - Both adverts carry a "want mesh" flag (manufacturer data under company id 0xFFFF, 5 bytes) while the button
+    wants mesh links; off, it's left out (the legacy advert stays, for phones), and buttons that are on don't
+    connect to it.
+  - With the device scan off, every other mesh scan is on 1M, for the legacy adverts (each button's phase is
+    random); with it on, that scan hears them anyway and every mesh scan stays on Coded.
 - **Link PHY and TX power, automatic** (`link_tick` in `src/ble.c`; the comment there has the thresholds):
   - Button links: the central moves the link between 2M, 1M and Coded by its filtered RSSI. Slower at once, as
     soon as it's under the PHY's floor, while the link still works (the PHY change is agreed on the old PHY, and a
