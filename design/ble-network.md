@@ -160,8 +160,12 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   "behind" another is a whole wrap ahead, not the clock going back. It has no alignment to anything over the long
   range (its jumps, the "network time jumped" event, move it on by any amount), so it's only a metric for planning
   and keeping in step over the short term. Wall time comes from the page (below).
-- **The clock:** each node keeps `net_ms = local_ms + offset`. Every frame header carries the sender's `net_ms`.
-  When a received value is ahead of mine, I jump forward to it. My clock only moves forward.
+- **The clock:** each node keeps `net = local + offset` in µs (esp_timer's unit). Every frame header carries the
+  sender's time in whole ms, truncated, so its clock was somewhere from v.000 to v.999: when mine is before v.000,
+  I move to exactly v.000, never further. My clock only moves forward. (Until 2026-12-28 it was whole ms, taken
+  whenever it was 1 ms ahead: a clock at 5.999 hearing 6 went to 6.999, ticked to 7 and passed that on, so two
+  nodes could ratchet each other on by about 1 ms an exchange.) So every clock comes up to the fastest one from
+  below, less the links' latency, and keeps closing in as exchanges land at different points in the ms.
   - All clocks converge on the furthest-ahead one, with no leader election, and partitions merge on their own.
   - Error is up to about one connection interval (the stamp is taken when queued, not when sent). That's fine for
     expiry (seconds) and for the timeline (5 s resolution).

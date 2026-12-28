@@ -145,26 +145,28 @@ typedef struct {
 } so_t;
 static so_t s_so[SO_N];
 
-static int64_t s_jump_ms;  // network time jumps not yet taken by mesh_take_jump (64-bit: a fresh button joining jumps far)
+static int64_t s_jump_us;  // network time jumps not yet taken by mesh_take_jump (64-bit: a fresh button joining jumps far)
 static mesh_ev_fn s_on_ev;
 static uint16_t s_me;
 // Network time: 64-bit ms, forward-only (everyone moves to the furthest-ahead clock it hears). Local ms
-// (esp_timer, from the crystal while awake) + s_net_off. It's carried across deep sleep and every reset
+// (esp_timer, from the crystal while awake) + s_net_off_us, kept in µs (esp_timer's own unit; on air it's whole
+// ms: net_take says why that needs care). It's carried across deep sleep and every reset
 // but a power-on by the LP timer: s_nt pairs the offset with the two timers' difference, so a start adds the
 // time away. The pair is taken again every loop pass and just before a deep sleep (mesh_time_save), so the LP
 // timer (the RC oscillator, up to about a percent off) counts only the time since then. Until 2026-12-25 it was
 // taken only at a start, so the LP timer's error over the whole time awake came in at the next one: minutes after
 // hours up, and when it was ahead, the whole network jumped to it.
-static int64_t s_net_off;
+static int64_t s_net_off_us;
+static int64_t s_now_us;  // esp_timer at the start of this mesh_tick (s_now's reading, in µs)
 static RTC_NOINIT_ATTR struct {
-    int64_t off;      // s_net_off
+    int64_t off;      // s_net_off_us in ms, rounded up (so a start never puts network time back)
     int64_t rtc0_us;  // LP timer less esp_timer, when saved (the LP timer at esp_timer's 0, by what they read then)
     uint32_t check;
 } s_nt;
 static uint32_t nt_check(void) { return esp_rom_crc32_le(0x6E74u, (const uint8_t *)&s_nt, offsetof(typeof(s_nt), check)); }
 static void nt_save(void)
 {
-    s_nt.off = s_net_off;
+    s_nt.off = (s_net_off_us + 999) / 1000;  // (it's never negative: network time starts at local time and only moves on)
     s_nt.rtc0_us = esp_rtc_get_time_us() - esp_timer_get_time();
     s_nt.check = nt_check();
 }
@@ -264,14 +266,29 @@ static inline uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] <
 static inline void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static inline void wr32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 
-uint32_t mesh_net_ms(void) { return (uint32_t)((int64_t)s_now + s_net_off); }
-int64_t mesh_net_ms64(void) { return esp_timer_get_time() / 1000 + s_net_off; }
+uint32_t mesh_net_ms(void) { return (uint32_t)((s_now_us + s_net_off_us) / 1000); }
+int64_t mesh_net_ms64(void) { return (esp_timer_get_time() + s_net_off_us) / 1000; }
+
+// A network time heard from another button, v in whole ms. The sender truncated its clock, so it was somewhere in
+// v.000 to v.999: if ours is before v.000 it was ahead, and ours moves to exactly v.000, never further. (Taking v as
+// ahead of ours by whole ms, as before 2026-12-28, ratcheted: Alice at 5.999 hearing Bob's 6 went to 6.999, ticked
+// to 7 and told Bob, who went on to 7.9..., about 1 ms per exchange with next to no time passing.) Ours can then
+// only come closer to the fastest clock (less the link's latency), from below, and never goes back.
+static int64_t net_take(int64_t v)
+{
+    int64_t d = v * 1000 - (esp_timer_get_time() + s_net_off_us);
+    if (d <= 0) return 0;
+    s_net_off_us += d;
+    s_jump_us += d;
+    nt_save();
+    return d;
+}
 
 void mesh_time_init(bool keep)
 {
     int64_t rtc0 = esp_rtc_get_time_us() - esp_timer_get_time();
-    if (keep && s_nt.check == nt_check() && rtc0 >= s_nt.rtc0_us) s_net_off = s_nt.off + (rtc0 - s_nt.rtc0_us) / 1000;
-    else s_net_off = 0;
+    if (keep && s_nt.check == nt_check() && rtc0 >= s_nt.rtc0_us) s_net_off_us = s_nt.off * 1000 + (rtc0 - s_nt.rtc0_us);
+    else s_net_off_us = 0;
     nt_save();
     ESP_LOGI(TAG, "network time %lld ms (%s)", (long long)mesh_net_ms64(), keep ? "carried" : "from 0");
 }
@@ -282,15 +299,14 @@ void mesh_time_floor(int64_t t)
 {
     int64_t now = mesh_net_ms64();
     if (t <= now) return;
-    s_net_off += t - now;
-    nt_save();
+    net_take(t);
     ESP_LOGI(TAG, "network time moved on %lld ms, to after the newest logged event", (long long)(t - now));
 }
 
 int64_t mesh_take_jump(void)
 {
-    int64_t j = s_jump_ms;
-    s_jump_ms = 0;
+    int64_t j = s_jump_us / 1000;  // (whole ms; the rest waits for the next)
+    s_jump_us -= j * 1000;
     return j;
 }
 
@@ -397,7 +413,7 @@ static void send_hello(link_t *l)
     f.b[HDR + 3] = fl;
     // The network time's high 32 bits, of the same reading as the header's low 32 (fb_start: s_now, not esp_timer,
     // so a rollover between two readings can't put it 2^32 out). From 2026-12-19: buttons agree on all 64 bits.
-    wr32(f.b + HDR + 4, (uint32_t)(((int64_t)s_now + s_net_off) >> 32));
+    wr32(f.b + HDR + 4, (uint32_t)(((s_now_us + s_net_off_us) / 1000) >> 32));
     f.n = HDR + 8;
     if (fb_send_ctl(l, &f)) l->hello_sent = true;  // (else the tick sends it again: a page needs it to know us)
 }
@@ -1257,15 +1273,8 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  //
         // the header's low 32, which on_frame compares): forward to it if it's ahead, as on_frame does with the low
         // bits, which alone can't tell clocks 2^32 ms apart. Taken even from a link about to be dropped (off).
         if (n >= 8) {
-            int64_t their = (int64_t)((uint64_t)rd32(p + 4) << 32 | net_lo);
-            int64_t mine = (int64_t)s_now + s_net_off;
-            if (their > mine) {
-                int64_t d = their - mine;
-                s_net_off += d;
-                s_jump_ms += d;
-                nt_save();
-                ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)d, id);
-            }
+            int64_t d = net_take((int64_t)((uint64_t)rd32(p + 4) << 32 | net_lo));
+            if (d >= 1000) ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)(d / 1000), id);
         }
         bool turn_on = p[3] & HELLO_TURN_ON;
         if (turn_on) {
@@ -1314,13 +1323,10 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
     l->last_rx = s_now;
     uint32_t their_net = rd32(p + 2);
     if (l->kind == K_BUTTON && their_net) {
-        int32_t d = (int32_t)(their_net - mesh_net_ms());
-        if (d > 0) {
-            s_net_off += d;  // network time only moves forward: everyone ends up on the furthest-ahead clock
-            s_jump_ms += d;
-            nt_save();
-            if (d > 1000) ESP_LOGI(TAG, "network clock +%ld ms (from %04X)", (long)d, l->peer);
-        }
+        // (Only forward: everyone ends up on the furthest-ahead clock. The low 32 bits, placed nearest ours.)
+        int64_t mine = mesh_net_ms64();
+        int64_t d = net_take(mine + (int32_t)(their_net - (uint32_t)mine));
+        if (d > 1000000) ESP_LOGI(TAG, "network clock +%lld ms (from %04X)", (long long)(d / 1000), l->peer);
     }
     switch (p[1]) {
     case F_HELLO:
@@ -1460,6 +1466,7 @@ int32_t mesh_send_in(uint32_t now)
 void mesh_tick(uint32_t now)
 {
     s_now = now;
+    s_now_us = esp_timer_get_time();
     if (!s_me) {
         s_me = ble_node_id();
         if (!s_me) return;
