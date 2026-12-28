@@ -812,22 +812,10 @@ void ble_set_scan(bool on)
     if (s_synced) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_track_ev);
 }
 
-// The stats count Coded scans (stats_scan: their number and time); a mesh scan on 1M only as airtime (scan receive).
+// A mesh scan on 1M is a mesh scan like one on Coded (the stats count both; the scan log says which PHY). It's not a
+// device scan: it only happens with that off, and nothing it hears goes to the device scan's reports or log.
 static uint32_t s_mesh_scans;  // mesh scans started
 static uint8_t s_scan_phase;   // which of them are on 1M while the device scan is off (bit 0; random at sync)
-static bool s_scan_1m;         // the running mesh scan is on 1M
-static void mesh_scan_stats(bool start, bool on_1m)
-{
-    if (start) {
-        s_scan_1m = on_1m;
-        if (!on_1m) stats_scan(true);
-    } else if (s_scan_1m) {
-        stats_air(AIR_SCAN, 0, (host_ms() - s_scan_at) * 1000);
-        s_scan_1m = false;
-    } else {
-        stats_scan(false);
-    }
-}
 
 static void scan_start(struct ble_npl_event *ev)
 {
@@ -872,7 +860,7 @@ static void scan_start(struct ble_npl_event *ev)
     } else {
         set_kind(SCAN_CODED);  // (the mesh scan, on either PHY)
         s_scan_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
-        mesh_scan_stats(true, on_1m);
+        stats_scan(true);
         stats_scanlog(SL_SCAN, on_1m);
         ESP_LOGI(TAG, "scanning (%s, %d ms)", on_1m ? "1M" : track ? "Coded and 1M" : "Coded", SCAN_MS);
     }
@@ -973,7 +961,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
 {
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
-    if (s_scan_kind == SCAN_CODED) mesh_scan_stats(false, false);
+    if (s_scan_kind == SCAN_CODED) stats_scan(false);
     set_kind(SCAN_NONE);
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
@@ -1103,7 +1091,7 @@ static void scan_chain_check(void)
     } else if (!s_connecting && ble_gap_disc_active() && s_scan_kind == SCAN_CODED && now - s_scan_at > SCAN_MS + 2000) {
         int rc = ble_gap_disc_cancel();
         ESP_LOGW(TAG, "scan chain: scan running %lu ms, never reported its end (cancel: %d)", (unsigned long)(now - s_scan_at), rc);
-        mesh_scan_stats(false, false);
+        stats_scan(false);
         heal = HEAL_SCAN;
     } else if (!s_connecting && !ble_gap_disc_active() && !ble_npl_callout_is_active(&s_scan_co)) {
         ESP_LOGW(TAG, "scan chain: no scan scheduled");
@@ -1582,7 +1570,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             break;
         }
         set_kind(SCAN_NONE);
-        mesh_scan_stats(false, false);
+        stats_scan(false);
         stats_scan_done();
         stats_scanlog(SL_SCAN_DONE, 0);
         ESP_LOGI(TAG, "scan done%s", s_connecting ? " (connecting: no next scan yet)" : "");

@@ -256,7 +256,7 @@
         <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
         <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
         <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
-        <label title="A 0.6 s Coded scan for other nodes (the mesh scan) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
+        <label title="A 0.6 s scan for other nodes (the mesh scan: on Coded, or every other one on 1M while Scan for trackers is off) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
         <span class="unit"><input type="number" id="s-mesh" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
         <label title="Where the mesh scan goes in each cycle. Insert: 0.6 s of its own at the cycle's start. FTM: in place of the cycle's last FTM window. Tracker: during the first tracker scan, which hears less for those 0.6 s.">Mesh scan phase</label>
         <select id="s-phase"><option value="0">Insert</option><option value="1">FTM</option><option value="2">Tracker</option></select>

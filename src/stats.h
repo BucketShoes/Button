@@ -12,8 +12,7 @@
 // rides in an event, in place of the empty packet); scans and connect attempts as receive time. Not
 // counted: radio ramp-up and turnaround, retries, scan responses, extra events to send data on links
 // with latency. A link's packets are counted at its PHY (2M, 1M, Coded S2 or S8: ours, the peer's taken as the
-// same); adverts on Coded as S8. Mesh scans on 1M count as scan receive time, not in scans/scan_ms. A change of
-// power state is seen up to 5 s late by the schedule part.
+// same); adverts on Coded as S8. A change of power state is seen up to 5 s late by the schedule part.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -57,7 +56,7 @@ typedef struct {
     uint32_t tx_frames, tx_bytes;    // network frames (ATT values) sent, all links
     uint32_t rx_frames, rx_bytes;    // and received
     uint32_t phone_tx_bytes, phone_rx_bytes;  // of which on phone links
-    uint32_t scans, scan_ms;         // Coded scans started, time spent in them (mesh scans on 1M aren't counted here)
+    uint32_t scans, scan_ms;         // mesh scans started (Coded, or 1M with the device scan off), time spent in them
     uint32_t air_ms[STATS_AIR][2];   // estimated airtime by category (AIR_*): [0] transmit, [1] receive
 } stats_t;
 
@@ -75,7 +74,7 @@ void stats_wake_exit(uint32_t slept_us);     // light-sleep exit, with the time 
 void stats_wake_enter(void);                 // light-sleep entry (IRAM, sleep callback)
 void stats_frame(int kind, int type, bool rx, size_t bytes);
 void stats_air(int cat, uint32_t tx_us, uint32_t rx_us);  // estimated airtime (AIR_*)
-void stats_scan(bool start);                 // a Coded scan started / ended
+void stats_scan(bool start);                 // a mesh scan started / ended
 void stats_scan_done(void);                  // a Coded scan ran its time
 void stats_scan_skip(int why);               // a due scan didn't start (SKIP_*)
 void stats_heal(int what);                   // the scan chain put right (HEAL_*)
