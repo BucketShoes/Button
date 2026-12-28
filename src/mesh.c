@@ -159,14 +159,14 @@ static uint16_t s_me;
 static int64_t s_net_off_us;
 static int64_t s_now_us;  // esp_timer at the start of this mesh_tick (s_now's reading, in µs)
 static RTC_NOINIT_ATTR struct {
-    int64_t off;      // s_net_off_us in ms, rounded up (so a start never puts network time back)
+    int64_t off_us;   // s_net_off_us (µs from 2026-12-28, with a new check value: before, ms)
     int64_t rtc0_us;  // LP timer less esp_timer, when saved (the LP timer at esp_timer's 0, by what they read then)
     uint32_t check;
 } s_nt;
-static uint32_t nt_check(void) { return esp_rom_crc32_le(0x6E74u, (const uint8_t *)&s_nt, offsetof(typeof(s_nt), check)); }
+static uint32_t nt_check(void) { return esp_rom_crc32_le(0x6E75u, (const uint8_t *)&s_nt, offsetof(typeof(s_nt), check)); }
 static void nt_save(void)
 {
-    s_nt.off = (s_net_off_us + 999) / 1000;  // (it's never negative: network time starts at local time and only moves on)
+    s_nt.off_us = s_net_off_us;
     s_nt.rtc0_us = esp_rtc_get_time_us() - esp_timer_get_time();
     s_nt.check = nt_check();
 }
@@ -287,7 +287,7 @@ static int64_t net_take(int64_t v)
 void mesh_time_init(bool keep)
 {
     int64_t rtc0 = esp_rtc_get_time_us() - esp_timer_get_time();
-    if (keep && s_nt.check == nt_check() && rtc0 >= s_nt.rtc0_us) s_net_off_us = s_nt.off * 1000 + (rtc0 - s_nt.rtc0_us);
+    if (keep && s_nt.check == nt_check() && rtc0 >= s_nt.rtc0_us) s_net_off_us = s_nt.off_us + (rtc0 - s_nt.rtc0_us);
     else s_net_off_us = 0;
     nt_save();
     ESP_LOGI(TAG, "network time %lld ms (%s)", (long long)mesh_net_ms64(), keep ? "carried" : "from 0");
