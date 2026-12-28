@@ -3436,7 +3436,8 @@ static void tl_start(void)
     s_act_from = mesh_net_ms64() - ACT_HISTORY_MS;
     uint32_t start = UINT32_MAX;
     for (int s = 0; s < TLOG_ORIGINS; s++) {
-        uint32_t a = tlog_start(s, 0, true);
+        int64_t t;
+        uint32_t a = tlog_latest_snap(s, &t);
         if (a && a < start) start = a;
     }
     int count = 0;

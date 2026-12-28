@@ -237,7 +237,10 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   A phone sends one after subscribing, and again to switch between active and passive. The button answers with
   its own hello, which tells the phone its node id. Button links exchange hellos too. A button sends nothing else on a link until its hello has gone (from 2026-12-20): the other end takes no items or time from a link before its hello, so anything sent first would be dropped there.
 - **Items:** any number of `u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len,
-  payload`. Events only (below).
+  payload`. Events only (below). Between buttons (from 2026-12-29), an item with no payload and stream 5 or 6 goes
+  before each origin's first event in a frame: its time is of the event before that one in the sender's log. 5: a
+  receiver that hasn't got that one takes none of that origin's in the frame, and sends its event summary again. 6: the
+  sender has a gap there itself, so they're taken anyway. Skip any stream you don't know.
 - **Heartbeat:** u32 a hash of the sender's event summary (to phones: 0). Sent once a second on every link, active
   or passive. If two buttons' hashes still differ after 30 s (not just events on their way), they send each other
   their event summaries again: a safety net, not part of the normal flow.
@@ -280,8 +283,8 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   last hour, Get everything); from then, "everything" starts at the oldest record held, not the oldest of the few
   snapshots remembered per origin (which reached only hours back).
 - **Backfill** (phones only, from 2026-12-17): u32 from, u32 to (network ms, low 32 bits; from 1: from the start of
-  the log; from 0: stop). The events in that window, read from each origin's snapshot at or before `from` (the oldest
-  record held when that snapshot isn't among the few remembered per origin) to where the log ended when asked, on a
+  the log; from 0: stop). The events in that window, read from the log's sector that `from` is in to where the log
+  ended when asked, on a
   cursor of its own: a frame of it goes only when the live cursor has nothing to send, and while fewer than 3 frames
   of any kind are in flight on that link (its stream cap is 4, so one is always left for live and the rest; "nothing
   in flight" ran it at about a third of its speed). Items as live ones (a snapshot carries its whole time,
@@ -296,8 +299,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 The payload is u8 type, then its data. The time is the item's version (the low 32 bits of network ms, unique per
 origin); a snapshot's data starts with the high 40 bits of its time, and every other event is placed as the first
 time at or after the one before it from the same origin. So a receiver takes an origin's events only in order, and
-from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to (a
-button's catch-up goes back 64 KB of the log at most). Every button keeps every button's events
+from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to. Every button keeps every button's events
 (`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line and the status, so
 it's a whole place to start reading from.
 
