@@ -1261,6 +1261,8 @@ enum {
     OP_RANGE_AT = 23,    // (was: u32 network ms, a full FTM round then; ignored since ranging runs in slots all the time)
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
     OP_LOG_ERASE = 25,
+    OP_MESH_ON = 27,     // the mesh setting on (config_t.no_mesh), and power on if off; spreads (mesh.c)
+    OP_MESH_OFF = 28,    // the mesh setting off: links to other nodes dropped after a moment; the node runs as normal
     OP_USB_DEBUG = 26,   // u8 sub, args: USB serial/JTAG debugging (usb_debug; design/ble-protocol.md); this button only   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
 };
 
@@ -1408,6 +1410,14 @@ static void sched_from_write(config_t *c, const config_t *old)
 static config_t s_sched_heard;   // a newer schedule from another node's settings, to adopt (s_sched_adopt)
 static bool s_sched_adopt;
 
+// The mesh in use: the setting, overruled by a line (lines need the mesh). Each pass, and at once where it matters.
+static void mesh_setting_update(void)
+{
+    bool on = !s_cfg.no_mesh || in_line();
+    mesh_set_mesh(on);
+    ble_set_mesh(on);
+}
+
 static void apply_config(const config_t *in, uint32_t now)
 {
     config_t old = s_cfg;
@@ -1426,6 +1436,7 @@ static void apply_config(const config_t *in, uint32_t now)
     synth_set_plain_gain(medieval() ? PLAIN_GAIN_MEDIEVAL : 256);
     awake_led_set(s_cfg.awake_led);
     scan_apply();
+    mesh_setting_update();
     ble_publish_config(&s_cfg, sizeof s_cfg);
     tl_snapshot(SNAP_SETTINGS);  // (and the settings after it)
     ESP_LOGI(TAG, "settings: mode %d, hold %u ms, %s, numbers %s, durations %lu/%lu s, volume %d, leds %d",
@@ -3267,6 +3278,20 @@ static void handle_command(const uint8_t *d, int n, uint32_t now)
     tl_watch(admin);
 }
 
+// A hello said "turn the mesh on" (mesh.c, from inside mesh_tick): power on (as Power on: refused on a low cell) and
+// the mesh setting on, before mesh.c decides whether the link stays.
+static void on_turn_on(void)
+{
+    uint32_t now = now_ms();
+    if (s_pwr != PWR_ON) power_set(PWR_ON, now);
+    if (s_cfg.no_mesh) {
+        config_t c = s_cfg;
+        c.no_mesh = 0;
+        apply_config(&c, now);
+    }
+    mesh_setting_update();
+}
+
 // An event from another origin, just in from the network: into s_peers; an admin action for this button is
 // carried out. In the origin's order, whenever it comes (no deadline, but identifying one button), unless it
 // was from before this button was here.
@@ -3277,6 +3302,9 @@ static void on_mesh_ev(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     if (type != EV_ACTION || n < 4) return;
     uint16_t target = rd_u16(pl);
     uint8_t kind = pl[2];
+    // Turning nodes on: recent ones make this node reach out to those that don't want links (mesh.c).
+    if (kind == ACT_OP && (pl[3] == OP_POWER_ON || pl[3] == OP_MESH_ON || pl[3] == OP_POWER_OFF || pl[3] == OP_MESH_OFF))
+        mesh_turn_on_event(target, t, pl[3] == OP_POWER_ON || pl[3] == OP_MESH_ON);
     if (target != mesh_id() && target != MESH_ALL) return;
     if (t < s_act_from) {
         ESP_LOGI(TAG, "action %04X (op %u) from before this button started: history, not carried out", origin, pl[3]);
@@ -3294,6 +3322,7 @@ static void on_mesh_ev(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         if (n - 3 == (int)sizeof(config_t) && pl[3] == CONFIG_VERSION) {
             config_t c;
             memcpy(&c, pl + 3, sizeof c);
+            if (target == MESH_ALL) c.no_mesh = s_cfg.no_mesh;  // (Copy to all: each node keeps its own)
             if (s_pwr == PWR_AUTO) power_set(PWR_ON, now);
             apply_config(&c, now);
         } else {
@@ -3318,6 +3347,16 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
     switch (d[0]) {
     case OP_POWER_ON:
         power_set(PWR_ON, now);
+        break;
+    case OP_MESH_ON:
+    case OP_MESH_OFF:
+        if (s_pwr != PWR_ON && d[0] == OP_MESH_ON) power_set(PWR_ON, now);  // (the mesh is only while on)
+        if (s_cfg.no_mesh != (d[0] == OP_MESH_OFF)) {
+            config_t c = s_cfg;
+            c.no_mesh = d[0] == OP_MESH_OFF;
+            apply_config(&c, now);
+        }
+        mesh_setting_update();
         break;
     case OP_START:
         s_game_paused = false;
@@ -4338,6 +4377,8 @@ static void radio_start(void)
     diag_radio(DIAG_RADIO_MESH);
     ble_publish_config(&s_cfg, sizeof s_cfg);
     mesh_init(on_mesh_ev);
+    mesh_on_turn_on(on_turn_on);
+    mesh_setting_update();
     diag_radio(DIAG_RADIO_DONE);
     if (rec_n()) diag_ev(DEV_REC, DIAG_REC_CLEAR, (uint16_t)rec_n());  // started (the run's count stays: REC_WINDOW_MS)
 }
@@ -4806,6 +4847,7 @@ void app_main(void)
             radio_start();
         if (s_radio) {
             ble_service(now);
+            mesh_setting_update();
             mesh_tick(now);
             slog_tick(now, mesh_net_ms64(), s_pwr == PWR_ON || s_pwr == PWR_AUTO, batt_level() < BATT_DEAD);
             scan_trace_drain(mesh_net_ms64());

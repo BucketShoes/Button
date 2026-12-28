@@ -242,10 +242,17 @@
         <button data-all="off" class="danger">Power off all</button>
         <button data-all="disconnect" title="This page lets go of every button it's connected to (they carry on). Reconnect is in each button's Advanced.">Disconnect all</button>
       </div>
+      <div class="row">
+        <select id="mesh-target" title="Every node, or one: any node this page has seen, in the network or not"><option value="all">All nodes</option></select>
+        <button data-all="meshon" title="Links to the other nodes again (and power on, if off). The nodes that hear it look for the ones out of the network.">Mesh on</button>
+        <button data-all="meshoff" class="danger" title="Drops links to the other nodes after a few seconds; they still run as normal. A line overrules it.">Mesh off</button>
+      </div>
       <p class="note">Game pause stops every clock; game resume puts each button back as it was, so a
         button that was paused or uncaptured stays that way. While game-paused a button can't be captured; a 6 s hold on it takes it
         out of the game pause into a regular pause. Commands go out once and the buttons pass them on to each other, so they
-        reach buttons you aren't connected to as well. To copy settings, use "Copy to all" in a button's settings.</p>
+        reach buttons you aren't connected to as well; Power on all and Mesh on also reach nodes that are off or have their
+        mesh off (the nodes that hear the command look for them, and wake them). To copy settings, use "Copy to all" in a
+        button's settings (each node keeps its own mesh setting).</p>
     </details>
     <details id="sched-d">
       <summary>Radio schedule <span class="note">(the whole network)</span></summary>
@@ -514,6 +521,14 @@
         </span>
       </div>
       <div class="row lab">
+        <span class="muted rl">Mesh:</span>
+        <span class="btns">
+          <button data-op="meshon" class="mesh-on" title="Links to the other nodes again (and power on, if it's off). Reaches it even while it's out of the network: the nodes that hear the command look for it.">Mesh on</button>
+          <button data-op="meshoff" class="mesh-off" title="Drops its links to the other nodes after a few seconds and makes no more; it still runs as normal (on, off, auto-off) and phones can connect. For a button playing alone. A line overrules it.">Mesh off</button>
+          <span class="mesh-st note"></span>
+        </span>
+      </div>
+      <div class="row lab">
         <span class="muted rl">Link:</span>
         <span class="btns">
           <button data-op="disconnect">Disconnect</button>
@@ -533,7 +548,8 @@ const PHY = { 1: "1M", 2: "2M", 3: "Coded" };
 const PROTO_VERSION = 4, CONFIG_VERSION = 11, CONFIG_LEN = 67, STATE_LEN = 36;
 const OP = { START: 1, PAUSE: 2, RESET: 3, IDENTIFY: 4, SET_TIME: 5, ADD_TIME: 6, SET_OWNER: 7,
              PLAY_SOUND: 8, STOP_SOUND: 9, SHOW_BATTERY: 11, FACTORY_RESET: 12, POWER_OFF: 13, POWER_ON: 14, REBOOT: 15, FACTORY_OFF: 18,
-             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25 };
+             GAME_PAUSE: 16, GAME_RESUME: 17, SET_LINE: 20, RESTORE: 21, SET_PLACE: 22, RANGE_AT: 23, FTM_OFFSET: 24, LOG_ERASE: 25,
+             MESH_ON: 27, MESH_OFF: 28 };
 const POWER = ["on", "peek", "off", "auto-off"];  // state byte: 3 = auto-off (dark, still in the game and the network)
 const RESET_REASON = { 1: "power-on", 2: "reset pin", 3: "software", 4: "crash", 5: "watchdog", 6: "watchdog", 7: "watchdog",
                        8: "woke from off", 9: "BROWN-OUT", 11: "USB", 12: "JTAG", 14: "power glitch", 15: "CPU lockup" };
@@ -811,12 +827,12 @@ function parseConfig(dv) {
   for (let i = o[2]; i < o[2] + 16; i++) { const c = dv.getUint8(i); if (!c) break; name.push(c); }
   const col = o => "#" + [0, 1, 2].map(i => dv.getUint8(o + i).toString(16).padStart(2, "0")).join("");
   const f = dv.getUint8(3);  // version 5: bit0 count up, 1 show numbers, 2-3 owner after reset, 4-5 first capture, 6 awake LED,
-                             // 7 Wi-Fi station kept on (debug)
+                             // 7 mesh off (from 2026-12-28; until 2026-12-14 the Wi-Fi station kept on, a debug setting)
   return {
     version: dv.getUint8(0), mode: dv.getUint8(1), soundSet: dv.getUint8(2),
     countUp: v4 ? dv.getUint8(3) : f & 1, show: v4 ? dv.getUint8(4) : f >> 1 & 1,
     initial: v4 ? dv.getUint8(5) : f >> 2 & 3, defCapture: v4 ? dv.getUint8(6) : f >> 4 & 3,
-    awake: !!(v4 ? dv.getUint8(11) & 1 : f & 64),
+    awake: !!(v4 ? dv.getUint8(11) & 1 : f & 64), noMesh: !v4 && !!(f & 128),
     volume: dv.getUint8(v4 ? 7 : 4), holdMs: dv.getUint16(v4 ? 8 : 5, true), ledLevel: dv.getUint8(v4 ? 10 : 7),
     dur: [dv.getUint32(o[0], true), dv.getUint32(o[0] + 4, true)], colour: [col(o[1]), col(o[1] + 3)],
     name: new TextDecoder().decode(new Uint8Array(name)),
@@ -847,7 +863,7 @@ const schedOf = c => ({ ftmDir: c.ftmDir, meshPhase: c.meshPhase, trackerPeriods
 function encodeConfig(c) {
   const b = new ArrayBuffer(CONFIG_LEN), dv = new DataView(b);
   dv.setUint8(0, CONFIG_VERSION); dv.setUint8(1, c.mode); dv.setUint8(2, c.soundSet);
-  dv.setUint8(3, (c.countUp & 1) | (c.show & 1) << 1 | (c.initial & 3) << 2 | (c.defCapture & 3) << 4 | (c.awake ? 64 : 0));
+  dv.setUint8(3, (c.countUp & 1) | (c.show & 1) << 1 | (c.initial & 3) << 2 | (c.defCapture & 3) << 4 | (c.awake ? 64 : 0) | (c.noMesh ? 128 : 0));
   dv.setUint8(4, c.volume); dv.setUint16(5, c.holdMs, true); dv.setUint8(7, c.ledLevel);
   dv.setUint32(8, c.dur[0], true); dv.setUint32(12, c.dur[1], true);
   c.colour.forEach((hex, t) => { for (let i = 0; i < 3; i++) dv.setUint8(16 + t * 3 + i, parseInt(hex.substr(1 + i * 2, 2), 16)); });
@@ -2079,6 +2095,8 @@ class Btn {
         case "save": return this.saveSettings();
         case "factory": if (confirm(`Restore default settings on ${this.label()}?`)) this.send(OP.FACTORY_RESET); return;
         case "on": return this.send(OP.POWER_ON);
+        case "meshon": return this.send(OP.MESH_ON);
+        case "meshoff": if (confirm(`Mesh off for ${this.label()}? It drops its links to the other nodes.`)) this.send(OP.MESH_OFF); return;
         case "factoryoff":
           if (confirm(`Shipping mode for ${this.label()}? Deep sleep with Bluetooth off, so it leaves the network and this page can't reach it. A press on its lid (or plugging in USB) shows the battery, then it sleeps again; press it twice more to turn it on.`)) this.send(OP.FACTORY_OFF);
           return;
@@ -2327,6 +2345,9 @@ class Btn {
     e.querySelectorAll("[data-owner]").forEach(b => b.classList.toggle("on", +b.dataset.owner === s.owner));
     $(e, ".pw-on").disabled = live && s.power === 0;
     $(e, ".pw-off").disabled = live && s.power === 2;
+    $(e, ".mesh-on").disabled = live && !c.noMesh;
+    $(e, ".mesh-off").disabled = live && !!c.noMesh;
+    $(e, ".mesh-st").textContent = c.noMesh ? "off (the setting)" : "";
     e.classList.toggle("off", !live);
     $(e, ".t1").style.borderColor = c.colour[0];
     $(e, ".t2").style.borderColor = c.colour[1];
@@ -2400,7 +2421,7 @@ function statsText(dv, det) {
     const TYPES = ["hello", "items", "heartbeat", "summary", "evsum", "logreq"];
     out.push("Since the start: by type (tx / rx bytes): " + TYPES.map((t, k) => `${t} ${u32(2 * k)} / ${u32(2 * k + 1)}`).join(", "));
     out.push(`  connects to buttons ${u32(13)} of ${u32(12)}; scans that ran their time ${u32(14)}`);
-    out.push(`  scans due but skipped: ${["off", "connecting", "connections full", "already active", "start failed"].map((n, k) => `${n} ${u32(15 + k)}`).join(", ")}`);
+    out.push(`  scans due but skipped: ${["off or mesh off", "connecting", "connections full", "already active", "start failed"].map((n, k) => `${n} ${u32(15 + k)}`).join(", ")}`);
     out.push(`  scan chain put right: no scan scheduled ${u32(20)}, connect never reported ${u32(21)}, scan never ended ${u32(22)}`);
     out.push(...scanLogText(det, 4 + dw * 4));
   }
@@ -2472,6 +2493,19 @@ document.getElementById("links").addEventListener("click", ev => {
 const allSound = document.getElementById("all-sound");
 SOUNDS.forEach((n, i) => allSound.add(new Option(n, i)));
 allSound.value = SOUNDS.indexOf("Whistle");
+// Mesh on / Mesh off's target: every node, or any node this page has heard of (in its timeline), in the network or not.
+const meshTarget = document.getElementById("mesh-target");
+function meshTargetFill() {
+  const keep = meshTarget.value, ids = [...buttons.keys()].sort((a, b) => buttons.get(a).label().localeCompare(buttons.get(b).label()));
+  const key = ids.map(id => `${id}:${buttons.get(id).label()}`).join(",");
+  if (meshTarget.dataset.key === key) return;
+  meshTarget.dataset.key = key;
+  meshTarget.length = 1;
+  ids.forEach(id => meshTarget.add(new Option(buttons.get(id).label(), String(id))));
+  meshTarget.value = [...meshTarget.options].some(o => o.value === keep) ? keep : "all";
+}
+meshTarget.addEventListener("focus", meshTargetFill);
+setInterval(meshTargetFill, 5000);
 document.getElementById("game").addEventListener("click", ev => {
   const b = ev.target.closest("button[data-all]");
   if (!b) return;
@@ -2490,6 +2524,13 @@ document.getElementById("game").addEventListener("click", ev => {
       if (!confirm(`Power off all ${live.length} buttons?`)) return;
       data = cmd(OP.POWER_OFF); closeLinksSoon([...net.links]); break;
     case "disconnect": for (const l of [...net.links]) l.close(); return;
+    case "meshon": case "meshoff": {
+      const v = document.getElementById("mesh-target").value, to = v === "all" ? ALL : +v;
+      const who = to === ALL ? "all nodes" : (buttons.get(to) ? buttons.get(to).label() : hex4(to));
+      if (b.dataset.all === "meshoff" && !confirm(`Mesh off for ${who}? ${to === ALL ? "They drop" : "It drops"} links to the other nodes.`)) return;
+      net.command(to, CMD_KIND_OP, cmd(b.dataset.all === "meshon" ? OP.MESH_ON : OP.MESH_OFF));
+      return;
+    }
   }
   net.command(ALL, CMD_KIND_OP, data);  // one command; every button passes it on and acts on it
 });

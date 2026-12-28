@@ -27,6 +27,7 @@ enum { STATS_ON, STATS_AUTO, STATS_OFF, STATS_ATTACHED, STATS_SETS };
 enum { AIR_LEGACY, AIR_CODED, AIR_LINKS, AIR_DATA, AIR_SCAN, STATS_AIR };
 // Why a due scan didn't start: powered off (slow adverts), a connect in progress, connections full,
 // a scan already active (in the host's view), the start call failed.
+// SKIP_SLOW: off, or (from 2026-12-28) the mesh setting off.
 enum { SKIP_SLOW, SKIP_CONNECTING, SKIP_FULL, SKIP_ACTIVE, SKIP_ERROR, STATS_SKIPS };
 // What the 5 s check found wrong with the scan chain: no scan scheduled (nothing would ever start one),
 // a connect attempt that never reported back, a scan that never reported its end.

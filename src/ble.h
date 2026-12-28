@@ -98,7 +98,14 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);
 // 0 (spare). ble_link_peer takes the peer's, so each end knows both directions instead of taking the link as
 // symmetric.
 #define BLE_LINK_REPORT_LEN 2
-void ble_set_mobile(bool mobile);  // this node's place mode is mobile (links to it move onto Coded as S8, not S2)
+void ble_set_mobile(bool mobile);
+// The mesh setting (mesh.c mesh_set_mesh): off, the adverts leave out the "want mesh" flag, no mesh scans run, and
+// no node is connected to (unless the reach function says so). The node itself runs as normal.
+void ble_set_mesh(bool on);
+// Asked at each node's advert (mesh.c): 0 nothing, 1 connect to this node whatever its advert's flag, 2 connect to
+// every node whose advert has no "want mesh" flag, and only to those. id 0: is anything wanted at all (scans).
+void ble_set_reach_fn(int (*fn)(uint16_t id));
+uint16_t ble_link_node_id(uint16_t conn);  // the node id a link's peer address gives (0: not connected)  // this node's place mode is mobile (links to it move onto Coded as S8, not S2)
 bool ble_link_report(uint16_t conn, uint8_t *out);
 void ble_link_peer(uint16_t conn, const uint8_t *in);
 void ble_drop(uint16_t conn);

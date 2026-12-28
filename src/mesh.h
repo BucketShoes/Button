@@ -28,6 +28,15 @@ int32_t mesh_send_in(uint32_t now);
 // Powered off: after a moment (so the others hear it's off) drop links to other buttons and
 // refuse new ones; phones stay connected.
 void mesh_set_off(bool off);
+// The mesh setting (config_t.no_mesh, overruled by a line): off, links to other nodes are dropped after the same
+// moment and none are made (unless told to turn the mesh on), as when off; the node itself runs as normal.
+void mesh_set_mesh(bool on);
+// Turning nodes on (design/ble-network.md, "Turning nodes on"). An admin action seen in the timeline: Power on or
+// Mesh on (on), or Power off or Mesh off, to one node or MESH_ALL, at network ms t. Recent ones (TURN_ON_MS) make
+// this node reach out to nodes that don't want links, with the "turn mesh on" hello flag.
+void mesh_turn_on_event(uint16_t target, int64_t t, bool on);
+// Called (from mesh_tick) when a hello says "turn mesh on": power on and the mesh setting on, before it returns.
+void mesh_on_turn_on(void (*fn)(void));
 // Network time (design/ble-network.md, "Network time"): a forward-only approximation of time, running with the
 // fastest clock in the network (any node pushes it forward, nothing pulls it back), so it drifts forward. The low 64
 // bits of an unbounded ms count, high bits guessed from context: compare by difference, never by size (a value

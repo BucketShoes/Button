@@ -45,6 +45,11 @@ static const char *TAG = "mesh";
 enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14, F_NAMES2 = 15, F_BACKFILL = 16 };
 enum { S_EV = 4 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
+// A button's hello flags: bit1 it serves a page's backfill; bit2 turn your mesh on (and power on, if off); bit3 and
+// tell other nodes for SPREAD_HELLO_MS. (bit0 is a page's: it wants items on this link.)
+#define HELLO_BACKFILL 2
+#define HELLO_TURN_ON 4
+#define HELLO_SPREAD 8
 #define HDR 6
 #define ITEM_HDR 8
 
@@ -54,7 +59,11 @@ enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define FRESH_MS 3000         // a button link counts as working if heard from this recently
 #define MISMATCH_MS 30000     // event lists differ this long: list them again (a safety net)
 #define DATA_GAP_MIN_MS 30    // at most one data frame per link per connection interval, and this
-#define OFF_DROP_MS 3000      // powered off: button links are dropped after this (time to say it's off)
+#define OFF_DROP_MS 3000      // powered off, or the mesh setting off: button links are dropped after this (time to
+                              // say so, and to pass on what was just done)
+#define TURN_ON_MS 120000     // a Power on or Mesh on action makes nodes reach out for this long, network time
+#define SPREAD_HELLO_MS 30000 // a hello saying "turn mesh on, and tell others": this long, local time
+#define REACH_N 8             // single nodes being reached at once
 #define EV_CAP (64 * 1024)    // a button's catch-up starts at most this far back in the ring
 #define EV_SCAN 256           // records the cursor reads per data frame at most (skipped ones included)
 #define EV_PER_FRAME 24
@@ -156,18 +165,95 @@ static void nt_save(void)
     s_nt.check = nt_check();
 }
 static uint32_t s_now;
-static bool s_off;
-static uint32_t s_off_since;
+static bool s_off, s_nomesh;
+static uint32_t s_off_since;  // since links have been unwanted (off, or the mesh setting off)
 
 void mesh_set_off(bool off)
 {
     if (off == s_off) return;
+    if (!s_off && !s_nomesh) s_off_since = s_now;
     s_off = off;
-    s_off_since = s_now;
     ESP_LOGI(TAG, "%s", off ? "powered off: dropping button links shortly" : "on: button links allowed");
 }
 
-static bool links_dropped(void) { return s_off && s_now - s_off_since >= OFF_DROP_MS; }
+void mesh_set_mesh(bool on)
+{
+    if (!on == s_nomesh) return;
+    if (!s_off && !s_nomesh) s_off_since = s_now;
+    s_nomesh = !on;
+    ESP_LOGI(TAG, "mesh %s", on ? "on: button links allowed" : "off: dropping button links shortly");
+}
+
+static bool links_dropped(void) { return (s_off || s_nomesh) && s_now - s_off_since >= OFF_DROP_MS; }
+
+// ---- turning nodes on ---------------------------------------------------------------
+// A recent Power on all or Mesh on all (or a hello saying "tell others") makes this node spread it: for that while
+// it connects to nodes whose adverts say they don't want links (only to those: they're the ones that need it), and
+// its hellos say "turn mesh on, and tell others". A recent Power on or Mesh on to one node makes it connect to that
+// one, flag or not, and say "turn mesh on" to it alone. A later Power off or Mesh off ends either.
+static void (*s_turn_on_fn)(void);
+void mesh_on_turn_on(void (*fn)(void)) { s_turn_on_fn = fn; }
+static uint32_t s_spread_until;  // local ms (0: not spreading)
+static int64_t s_spread_t;       // the network time of what started it (a hello's: when it was heard)
+static struct {
+    uint16_t id;
+    uint32_t until;  // local ms (0: free)
+    int64_t t;
+} s_reach[REACH_N];
+
+static bool live_until(uint32_t until) { return until && (int32_t)(until - s_now) > 0; }
+static bool spreading(void) { return live_until(s_spread_until); }
+static bool reaching(uint16_t id)
+{
+    for (int i = 0; i < REACH_N; i++)
+        if (live_until(s_reach[i].until) && (!id || s_reach[i].id == id)) return true;
+    return false;
+}
+
+static void spread_from(int64_t t, uint32_t until)
+{
+    if (!spreading()) ESP_LOGI(TAG, "turning nodes on: for %lu s", (unsigned long)((until - s_now) / 1000));
+    if (!spreading() || (int32_t)(until - s_spread_until) > 0) s_spread_until = until | 1;
+    if (t > s_spread_t) s_spread_t = t;
+}
+
+void mesh_turn_on_event(uint16_t target, int64_t t, bool on)
+{
+    if (target == s_me) return;
+    int64_t left = t + TURN_ON_MS - mesh_net_ms64();
+    if (on) {
+        if (left <= 0) return;  // (history)
+        if (left > TURN_ON_MS) left = TURN_ON_MS;
+        uint32_t until = s_now + (uint32_t)left;
+        if (target == MESH_ALL) {
+            spread_from(t, until);
+            return;
+        }
+        int k = -1;  // its slot, else a free or ended one, else the first
+        for (int i = 0; i < REACH_N && k < 0; i++)
+            if (live_until(s_reach[i].until) && s_reach[i].id == target) k = i;
+        for (int i = 0; i < REACH_N && k < 0; i++)
+            if (!live_until(s_reach[i].until)) k = i;
+        if (k < 0) k = 0;
+        if (s_reach[k].id != target || t > s_reach[k].t) s_reach[k].t = t;
+        s_reach[k].id = target;
+        s_reach[k].until = until | 1;
+        ESP_LOGI(TAG, "turning %04X on: for %lu s", target, (unsigned long)(left / 1000));
+    } else {
+        if (target == MESH_ALL && t > s_spread_t) s_spread_until = 0;
+        for (int i = 0; i < REACH_N; i++)
+            if ((target == MESH_ALL || s_reach[i].id == target) && t > s_reach[i].t) s_reach[i].until = 0;
+    }
+}
+
+// For ble.c, at each node advert: 0 don't reach out, 1 this node is being reached, 2 spreading to every node that
+// doesn't want links. id 0: anything at all. Not with this node's own mesh off (or off): its links would go at once.
+static int reach_fn(uint16_t id)
+{
+    if (s_off || s_nomesh) return 0;
+    if (spreading()) return 2;
+    return reaching(id) ? 1 : 0;
+}
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static inline uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -300,7 +386,10 @@ static void send_hello(link_t *l)
     fb_start(&f, F_HELLO, 32);
     wr16(f.b + HDR, s_me);
     f.b[HDR + 2] = K_BUTTON;
-    f.b[HDR + 3] = 2;  // (bit1: serves a page's backfill; from 2026-12-17)
+    uint8_t fl = HELLO_BACKFILL;  // (from 2026-12-17)
+    if (spreading()) fl |= HELLO_TURN_ON | HELLO_SPREAD;
+    else if (reaching(ble_link_node_id(l->conn))) fl |= HELLO_TURN_ON;
+    f.b[HDR + 3] = fl;
     // The network time's high 32 bits, of the same reading as the header's low 32 (fb_start: s_now, not esp_timer,
     // so a rollover between two readings can't put it 2^32 out). From 2026-12-19: buttons agree on all 64 bits.
     wr32(f.b + HDR + 4, (uint32_t)(((int64_t)s_now + s_net_off) >> 32));
@@ -1061,6 +1150,7 @@ static void scan_link_down(int li)
 // also when nodes are still being put in place: until 3 links and the search for more is over, or 60 s.
 #define FTM_WAIT_MS 60000
 #define FTM_WAIT_LINKS 3
+#define FTM_ALONE_FAILS 6
 static bool ftm_ready(void)
 {
     static bool go, was_off = true;
@@ -1069,6 +1159,14 @@ static bool ftm_ready(void)
     if (was_off) { was_off = false; from = s_now; }
     int n = 0;
     for (int i = 0; i < MAX_LINKS; i++) n += link_fresh(&s_l[i]);
+    // The mesh setting off: ranging that had started goes on without links, on the schedule it has (the others drop
+    // this node from theirs in time, and it drops them: alone, it has no rounds), until a run of sessions fails: the
+    // others are probably on a new schedule, or network time has drifted too far.
+    if (!n && s_nomesh && go) {
+        if (ftm_fail_run() < FTM_ALONE_FAILS) return true;
+        ESP_LOGI(TAG, "ranging stopped: mesh off, and %d sessions failed in a row", ftm_fail_run());
+        go = false;
+    }
     if (!n) return false;
     if (!go && ((n >= FTM_WAIT_LINKS && !ble_finding()) || s_now - from >= FTM_WAIT_MS)) {
         go = true;
@@ -1150,8 +1248,28 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  //
     bool active = p[3] & 1;
     if (kind == K_BUTTON) {
         if (id == s_me) return;
+        // Its whole network time (a hello from 2026-12-19 on: the high 32 bits after the flags; older ones have only
+        // the header's low 32, which on_frame compares): forward to it if it's ahead, as on_frame does with the low
+        // bits, which alone can't tell clocks 2^32 ms apart. Taken even from a link about to be dropped (off).
+        if (n >= 8) {
+            int64_t their = (int64_t)((uint64_t)rd32(p + 4) << 32 | net_lo);
+            int64_t mine = (int64_t)s_now + s_net_off;
+            if (their > mine) {
+                int64_t d = their - mine;
+                s_net_off += d;
+                s_jump_ms += d;
+                nt_save();
+                ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)d, id);
+            }
+        }
+        bool turn_on = p[3] & HELLO_TURN_ON;
+        if (turn_on) {
+            ESP_LOGI(TAG, "conn %d: button %04X says turn the mesh on%s", l->conn, id, p[3] & HELLO_SPREAD ? ", and tell others" : "");
+            if (s_turn_on_fn) s_turn_on_fn();  // (power on and the mesh setting on, now: so the link stays)
+            if (p[3] & HELLO_SPREAD) spread_from(mesh_net_ms64(), s_now + SPREAD_HELLO_MS);
+        }
         if (links_dropped()) {
-            ESP_LOGI(TAG, "conn %d: button %04X while off, dropping", l->conn, id);
+            ESP_LOGI(TAG, "conn %d: button %04X while %s, dropping", l->conn, id, s_off ? "off" : "the mesh is off");
             ble_drop(l->conn);
             return;
         }
@@ -1164,20 +1282,6 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  //
         if (fresh_l) {
             ESP_LOGI(TAG, "conn %d: button %04X (%s)", l->conn, id, l->central ? "we connected" : "it connected");
             l->want_sum = true;
-        }
-        // Its whole network time (a hello from 2026-12-19 on: the high 32 bits after the flags; older ones have only
-        // the header's low 32, which on_frame compares): forward to it if it's ahead, as on_frame does with the low
-        // bits, which alone can't tell clocks 2^32 ms apart.
-        if (n >= 8) {
-            int64_t their = (int64_t)((uint64_t)rd32(p + 4) << 32 | net_lo);
-            int64_t mine = (int64_t)s_now + s_net_off;
-            if (their > mine) {
-                int64_t d = their - mine;
-                s_net_off += d;
-                s_jump_ms += d;
-                nt_save();
-                ESP_LOGI(TAG, "network clock +%lld ms (from %04X's hello)", (long long)d, id);
-            }
         }
     } else if (kind == K_ADMIN) {
         bool was = l->ready && l->active;
@@ -1318,7 +1422,11 @@ int mesh_button_links(void)
 
 // ---- init and tick ----------------------------------------------------------------
 
-void mesh_init(mesh_ev_fn on_ev) { s_on_ev = on_ev; }
+void mesh_init(mesh_ev_fn on_ev)
+{
+    s_on_ev = on_ev;
+    ble_set_reach_fn(reach_fn);
+}
 
 void mesh_flush(void)
 {
@@ -1366,12 +1474,12 @@ void mesh_tick(uint32_t now)
         }
     }
 
-    // Powered off for a moment: let go of the other buttons (phones stay).
+    // Powered off (or the mesh setting off) for a moment: let go of the other buttons (phones stay).
     if (links_dropped()) {
         for (int k = 0; k < MAX_LINKS; k++) {
             link_t *l = &s_l[k];
             if (!l->used || l->kind != K_BUTTON || l->ready == false) continue;
-            ESP_LOGI(TAG, "conn %d: off, dropping button %04X", l->conn, l->peer);
+            ESP_LOGI(TAG, "conn %d: %s, dropping button %04X", l->conn, s_off ? "off" : "mesh off", l->peer);
             ble_drop(l->conn);
             l->ready = false;  // until the disconnect arrives
         }

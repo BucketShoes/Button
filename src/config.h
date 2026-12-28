@@ -25,7 +25,8 @@ typedef struct __attribute__((packed)) {
     uint8_t initial_owner : 2;    //    bits 2-3: after reset: 0 uncaptured, 1 team 1, 2 team 2
     uint8_t default_capture : 2;  //    bits 4-5: first capture of an uncaptured button (no taps): 0 random, 1, 2
     uint8_t awake_led : 1;        //    bit6: debug: red LED lit while out of light sleep
-    uint8_t spare : 1;            //    bit7: 0 (was a debug setting, 2026-12-14: the Wi-Fi station kept started)
+    uint8_t no_mesh : 1;          //    bit7: the mesh setting off: no links to other nodes (a line overrules it). From
+                                  //    2026-12-28; before, a spare bit, always 0 (until 2026-12-14 a debug setting)
     uint8_t volume;               //  4 master volume, percent: 0..100 = -40..0 dB, up to 125 = +10 dB
     uint16_t hold_ms;             //  5 hold to capture
     uint8_t led_level;            //  7 0..255 LED brightness scale

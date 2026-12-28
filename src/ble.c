@@ -140,6 +140,9 @@ static volatile bool s_synced;
 static volatile int s_conns;
 static volatile bool s_slow;  // "off": slow adverts at lower power, no scanning
 static bool s_mobile;          // this node's place mode is mobile (ble_set_mobile)
+static bool s_mesh = true;     // the mesh setting (ble_set_mesh)
+static int (*s_reach)(uint16_t id);
+static int reach(uint16_t id) { return s_reach ? s_reach(id) : 0; }
 static bool s_adv_ready;      // both sets configured with the current speed and name (host task only)
 static volatile bool s_track; // scanning for devices is wanted (the setting)
 static volatile bool s_hold;  // scanning held (FTM ranging)
@@ -519,7 +522,7 @@ void ble_set_stress(bool on)
 // while the button wants mesh links (ADV_WANT_MESH): while off it's left out, and buttons that are on don't connect.
 #define ADV_MFG_ID 0xFFFF
 #define ADV_WANT_MESH 0x01
-static bool want_mesh(void) { return !s_slow; }
+static bool want_mesh(void) { return !s_slow && s_mesh; }
 
 static void adv_configure(void)
 {
@@ -827,7 +830,7 @@ static void scan_start(struct ble_npl_event *ev)
         scan_later(scan_gap_ms());
         return;
     }
-    int skip = s_slow ? SKIP_SLOW
+    int skip = s_slow || (!s_mesh && !reach(0)) ? SKIP_SLOW  // (off, or the mesh setting off)
                : s_connecting ? SKIP_CONNECTING
                : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
                : (ble_gap_disc_active() && s_scan_kind != SCAN_TRACK) || s_hold ? SKIP_ACTIVE
@@ -835,7 +838,7 @@ static void scan_start(struct ble_npl_event *ev)
     if (skip >= 0) {
         stats_scan_skip(skip);
         stats_scanlog(SL_SKIP, (uint8_t)skip);
-        ESP_LOGI(TAG, "scan due, skipped (%s)", (const char *[]){"off", "connecting", "connections full", "scan active"}[skip]);
+        ESP_LOGI(TAG, "scan due, skipped (%s)", (const char *[]){"off or mesh off", "connecting", "connections full", "scan active"}[skip]);
         scan_later(scan_gap_ms());
         return;
     }
@@ -890,6 +893,16 @@ static bool adv_wants_mesh(const struct ble_gap_ext_disc_desc *d)
 {
     int f = adv_flags(d->data, d->length_data);
     return f >= 0 && (f & ADV_WANT_MESH);
+}
+
+// Whether to connect to a node's advert: one that wants links, while our mesh is on, except while spreading a turn
+// on (mesh.c): then only those that don't want links, which are the ones that need it; and a node being turned on
+// itself, whatever its advert says.
+static bool may_reach(const struct ble_gap_ext_disc_desc *d)
+{
+    int r = reach(addr_node_id(&d->addr));
+    if (adv_wants_mesh(d)) return (s_mesh && r != 2) || r == 1;
+    return r != 0;
 }
 
 // A Coded connectable extended advert carrying our service UUID: another button.
@@ -1597,13 +1610,13 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             // A button's legacy advert starts a link too (heard in the device scan, or a mesh scan on 1M; every
             // 100-150 ms where the Coded one is every 500 ms), with the gates scan_start has for the mesh scan, if
             // the advert says the button wants mesh links.
-            if (!button || !(d->props & BLE_HCI_ADV_CONN_MASK) || !adv_wants_mesh(d)) break;
+            if (!button || !(d->props & BLE_HCI_ADV_CONN_MASK) || !may_reach(d)) break;
             if (s_slow || s_hold || s_connecting || s_conns >= MAX_CONN - PHONE_SLOTS) break;
             if (linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr) || grow_held()) break;
             connect_to(&d->addr, d->rssi, true);
             break;
         }
-        if (s_connecting || !is_button_advert(d) || !adv_wants_mesh(d) || linked_to(&d->addr)) break;
+        if (s_connecting || !is_button_advert(d) || !may_reach(d) || linked_to(&d->addr)) break;
         if (addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr) || grow_held()) break;
         connect_to(&d->addr, d->rssi, false);
         break;
@@ -1975,6 +1988,18 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy)
 }
 
 void ble_set_mobile(bool mobile) { s_mobile = mobile; }
+void ble_set_reach_fn(int (*fn)(uint16_t id)) { s_reach = fn; }
+void ble_set_mesh(bool on)
+{
+    if (on == s_mesh) return;
+    s_mesh = on;
+    advertise();  // (the flag)
+}
+uint16_t ble_link_node_id(uint16_t conn)
+{
+    conn_t *c = conn_get(conn);
+    return c ? addr_node_id(&c->peer) : 0;
+}
 
 bool ble_link_report(uint16_t conn, uint8_t *out)
 {

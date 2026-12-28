@@ -74,6 +74,7 @@ typedef struct {
 static peer_t s_peer[MAX_NODES];
 
 static bool s_inited, s_on;
+static int s_fail_run;  // sessions this node started since its last range
 static bool s_started, s_hold;
 static volatile bool s_ready;  // the station has started (Wi-Fi event)
 static uint16_t s_me;
@@ -272,6 +273,7 @@ void ftm_config(bool on)
 }
 
 bool ftm_enabled(void) { return s_on; }
+int ftm_fail_run(void) { return s_fail_run; }
 
 // ---- this node's own sessions ----------------------------------------------------------
 
@@ -764,6 +766,7 @@ static void call(void)
     esp_err_t err = esp_wifi_ftm_initiate_session(&c);
     s_call_at = since_w0(ms_now());
     s_tried++;
+    s_fail_run++;  // (back to 0 at a range)
     own_put(s_resp, 0xFFFF, 0);  // (a failure until its report says otherwise: ended, cut off or not started too)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "range to %04X: start: %s", s_resp, esp_err_to_name(err));
@@ -835,6 +838,7 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
                              .ch = ours ? s_order_ch[s_oi] : 0};
             slog_ftm(&lr);
             uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
+            if (ours && cm != 0xFFFF) s_fail_run = 0;
             if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);
             else ESP_LOGI(TAG, "range to %04X: %u cm (spread %u cm), %u of %u readings valid, RSSI %d dBm", peer, cm,
                           r.spread * 5u, r.valid, r.frames, r.rssi);

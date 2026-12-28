@@ -167,6 +167,8 @@
         case OP.GAME_RESUME: if (s.gamePaused) { s.running = s.wasRunning && s.winner < 0; s.gamePaused = false; } break;
         case OP.POWER_OFF: s.power = 2; s.running = false; break;
         case OP.POWER_ON: s.power = 0; break;
+        case OP.MESH_ON: s.power = 0; if (cfg.noMesh) { cfg.noMesh = false; snapshot(3, admin); } break;
+        case OP.MESH_OFF: if (!cfg.noMesh) { cfg.noMesh = true; snapshot(3, admin); } break;
         case OP.SET_PLACE: { const f = v.getUint8(2) & 5; sim.place = { mode: v.getUint8(1), flags: f & 4 ? f : 0, x: f & 4 ? v.getInt32(3, true) : 0, y: f & 4 ? v.getInt32(7, true) : 0 }; placeEv(); break; }
         case OP.FTM_OFFSET: cfg.ftmOffset = v.getInt16(1, true) / 100; snapshot(3, admin); break;
         case OP.FACTORY_OFF: setTimeout(() => { sim.asleep = true; }, 1500); break;  // deep sleep: goes silent
