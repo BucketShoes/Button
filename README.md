@@ -64,8 +64,9 @@ Photos of it powered on don't come out: the displays and charge LED blow out, so
   button sees and controls all of them, and they keep one shared clock.
 - **Sounds:** a medieval set (synthesised drums, horns and bells) or a sci-fi set.
 - **Power:** it turns its lights off after an hour untouched (auto-off) but stays in the game, and turns off after
-  two. A tap brings it back from auto-off; once it's off, a press shows the battery and two more turn it on. It looks after its own cell: warning when low, sleeping when dead, cutting out before
-  overdischarge. A triple tap shows the battery.
+  two. A tap brings it back from auto-off; once it's off, it takes a long hold, so it doesn't come on by accident. It
+  looks after its own cell: warning when low, sleeping when dead, cutting out before overdischarge. A triple tap shows
+  the battery.
 
 ## The control page
 
@@ -167,8 +168,6 @@ samples the button plays, for listening on a PC. The format is 4-bit ADPCM, mono
 </details>
 
 ## What's in this repo
-
-See [Documatation index](INDEX.md) for more detailed list of documentation/markdown files to know whats worth reading.
 
 | Where | What |
 |---|---|

@@ -3,8 +3,31 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ESP32-C6 firmware in C on ESP-IDF 5.5.1 (PlatformIO, not Arduino), a Web Bluetooth control page in `docs/`, a KiCad
-board and a case. `README.md` and `INDEX.md` say where things are. The code comments and `design/` carry the reasons
-things are as they are: read the doc and the comment block above the code before changing an area.
+board and a case. The code comments and `design/` carry the reasons things are as they are: read the doc and the
+comment block above the code before changing an area.
+
+## The docs
+
+- `README.md`: the GitHub front page, with building, flashing and the repo map.
+- `design/plans.md`: what's done, planned and wished for, with the user's own loose notes at the end. Often behind the code.
+- `design/lines-timeline.md`: lines (tug-of-war, forge-a-path), forming them by holding, the event log in flash, rewind.
+- `design/event-sync.md`: how all state moves between nodes as events; holds, line forming, admin actions, holes.
+- `design/ble-protocol.md`: characteristics, commands, frame and event layouts, for writing a controller.
+- `design/ble-network.md`: the BLE mesh's radio plan, scaling and ideas (its streams were replaced by events).
+- `design/power-lifecycle.md`: on, auto-off, peek, off, shipping, low, dead, overdischarge; USB; where awake time goes.
+- `design/map.md`: Wi-Fi FTM ranging between nodes, the radio schedule, calibrating, laying nodes out on the map.
+- `design/trackers.md`: scanning for BLE devices (iTags, phones), reports and how they spread; enrolment (not built).
+- `design/locating.md`: placing those devices on the map: the signal model, the filter, listening time.
+- `design/logging.md`: the scan log on each node, downloading it, and the page's recording.
+- `design/audio.md`: the FM synth, the sound sets, the amp and PDM.
+- `design/mechanics.md`: game mechanics nodes could run (ideas).
+- `design/hardware.md`: board b43's pins, nets, LEDs, displays and power; the XIAO and devkit builds.
+- `design/next-revision.md`: feedback on the first boards and cases, and what to change.
+- `design/wifi.md`: reaching the network without a BLE browser (parked options).
+- `design/design-notes.md`: the original concept notes (legacy, not updated).
+- `design/notes/`: dated investigations: start-up faults and brown-outs, light-sleep stability, the event gap.
+- `tools/bench/README.md`: scripts for dumps, flashing and reading nodes over BLE.
+- `LICENSE-hardware.md`: licence for the hardware and docs (the firmware's is `LICENSE`).
 
 ## Mistakes to avoid
 
@@ -20,12 +43,24 @@ things are as they are: read the doc and the comment block above the code before
   low and dead behave differently from normal too. Before adding anything periodic, read the rules in
   `design/power-lifecycle.md` (the paragraph before "USB betrayal").
 - **Dump before flashing or pressing Defaults:** both clear the diagnostics (`tools/bench/dumpall.py`).
+
 ## The control page
 
 The user sees the system through the page and thinks of features by where they sit on it, so use its names for
 things. It may be restructured, so refer to controls by name and function, not position. Run it with `?demo` (five
 simulated buttons, about a day of fake history): it is the only way to exercise page changes without a button.
 The ⓘ help texts and tooltips say what each control does.
+
+What it can do that's easy to miss (search for the word when it's relevant):
+- **Rewind** (tap a moment on the Timeline): every node's owner, clocks, wins and lines back to as they were then.
+- **Timeline:** a whole game from any one node; round marks and per-team totals; the event list in words; export and
+  import of the events.
+- **Copy to all** (a node's settings): the usual way settings are changed, set one node up and copy it to the rest.
+- **Calibrate** (Map): nodes in a pile, works out each board's FTM offset. Also there: turn, flip, lock, mobile, GPS,
+  satellite, what the lines between nodes show, the radio schedule, devices heard, trackers.
+- **Lines:** order, owners, retake and advance times, what happens when two neighbours are held at once.
+- **Game pause and resume** for every node, sounds and identify in sync, battery graph, scan log download, installs as
+  an app and works offline.
 
 Controls whose effect isn't obvious from the label:
 - **Defaults** (also BOOT held 8 s): default settings, out of any line, game reset, diagnostics cleared.

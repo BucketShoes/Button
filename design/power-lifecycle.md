@@ -12,7 +12,7 @@ Notes on how the button moves between power states, what each state keeps runnin
 | State | Peripherals | Radio | Game | Leaves by |
 |---|---|---|---|---|
 | On | powered | full: network, Coded, phones | runs | idle → auto-off; lid 17 s / BOOT 3 s / page → off; dead battery → dead sleep |
-| Auto-off | dark; ring and displays 1.5 s every 20 s (won: the ring blinks on-off-on-off-on; battery read then) | as on | runs | tap or any command → on (no startup test); countdown at 5:05 or a win → on; idle (setting) → off, not while a countdown runs; dead battery → dead sleep |
+| Auto-off | dark; ring and displays 1.5 s every 20 s (won: the ring blinks on-off-on-off-on; battery read then) | as on | runs | any press (it counts as a game press: a hold captures) or any command → on (no startup test); countdown at 5:05 or a win → on; idle (setting) → off, not while a countdown runs; dead battery → dead sleep |
 | Peek | powered (battery shown 6 s) | as on | as it was | 3 presses or a new 3 s hold → on; otherwise back to off / shipping / low sleep |
 | Off | dark | legacy adverts every 2–2.5 s, phones only | switched off by someone: clocks paused (teams owner stays); after an idle time: they run on, a win without the alarm | lid held 3 s → peek; page → on; low battery or 8 days → low sleep |
 | Shipping (deep) | off | none | saved | lid held 5 s, let go within 3 s, 3 taps within 2 s each → on (below); USB appearing → peek → shipping again; USB going → sleeps again |
@@ -106,6 +106,17 @@ Idle means no press and no BLE command on this button.
 - **Storage charge on USB** (design/plans.md): unchanged.
 
 ## Wake time while on or off (BLE)
+
+- **Where it goes** (all four, 2026-12-29, on battery with light sleep allowed: 37–45 minutes on and 31–45 in
+  auto-off, 3D42 only 9 and 7; device scanning off, 4 nodes, tracker period 1 s, 2 periods a window): awake 61–65 % on, 45–47 % in
+  auto-off. By the schedule and the wake counts:
+  - about 26 %: ranging, 760 ms of Wi-Fi every 2.76 s (every 9 s until 2026-12-22, about 8 %);
+  - about 4 %: the mesh scan, 600 ms every 14.4 s;
+  - about 15 %: BLE, some 12 wakes a second, most 5–20 ms long, for a radio event of 1–3 ms. The controller wakes 3.2 ms
+    ahead of each (`BLE_RTC_DELAY_US_LIGHT_SLEEP`). They're the legacy advert every 100–150 ms (for phones), the Coded
+    one every 500–550 ms, and each button link's interval (225–275 ms since November), with 3 links each. Both ends of
+    a link wake at the same moment, so awake LEDs flash in pairs;
+  - on only, about 16 %: the game loop's passes, every 20 ms (from 2026-12-29 two each half blink of the colon, 62 ms).
 
 - **Other devices scanning:** an active scanner (any phone with Bluetooth on scans now and then) answers our adverts with scan requests, and the controller replies. That stretches an advert event by a fraction of a millisecond. It's handled inside the radio's own wake for that advert, so it adds little and doesn't wake the CPU for longer.
 - **Our own scanning while on:** this costs much more. The network scans (the "extended discovery" in the log every few seconds) and keeps Coded adverts going, so on and auto-off spend far more time awake than off.
