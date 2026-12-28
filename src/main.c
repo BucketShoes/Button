@@ -1648,6 +1648,7 @@ static const char *const PWR_NAME[] = {"on", "peek", "off", "auto-off"};
 static int s_peek_presses;
 static bool s_peek_hold;
 static bool s_off_press;  // off: pressed, and the hold that could make it peek still counting
+static bool s_face_closed;  // the lid's switches at the last pass: any closed
 #define DIM_LEVEL            26                 // brightness cap while dimmed (10 %)
 #define LOW_AUTO_OFF_MS      (11 * 60 * 1000)   // low battery: auto-off at most this long after the last event
 #define AUTO_WAKE_TO_WIN_MS  (5 * 60 * 1000 + 5000)  // a countdown in auto-off turns it on here, for the last 5 min
@@ -2391,9 +2392,9 @@ static void sleep_now(deep_t kind, bool back)
     wake_log_went((back ? WENT_BACK : WENT_DEEP) + kind);
     if (s_radio) slog_flush(), ftm_stop(), ble_stop();  // (slog_flush writes nothing once the battery is dead)  // IDF: Wi-Fi, BLE host and controller down before sleeping
     periph_power(false);
-    // Shipping and low: a switch that's closed wakes on opening instead, so a held lid can't wake it over and over.
-    // (Low and dead wait up to 5 s for it first.)
-    bool ship = kind == DEEP_SHIP, by_release = ship || kind == DEEP_LOW;
+    // A switch that's closed wakes on opening instead, so a held lid can't wake it over and over: it takes a release
+    // before the next press. (Low and dead wait up to 5 s for it first.)
+    bool ship = kind == DEEP_SHIP;
     for (int i = 0; i < 500 && press_wake && !ship && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Clear every wake source first. Auto light sleep arms a timer wake before each nap and leaves
     // it armed: deep sleep inherited it and woke a second or two later. The lid switches and BOOT
@@ -2444,7 +2445,7 @@ static void sleep_now(deep_t kind, bool back)
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
     uint64_t mask = 0, closed = 0;
     for (int i = 0; i < 3 && BOARD_LID_WAKES_DEEP; i++) {
-        if (by_release && pin_low(face[i])) closed |= 1ULL << face[i];
+        if (press_wake && pin_low(face[i])) closed |= 1ULL << face[i];
         if (press_wake) {
             rtc_gpio_init(face[i]);
             rtc_gpio_set_direction(face[i], RTC_GPIO_MODE_INPUT_ONLY);
@@ -5070,8 +5071,13 @@ void app_main(void)
         int32_t win = s_pwr == PWR_OFF && s_running && s_owner >= 0 && s_winner < 0 ? to_win_ms(s_owner) : -1;
         if (win >= 0 && (uint32_t)win < period) period = win < 1 ? 1 : (uint32_t)win;
         if (s_pwr == PWR_OFF && s_tl_on && s_winner != s_tl.winner) period = 20;  // (and the pass that logs it)
-        // (off, the lid pressed: its hold is timed here; held on after that, once more to arm its release, see wake_rearm)
-        if (s_pwr == PWR_OFF && s_face.state && (s_off_press || !s_release_armed || !any_face_raw())) period = 20;
+        // Off, the lid pressed: asleep until it opens (the switches wake it, see wake_rearm) or, while the hold still
+        // counts towards a peek, until that's reached; open, until it has been for DEBOUNCE_MS (closing wakes it).
+        if (s_pwr == PWR_OFF && s_face.state && (s_off_press || !s_face_closed)) {
+            int32_t until = (int32_t)((s_face_closed ? s_face.press_ms + OFF_PEEK_HOLD_MS : s_face.last_active_ms + DEBOUNCE_MS) - t);
+            if (until < 1) until = 1;
+            if ((uint32_t)until < period) period = (uint32_t)until;
+        }
         if (s_pwr != PWR_OFF) {  // (ranging's next step: its turns keep time)
             int32_t w = ftm_wake_in(mesh_net_ms64());
             if (w >= 0 && (uint32_t)w < period) period = w < 1 ? 1 : (uint32_t)w;
@@ -5082,11 +5088,12 @@ void app_main(void)
             period = radio_in < 1 ? 1 : (uint32_t)radio_in;
         int32_t edge = ident_next_ms(t);  // identify: wake on its start and each flash edge
         if (edge >= 0 && (uint32_t)edge < period) period = edge < 1 ? 1 : (uint32_t)edge;
+        wake_rearm();  // (last thing before the wait: a switch that moves from here on wakes it at once)
+        if (s_pwr == PWR_OFF && s_face.state && any_face_raw() != s_face_closed) period = 1;  // (moved since this pass's look)
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(period));
         uint32_t now = now_ms();
         uint32_t dt = now - last;
         last = now;
-        wake_rearm();
 
         // Inputs.
         bool any_face = false;
@@ -5131,6 +5138,9 @@ void app_main(void)
             else ignore_face = false;
         }
         pwr_t pwr_before = s_pwr;  // a press that turns it on isn't a game press
+        // (off, asleep since the last look with the lid closed: it was closed until its opening woke this pass)
+        if (s_pwr == PWR_OFF && s_face.state && s_face_closed && !any_face) s_face.last_active_ms = now;
+        s_face_closed = any_face;
         int fe = input_update(&s_face, any_face, now);
         if (fe > 0 && s_pwr == PWR_PEEK && s_intent == INTENT_SHIP) {
             // Peeking from shipping (USB appeared): a press starts shipping's own hold, dark, as it would without the

@@ -62,7 +62,9 @@ The brown-out detector stays at the IDF default (2.51 V on the 3.3 V rail). It's
 - Let go early: only the timer wakes it, 5 s after that press. So whatever the lid does, it's a few short starts every 5 s (simulated: awake about 9 % of the time for a weight tapping on it, 10 % for one rattling on all three switches).
 - 5 s held: the only full start, for "LEt gO" and the taps. Not let go within 3 s: dark, and the next wake is the lid opening.
 - The in-between wakes end before the settings and logs are loaded, and aren't in the wake log (they're counted). The one with the reading takes about as long as a battery check (335 ms awake after the boot loader in the logs).
-- The low sleep also wakes on opening for a switch that's still closed after its 5 s wait, so a held lid doesn't wake it over and over. The dead sleep doesn't yet.
+- The low and dead sleeps also wake on opening for a switch that's still closed after their 5 s wait, so a held lid doesn't wake them over and over: it takes a release before the next press. (In the dead sleep that opening is one more wake with a reading, and shows nothing.)
+
+**Off (light sleep), the lid held:** no polling. The press arms the closed switches to wake it on opening, and it sleeps until that or until the hold reaches 3 s (the peek). Open, it looks again after 50 ms (bounce). Held on after the peek, only the opening wakes it.
 
 Shipping has no timer except during those steps: only a press or USB wakes it. That's the same as the overdischarge sleep, except that the lid can wake it. So if shipping drifts below 3.15 V, nothing changes until someone taps it. That wake reads the cell and goes into the dead sleep, with no peek, and from there into overdischarge once its readings confirm it. A year in shipping at about 30 µA is about 260 mAh, so a cell put away near empty can still sit below 3.15 V unnoticed until then.
 
