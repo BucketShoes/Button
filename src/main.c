@@ -2277,6 +2277,7 @@ static void sleep_now(deep_t kind, bool back)
         if (kind == DEEP_LOW) esp_sleep_enable_timer_wakeup((uint64_t)LOW_DEEP_CHECK_MS * 1000);
     }
     lp_wdt_set(false);  // (it would cut the deep sleep short)
+    mesh_time_save();
     esp_deep_sleep_start();
 }
 
@@ -4987,6 +4988,7 @@ void app_main(void)
             status_line(now);
         }
         game_save();
+        mesh_time_save();
         diag_beat((uint8_t)s_pwr, (uint8_t)((on_usb() ? DIAG_F_USB : 0) | (s_periph_on ? DIAG_F_PERIPH : 0) |
                                             (s_pwr_en_level ? DIAG_F_PWREN : 0) | (s_last_sound == now ? DIAG_F_AUDIO : 0) |
                                             (s_radio ? DIAG_F_RADIO : 0) | (s_usb_lock_held ? DIAG_F_USB_LOCK : 0) |

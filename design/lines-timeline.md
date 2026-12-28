@@ -16,7 +16,8 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 - **One counter:** network ms, 64-bit inside a button, forward-only (everyone moves to the furthest-ahead clock it
   hears). Frames and items carry the low 32 bits. Calendar time, where wanted, is worked out by the page from
   "how long before now".
-- **Carried across deep sleep** and every reset but a power-on, by the LP timer (RC oscillator: about a percent).
+- **Carried across deep sleep** and every reset but a power-on, by the LP timer (RC oscillator: about a percent). It
+  counts only the time since the last loop pass, or since going to sleep: until then it's the button's own clock.
   A power-on starts from 0 until it hears a button further ahead.
 - **Assumption:** at least one button stays on (or in deep sleep, carrying the time) through a game. If every
   button has a power-on reset, time starts again from 0, and older log records are "from the future": shown as

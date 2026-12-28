@@ -46,6 +46,9 @@ uint32_t mesh_net_ms(void);  // the low 32 bits, as on air (as of the last mesh_
 int64_t mesh_net_ms64(void);  // the low 64 bits, now
 // At every start, before anything else uses network time. keep: carry it on (not after a power-on).
 void mesh_time_init(bool keep);
+// Keeps network time as it is now for the next start, against the LP timer (RTC RAM, no flash): every loop pass, and
+// just before a deep sleep.
+void mesh_time_save(void);
 // Moves network time forward to t if it's behind (after a power-on: to just after the newest logged
 // event, so this button's events stay in order; the time it was unpowered is lost until it hears a
 // button further ahead).

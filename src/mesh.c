@@ -150,18 +150,22 @@ static mesh_ev_fn s_on_ev;
 static uint16_t s_me;
 // Network time: 64-bit ms, forward-only (everyone moves to the furthest-ahead clock it hears). Local ms
 // (esp_timer, from the crystal while awake) + s_net_off. It's carried across deep sleep and every reset
-// but a power-on by the LP timer: s_nt keeps the offset and the LP timer's reading at local ms 0, so a
-// start adds the time away. (The LP timer runs on the RC oscillator in deep sleep: about a percent.)
+// but a power-on by the LP timer: s_nt pairs the offset with the two timers' difference, so a start adds the
+// time away. The pair is taken again every loop pass and just before a deep sleep (mesh_time_save), so the LP
+// timer (the RC oscillator, up to about a percent off) counts only the time since then. Until 2026-12-25 it was
+// taken only at a start, so the LP timer's error over the whole time awake came in at the next one: minutes after
+// hours up, and when it was ahead, the whole network jumped to it.
 static int64_t s_net_off;
 static RTC_NOINIT_ATTR struct {
     int64_t off;      // s_net_off
-    int64_t rtc0_us;  // LP timer when esp_timer was 0, that start
+    int64_t rtc0_us;  // LP timer less esp_timer, when saved (the LP timer at esp_timer's 0, by what they read then)
     uint32_t check;
 } s_nt;
 static uint32_t nt_check(void) { return esp_rom_crc32_le(0x6E74u, (const uint8_t *)&s_nt, offsetof(typeof(s_nt), check)); }
 static void nt_save(void)
 {
     s_nt.off = s_net_off;
+    s_nt.rtc0_us = esp_rtc_get_time_us() - esp_timer_get_time();
     s_nt.check = nt_check();
 }
 static uint32_t s_now;
@@ -268,10 +272,11 @@ void mesh_time_init(bool keep)
     int64_t rtc0 = esp_rtc_get_time_us() - esp_timer_get_time();
     if (keep && s_nt.check == nt_check() && rtc0 >= s_nt.rtc0_us) s_net_off = s_nt.off + (rtc0 - s_nt.rtc0_us) / 1000;
     else s_net_off = 0;
-    s_nt.rtc0_us = rtc0;
     nt_save();
     ESP_LOGI(TAG, "network time %lld ms (%s)", (long long)mesh_net_ms64(), keep ? "carried" : "from 0");
 }
+
+void mesh_time_save(void) { nt_save(); }
 
 void mesh_time_floor(int64_t t)
 {
