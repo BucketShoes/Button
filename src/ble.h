@@ -92,10 +92,13 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n, bool control);
 size_t ble_frame_max(uint16_t conn);                            // largest frame worth sending on this link
 uint32_t ble_conn_itvl_ms(uint16_t conn);                       // 0 if not connected
 bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);
-// Link report, in each heartbeat on a button link (mesh.c): u8 our transmit PHY and coding (0 2M, 1 1M, 2 Coded S2,
-// 3 Coded S8), i8 our TX power (dBm), i8 our filtered RSSI of the peer (dBm; 127 unknown). ble_link_peer takes the
-// peer's, so each end knows both directions instead of taking the link as symmetric.
-#define BLE_LINK_REPORT_LEN 3
+// Link report, in each heartbeat on a button link (mesh.c), u16 little-endian: bits 0-1 our transmit PHY and coding
+// (0 2M, 1 1M, 2 Coded S2, 3 Coded S8), bits 2-5 our TX power (-24 + 3 x n dBm, the nearest), bits 6-12 our filtered
+// RSSI of the peer (0 unknown, else n - 121 dBm: -120 to +6), bit 13 we're mobile (the map's place mode), bits 14-15
+// 0 (spare). ble_link_peer takes the peer's, so each end knows both directions instead of taking the link as
+// symmetric.
+#define BLE_LINK_REPORT_LEN 2
+void ble_set_mobile(bool mobile);  // this node's place mode is mobile (links to it move onto Coded as S8, not S2)
 bool ble_link_report(uint16_t conn, uint8_t *out);
 void ble_link_peer(uint16_t conn, const uint8_t *in);
 void ble_drop(uint16_t conn);

@@ -3445,6 +3445,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             s_place.x = s_place.flags ? (int32_t)rd_u32(d + 3) : 0;
             s_place.y = s_place.flags ? (int32_t)rd_u32(d + 7) : 0;
             config_blob_save("place", &s_place, sizeof s_place);
+            ble_set_mobile(s_place.mode == PLACE_MOBILE);
             tl_place();
             tl_status(false);  // (mobile or not: its ranging bits)
         }
@@ -4529,6 +4530,7 @@ void app_main(void)
         ESP_LOGI(TAG, "line: the mode setting back to %u (a line no longer sets it to teams-only)", s_cfg.mode);
     }
     if (!config_blob_load("place", &s_place, sizeof s_place) || s_place.mode > PLACE_MOBILE) memset(&s_place, 0, sizeof s_place);
+    ble_set_mobile(s_place.mode == PLACE_MOBILE);
     if ((s_place.flags & PLACE_HAS_POS) && !(s_place.flags & PLACE_XY)) {
         // A latitude and longitude kept by a build before 2026-12-09: wiped (the mode stays).
         s_place.flags = 0;

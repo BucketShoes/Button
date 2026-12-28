@@ -114,6 +114,7 @@ typedef struct {
     int16_t rx16;           // filtered RSSI of the peer, dBm x 16
     int8_t peer_tx, peer_rssi;  // the peer's last link report: its TX power, its filtered RSSI of us (127 unknown)
     uint8_t peer_lv;        // and its transmit PHY and coding (LV_*)
+    bool peer_mobile;       // and that it's mobile
     uint32_t peer_at;       // host ms of that report (0: none yet)
     int8_t tx_dbm;          // our TX power on this link
     uint32_t up_at;         // host ms the link came up
@@ -138,6 +139,7 @@ static volatile uint16_t s_node_id;
 static volatile bool s_synced;
 static volatile int s_conns;
 static volatile bool s_slow;  // "off": slow adverts at lower power, no scanning
+static bool s_mobile;          // this node's place mode is mobile (ble_set_mobile)
 static bool s_adv_ready;      // both sets configured with the current speed and name (host task only)
 static volatile bool s_track; // scanning for devices is wanted (the setting)
 static volatile bool s_hold;  // scanning held (FTM ranging)
@@ -921,10 +923,12 @@ static bool is_legacy_button(const struct ble_gap_ext_disc_desc *d)
 // Whichever advert was heard (legacy on 1M or extended on Coded), the controller initiates on both PHYs and connects
 // through the first advert it hears: in 1M range that's the legacy one (every 100-150 ms) and the link starts on
 // 1M; beyond it, the Coded one. link_tick then moves the link to the PHY its signal suits.
-// A button our connect attempt failed on isn't tried again for RETRY_MS: its legacy advert comes every 100-150 ms,
-// and one that can't be connected to (full, or going) would otherwise be tried again and again, each attempt holding
-// the scanner for up to CONNECT_TIMEOUT_MS. Other buttons can be tried meanwhile.
-#define RETRY_MS 10000
+// A node our connect attempt failed on isn't tried again for a random RETRY_MS to RETRY_MS x 2: its legacy advert
+// comes every 100-150 ms, and one that can't be connected to (full, or going) would otherwise be tried again and
+// again, each attempt holding the scanner for up to CONNECT_TIMEOUT_MS. A node that wants links reaches out itself,
+// and others try it too, so a long hold costs little; the jitter keeps two nodes that failed on the same advert at
+// once (both connecting to it) from trying together again. Other nodes can be tried meanwhile.
+#define RETRY_MS 20000
 #define RETRY_N 8
 static struct {
     ble_addr_t a;
@@ -954,7 +958,7 @@ static void retry_hold(const ble_addr_t *a)
             if ((int32_t)(s_retry[i].until - s_retry[k].until) < 0) k = i;
     }
     s_retry[k].a = *a;
-    s_retry[k].until = (now + RETRY_MS) | 1;
+    s_retry[k].until = (now + RETRY_MS + esp_random() % (RETRY_MS + 1)) | 1;
 }
 
 static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
@@ -1333,6 +1337,25 @@ static bool phy_request(conn_t *c, int lv, int a, uint32_t now)
     return true;
 }
 
+// Pairs that lost a link on Coded S2 (supervision timeout) go onto Coded as S8 after (until a restart): S2 can't be
+// changed to S8 in place (link_tick), so an S2 link at its edge is lost rather than slowed.
+#define S8_ONLY_N 8
+static ble_addr_t s_s8_only[S8_ONLY_N];
+static uint8_t s_s8_only_n, s_s8_only_next;
+static bool s8_only(const ble_addr_t *a)
+{
+    for (int i = 0; i < s_s8_only_n; i++)
+        if (ble_addr_cmp(&s_s8_only[i], a) == 0) return true;
+    return false;
+}
+static void s8_only_add(const ble_addr_t *a)
+{
+    if (s8_only(a)) return;
+    s_s8_only[s_s8_only_next] = *a;
+    s_s8_only_next = (uint8_t)((s_s8_only_next + 1) % S8_ONLY_N);
+    if (s_s8_only_n < S8_ONLY_N) s_s8_only_n++;
+}
+
 static void phy_policy(conn_t *c, int a, uint32_t now)
 {
     if (now - c->up_at < PHY_MIN_AGE_MS) return;
@@ -1344,7 +1367,8 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
     int lv = link_level(c);
     int d = a + (c->tx_dbm > TX_BASE_DBM ? BOOST_STAY_DB : 0);  // (for the floors)
     if ((lv == LV_2M && d < FLOOR_2M) || (lv == LV_1M && d < FLOOR_1M)) {
-        int to = lv == LV_2M && d >= FLOOR_1M ? LV_1M : d >= S2_FROM ? LV_S2 : LV_S8;
+        bool s2 = d >= S2_FROM && !s_mobile && !c->peer_mobile && !s8_only(&c->peer);
+        int to = lv == LV_2M && d >= FLOOR_1M ? LV_1M : s2 ? LV_S2 : LV_S8;
         phy_request(c, to, a, now);
         return;
     }
@@ -1533,6 +1557,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         ESP_LOGI(TAG, "conn %d disconnected (reason 0x%x, %d left)", h, ev->disconnect.reason, s_conns);
         conn_t *c = conn_get(h);
         if (c) {
+            if (c->phy == BLE_GAP_LE_PHY_CODED && c->s2 && ev->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO)) {
+                ESP_LOGW(TAG, "conn %d: lost on Coded S2: S8 with this node from now on", h);
+                s8_only_add(&c->peer);
+            }
             post_ev(BLE_EV_DOWN, h, c->central, NULL);
             c->used = false;
             stats_phones(phone_links());
@@ -1929,23 +1957,35 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy)
     return true;
 }
 
+void ble_set_mobile(bool mobile) { s_mobile = mobile; }
+
 bool ble_link_report(uint16_t conn, uint8_t *out)
 {
     conn_t *c = conn_get(conn);
     if (!c) return false;
-    out[0] = (uint8_t)link_level(c);
-    out[1] = (uint8_t)c->tx_dbm;
-    out[2] = (uint8_t)(c->have_rssi ? (int8_t)(c->rx16 / 16) : 127);
+    int tx = (c->tx_dbm + 24 + 1) / 3;  // (the nearest 3 dB step; +20 is sent as +21)
+    tx = tx < 0 ? 0 : tx > 15 ? 15 : tx;
+    int r = 0;
+    if (c->have_rssi) {
+        r = c->rx16 / 16;
+        r = (r < -120 ? -120 : r > 6 ? 6 : r) + 121;
+    }
+    uint16_t v = (uint16_t)(link_level(c) | tx << 2 | r << 6 | (s_mobile ? 1 << 13 : 0));
+    out[0] = (uint8_t)v;
+    out[1] = (uint8_t)(v >> 8);
     return true;
 }
 
 void ble_link_peer(uint16_t conn, const uint8_t *in)
 {
     conn_t *c = conn_get(conn);
-    if (!c || in[0] > LV_S8) return;
-    c->peer_lv = in[0];
-    c->peer_tx = (int8_t)in[1];
-    c->peer_rssi = (int8_t)in[2];
+    if (!c) return;
+    uint16_t v = (uint16_t)(in[0] | in[1] << 8);
+    int r = v >> 6 & 0x7f;
+    c->peer_lv = v & 3;
+    c->peer_tx = (int8_t)(-24 + 3 * (v >> 2 & 15));
+    c->peer_rssi = (int8_t)(r ? r - 121 : 127);
+    c->peer_mobile = v >> 13 & 1;
     c->peer_at = host_ms() | 1;
 }
 

@@ -45,10 +45,11 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   runs most of the time) or its Coded one (heard in the mesh scans) starts a connect, and the controller initiates
   on 1M and Coded together, connecting through whichever advert it hears first: in 1M range the legacy one, every
   100–150 ms, so the link starts on 1M; beyond it, the Coded one, so the link starts on Coded S8 and buttons never
-  need to be brought close together to link up. A button whose connect failed isn't tried again for 10 s.
-  - Both adverts carry a "want mesh" flag (manufacturer data under company id 0xFFFF, 5 bytes) while the button
-    wants mesh links; off, it's left out (the legacy advert stays, for phones), and buttons that are on don't
-    connect to it.
+  need to be brought close together to link up. A node whose connect failed isn't tried again for a random 20–40 s
+  (it reaches out itself if it wants links, and others try it too; the jitter keeps two nodes that failed on the
+  same advert together from trying together again).
+  - Both adverts carry a "want mesh" flag (manufacturer data under company id 0xFFFF, 5 bytes) while the node
+    wants mesh links; without it (off, so far) the adverts stay, for phones, and nodes don't connect to it.
   - With the device scan off, every other mesh scan is on 1M, for the legacy adverts (each button's phase is
     random); with it on, that scan hears them anyway and every mesh scan stays on Coded.
 - **Link PHY and TX power, automatic** (`link_tick` in `src/ble.c`; the comment there has the thresholds):
@@ -57,7 +58,10 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     peripheral that misses the update by its instant loses the link). Faster only after holding good RSSI: 3 s for
     a new link's first move, then 20 s, doubled for each flap.
   - S2 or S8 is fixed when a link moves onto Coded: the controller applies a coding only at a PHY change, so a link
-    on S2 can't go to S8 in place. It rides on S2 with more TX power, or drops and is made again on S8.
+    on S2 can't go to S8 in place. It rides on S2 with more TX power, or drops and is made again on S8. So S2 only
+    between two fixed nodes (neither's place mode mobile: the map's Mobile, `PLACE_MOBILE` in `src/ftm.h`, the same
+    mode the FTM schedule ranks its sessions by), and never again with a node a link was lost to on S2 (until a
+    restart).
   - Phone links stay on Coded S8 (a phone that drops can only come back in 1M range). An incoming 1M link waits
     for the hello to say phone or button before anything is asked of it.
   - TX power by link: +9 dBm, raised near the PHY's floor up to a cap that is +9 dBm for now (no boost: the power
@@ -65,8 +69,10 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     1M and 2M at +9 dBm on this board isn't tested yet). On 2M only, with plenty to spare, lower: 0 dBm, then
     -15 dBm (a faster PHY first: it saves more than a lower power). Off: +6 dBm, as the off adverts, nothing measured or
     moved, and the once-a-second tick runs only while a new link waits for its hello.
-  - What the host can't see: missed connection events (the link layer retries until acknowledged) and the
-    peer's RSSI of us (taken as the same: the link is assumed symmetric).
+  - Each end puts its PHY and coding, TX power, filtered RSSI of the other and whether it's mobile in every
+    heartbeat (2 bytes, `design/ble-protocol.md`), so the PHY follows the worse direction and the TX power how the
+    peer hears us. Phones send none: their links are taken as symmetric.
+  - What the host can't see: missed connection events (the link layer retries until acknowledged).
 - **PHY renegotiation on every connection, whoever the central is.** On connect, the button requests Coded
   (`ble_gap_set_prefered_le_phy`, Coded S=8, perhaps S=2 for admins). If the phone's controller doesn't support it,
   the link stays on 1M.
