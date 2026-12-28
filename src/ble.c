@@ -111,7 +111,10 @@ typedef struct {
     bool s2;                // on Coded: our transmit coding is S2 (else S8); fixed at each move onto Coded
     bool pref_s2;           // the coding our last PHY request named (what a move onto Coded will use)
     bool have_rssi;
-    int16_t rssi16;         // filtered RSSI, dBm x 16, with our own TX power change taken out (button links)
+    int16_t rx16;           // filtered RSSI of the peer, dBm x 16
+    int8_t peer_tx, peer_rssi;  // the peer's last link report: its TX power, its filtered RSSI of us (127 unknown)
+    uint8_t peer_lv;        // and its transmit PHY and coding (LV_*)
+    uint32_t peer_at;       // host ms of that report (0: none yet)
     int8_t tx_dbm;          // our TX power on this link
     uint32_t up_at;         // host ms the link came up
     uint32_t good_since;    // host ms the filtered RSSI has been good enough for a faster PHY (0: it isn't)
@@ -412,12 +415,14 @@ static uint16_t s_adv_len[2], s_adv_period_ms[2] = {130, 530};
 static SemaphoreHandle_t s_air_mu;
 static uint32_t s_air_at;  // host ms the schedule's airtime was last brought up to
 
-// One packet of payload n on a link, at our transmit PHY (the peer's coding on Coded is its own choice: taken as ours).
-static uint32_t pkt_us(const conn_t *c, uint32_t n)
+// One packet of payload n on a link: ours at our transmit PHY; the peer's (rx) at the PHY and coding its link report
+// last said, else taken as ours (its coding on Coded is its own choice, and the host isn't told it).
+static uint32_t pkt_us_dir(const conn_t *c, uint32_t n, bool rx)
 {
-    if (!c || c->phy == BLE_GAP_LE_PHY_1M) return PKT_1M_US(n);
-    if (c->phy == BLE_GAP_LE_PHY_2M) return PKT_2M_US(n);
-    return c->s2 ? PKT_S2_US(n) : PKT_S8_US(n);
+    if (!c) return PKT_1M_US(n);
+    int lv = rx && c->peer_at ? c->peer_lv
+             : c->phy == BLE_GAP_LE_PHY_2M ? 0 : c->phy == BLE_GAP_LE_PHY_1M ? 1 : c->s2 ? 2 : 3;
+    return lv == 0 ? PKT_2M_US(n) : lv == 1 ? PKT_1M_US(n) : lv == 2 ? PKT_S2_US(n) : PKT_S8_US(n);
 }
 
 // The schedule's airtime since the last call: adverts and connection events (frames and scans are
@@ -448,8 +453,9 @@ static void air_accrue(void)
             if (!c->used || ble_gap_conn_find(c->h, &d) || !d.conn_itvl) continue;
             // One empty packet each way per event; a peripheral only every latency+1 events.
             uint64_t per = (uint64_t)d.conn_itvl * 1250 * (c->central ? 1 : d.conn_latency + 1);
-            uint32_t us = (uint32_t)((uint64_t)dt * 1000 * pkt_us(c, 0) / per);
-            stats_air(AIR_LINKS, us, us);
+            uint32_t tx = (uint32_t)((uint64_t)dt * 1000 * pkt_us_dir(c, 0, false) / per);
+            uint32_t rx = (uint32_t)((uint64_t)dt * 1000 * pkt_us_dir(c, 0, true) / per);
+            stats_air(AIR_LINKS, tx, rx);
         }
     }
     xSemaphoreGive(s_air_mu);
@@ -459,7 +465,7 @@ static void air_accrue(void)
 static void air_frame(uint16_t conn, size_t n, bool rx)
 {
     conn_t *c = conn_get(conn);
-    uint32_t us = pkt_us(c, n + ATT_L2CAP) - pkt_us(c, 0);
+    uint32_t us = pkt_us_dir(c, n + ATT_L2CAP, rx) - pkt_us_dir(c, 0, rx);
     stats_air(AIR_DATA, rx ? 0 : us, rx ? us : 0);
 }
 
@@ -637,7 +643,6 @@ static void restart_ev_fn(struct ble_npl_event *ev)
     // And their TX power: low while off, the base when on (link_tick takes it from there).
     for (int i = 0; i < MAX_CONN; i++)
         if (s_conn[i].used) {
-            s_conn[i].have_rssi = false;
             set_tx(&s_conn[i], s_slow ? TX_OFF_DBM : TX_BASE_DBM);
         }
     link_tick_kick();
@@ -1218,10 +1223,13 @@ static bool ask_coded(conn_t *c)
 
 // ---- automatic PHY and TX power, by link -------------------------------------------
 //
-// Once a second (every 5 s while off) each link's RSSI is read (HCI Read RSSI: the last packet heard from the peer)
-// and filtered: a fall is followed fast (half the step), a rise slowly (an eighth), so the filter leans to the
-// worse side. The host can't see missed events (the link layer retries a packet until it's acknowledged), so RSSI is
-// the measure, and the link is taken as symmetric: the peer hears us about as we hear it.
+// Once a second while on, each link's RSSI is read (HCI Read RSSI: the stored RSSI of the last packet heard from the
+// peer; no radio time) and filtered: a fall is followed fast (half the step), a rise slowly (an eighth), so the
+// filter leans to the worse side. The host can't see missed events (the link layer retries a packet until it's
+// acknowledged), so RSSI is the measure. On button links each end puts its TX power, its filtered RSSI and its PHY
+// and coding in every heartbeat (ble_link_report), so both directions are known: the PHY follows the worse one, and
+// our TX power follows how the peer hears us. Without a report (a phone, older firmware, none for PEER_FRESH_MS) the
+// link is taken as symmetric: the peer hears us about as we hear it.
 //
 // PHY (button links, decided by their central only, so the two ends never start PHY changes against each other):
 // - Slower at once, as soon as the filtered RSSI is under the PHY's floor, straight to the PHY it suits (2M can go
@@ -1248,11 +1256,12 @@ static bool ask_coded(conn_t *c)
 // a lower power (C6 datasheet, BLE TX peak: +20 dBm 315 mA, +9 190, 0 130, -15 94; RX 71), so a link is moved faster
 // first and only a link already on 2M is turned down. (By those figures 2M at +20 dBm also beats 1M at +9 per byte:
 // half the time at 1.7x the current.)
-// On button links the peer does the same from its own RSSI, so the RSSI used is corrected by our own change from the
-// base (the peer's, taken to be the same); a boosted link also moves slower BOOST_STAY_DB later (some of the boost
-// spent on staying fast, some kept as headroom). Against older firmware (no changes there) the correction makes a
-// boosted link look weaker than it is (slower sooner), and a lowered one stronger: at -15 dBm we'd stay down until
-// that peer heard us at about -89 dBm, near 2M's sensitivity. So all buttons want this firmware before it's relied on.
+// All thresholds are on RSSI as it would be at TX_BASE_DBM: each measurement corrected by the sender's power (the
+// peer's from its report; with no report, on a button link, taken to be ours, since it runs the same rules). A boosted
+// link also moves slower BOOST_STAY_DB later (some of the boost spent on staying fast, some kept as headroom).
+// Without reports, against a peer that doesn't change its power, that correction is wrong: a boosted link looks
+// weaker than it is (slower sooner), a lowered one stronger (at -15 dBm we'd stay down until that peer heard us at
+// about -89 dBm, near 2M's sensitivity).
 // Off: every link (phones only, then) is at TX_OFF_DBM, as the off adverts, and nothing is measured or moved: off is
 // for sitting on a shelf, short range is enough to turn it on. The tick runs then only while a new incoming link
 // waits for its hello (its first seconds), and never with no links.
@@ -1280,6 +1289,7 @@ static bool ask_coded(conn_t *c)
 #define BOOST_MARGIN 6           // boosted within this of the PHY's floor
 #define BOOST_STAY_DB 6          // boosted: the floors this much lower
 #define TX_HYST 6                // back from boosted or lowered only this far past the threshold
+#define PEER_FRESH_MS 5000       // a peer's link report is used this long (it comes in each 1 s heartbeat)
 #define NEAR_0_FROM (-50 + PHY_LEAN_DB)    // on 2M at this or above: 0 dBm
 #define NEAR_N15_FROM (-35 + PHY_LEAN_DB)  // and at this or above: -15 dBm
 enum { LV_2M, LV_1M, LV_S2, LV_S8 };
@@ -1426,14 +1436,20 @@ static void link_tick(struct ble_npl_event *ev)
         int8_t rssi = 127;
         if (ble_gap_conn_rssi(c->h, &rssi) || rssi == 127) continue;
         bool button = c->kind == LINK_BUTTON;
-        int norm = rssi - (button ? c->tx_dbm - TX_BASE_DBM : 0);
-        int16_t q = (int16_t)(norm * 16);
-        if (!c->have_rssi) c->rssi16 = q;
-        else c->rssi16 += (int16_t)((q - c->rssi16) / (q < c->rssi16 ? 2 : 8));
+        int16_t q = (int16_t)(rssi * 16);
+        if (!c->have_rssi) c->rx16 = q;
+        else c->rx16 += (int16_t)((q - c->rx16) / (q < c->rx16 ? 2 : 8));
         c->have_rssi = true;
-        int a = c->rssi16 / 16;
+        // Each direction as it would be heard at TX_BASE_DBM: ours from the peer's reported power, the peer's of us
+        // from its report. Without a report (a phone, older firmware, or none for a while), the peer is taken to hear
+        // us as we hear it, at the power we use (on a button link: it runs the same rules).
+        bool peer = button && c->peer_at && now - c->peer_at < PEER_FRESH_MS;
+        int rx = c->rx16 / 16;
+        int rx_n = rx - (peer ? c->peer_tx - TX_BASE_DBM : button ? c->tx_dbm - TX_BASE_DBM : 0);
+        int tx_n = peer && c->peer_rssi != 127 ? c->peer_rssi - (c->tx_dbm - TX_BASE_DBM) : rx_n;
+        int a = rx_n < tx_n ? rx_n : tx_n;  // the PHY: the worse direction
         if (c->central && button) phy_policy(c, a, now);
-        tx_policy(c, a);
+        tx_policy(c, tx_n);  // our power: how the peer hears us
     }
     if (link_tick_wanted()) ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(LINK_TICK_MS));
 }
@@ -1923,6 +1939,26 @@ bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy)
         *rssi = 127;
     }
     return true;
+}
+
+bool ble_link_report(uint16_t conn, uint8_t *out)
+{
+    conn_t *c = conn_get(conn);
+    if (!c) return false;
+    out[0] = (uint8_t)link_level(c);
+    out[1] = (uint8_t)c->tx_dbm;
+    out[2] = (uint8_t)(c->have_rssi ? (int8_t)(c->rx16 / 16) : 127);
+    return true;
+}
+
+void ble_link_peer(uint16_t conn, const uint8_t *in)
+{
+    conn_t *c = conn_get(conn);
+    if (!c || in[0] > LV_S8) return;
+    c->peer_lv = in[0];
+    c->peer_tx = (int8_t)in[1];
+    c->peer_rssi = (int8_t)in[2];
+    c->peer_at = host_ms() | 1;
 }
 
 void ble_set_link_kind(uint16_t conn, int kind)

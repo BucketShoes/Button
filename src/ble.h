@@ -92,6 +92,12 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n, bool control);
 size_t ble_frame_max(uint16_t conn);                            // largest frame worth sending on this link
 uint32_t ble_conn_itvl_ms(uint16_t conn);                       // 0 if not connected
 bool ble_link_quality(uint16_t conn, int8_t *rssi, uint8_t *phy);
+// Link report, in each heartbeat on a button link (mesh.c): u8 our transmit PHY and coding (0 2M, 1 1M, 2 Coded S2,
+// 3 Coded S8), i8 our TX power (dBm), i8 our filtered RSSI of the peer (dBm; 127 unknown). ble_link_peer takes the
+// peer's, so each end knows both directions instead of taking the link as symmetric.
+#define BLE_LINK_REPORT_LEN 3
+bool ble_link_report(uint16_t conn, uint8_t *out);
+void ble_link_peer(uint16_t conn, const uint8_t *in);
 void ble_drop(uint16_t conn);
 // What is at the other end of a link, as its network hello says. Button links and phone links are
 // run differently (parameters, and later PHY), so nothing is decided from who connected to whom.

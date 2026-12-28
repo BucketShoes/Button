@@ -240,7 +240,10 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   payload`. Events only (below).
 - **Heartbeat:** u32 a hash of the sender's event summary (to phones: 0). Sent once a second on every link, active
   or passive. If two buttons' hashes still differ after 30 s (not just events on their way), they send each other
-  their event summaries again: a safety net, not part of the normal flow.
+  their event summaries again: a safety net, not part of the normal flow. Between buttons it then carries the link
+  report: u8 the sender's transmit PHY and coding (0 2M, 1 1M, 2 Coded S2, 3 Coded S8), i8 its TX power on this
+  link (dBm), i8 its filtered RSSI of the receiver (dBm, 127 unknown). Each end's PHY and TX power choices use both
+  directions from it (`src/ble.c`, `link_tick`). A receiver that doesn't know it ignores the extra bytes.
 - **Event summary:** u8 flags (bit0 first part, bit1 last part), then entries of `u16 origin, u32 the low 32 bits of
   the newest event time held from it`. It says what the sender has; anything not listed by the last part is taken to
   be missing. Buttons send it once when a link comes up (and again after a heartbeat mismatch); a page sends it

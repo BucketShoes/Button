@@ -21,7 +21,8 @@ static const char *TAG = "mesh";
 // Frame: u8 version, u8 type, u32 sender's network ms (0 from phones), then by type:
 //   HELLO      u16 node/origin id, u8 kind, u8 flags (bit0: admin wants items on this link)
 //   ITEMS      items: u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len, payload
-//   HEARTBEAT  u32 hash of the sender's event list (0 to phones)
+//   HEARTBEAT  u32 hash of the sender's event list (0 to phones); to buttons then the link report (ble.h,
+//              BLE_LINK_REPORT_LEN: our PHY and coding, TX power, filtered RSSI of the peer)
 //   EVSUM      u8 flags (bit0 first part, bit1 last part), entries: u16 origin, u32 low bits of the newest
 //              event time held (0 none)
 //   LOGREQ     (phones) u32 network ms: send the log from each origin's snapshot at or before it (0: from
@@ -313,6 +314,7 @@ static void send_heartbeat(link_t *l)
     fb_start(&f, F_HEARTBEAT, 32);
     wr32(f.b + HDR, l->kind == K_BUTTON ? digest() : 0);
     f.n = HDR + 4;
+    if (l->kind == K_BUTTON && ble_link_report(l->conn, f.b + f.n)) f.n += BLE_LINK_REPORT_LEN;
     if (fb_send_ctl(l, &f)) l->last_hb = s_now;
 }
 
@@ -1220,6 +1222,7 @@ static void on_frame(link_t *l, const uint8_t *p, size_t n)
         break;
     case F_HEARTBEAT:
         // A slow check: lists that still disagree after MISMATCH_MS (not just events on their way) are listed again.
+        if (l->kind == K_BUTTON && n >= HDR + 4 + BLE_LINK_REPORT_LEN) ble_link_peer(l->conn, p + HDR + 4);
         if (l->ready && l->kind == K_BUTTON && n >= HDR + 4) {
             if (rd32(p + HDR) == digest()) l->mismatch_since = 0;
             else if (!l->mismatch_since) l->mismatch_since = s_now | 1;
