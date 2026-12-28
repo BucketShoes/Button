@@ -125,7 +125,8 @@ typedef struct {
     uint8_t req_lv;         // the level (LV_*) our pending request asked for
     bool req_faster;        // and it was a move faster
     bool phone_prefs;       // ask_coded set this link's preference to Coded only (cleared if it's a button)
-    bool phone_fast;        // the page asked for this link fast (ble_phone_fast)
+    bool phone_fast;        // the page wants this link fast (ble_phone_fast)
+    bool fast_expired;      // ... and has for PHONE_FAST_MAX_MS: Coded until it asks again
     uint32_t fast_at;       // host ms it asked
 } conn_t;
 
@@ -1235,35 +1236,6 @@ static void ask_data_len(conn_t *c)
 }
 
 // Asks a link's central to move it to Coded (S8). False if the request couldn't be sent.
-// A page's link on 2M or 1M while it asks (its catch-up at connect, a scan-log download): Chrome connects on 1M, so
-// it has at least that. Back to Coded S8 sooner than a button link would leave 1M (PHONE_FAST_FLOOR, about 10 dB
-// over FLOOR_1M): a phone that drops can only come back through a legacy advert in 1M range, and browsers take
-// PHY changes badly, so it changes only when the page asks, or this ends it.
-#define PHONE_FAST_FLOOR (-75)
-#define PHONE_FAST_MAX_MS (5 * 60 * 1000)
-static void phone_fast_end(conn_t *c, const char *why)
-{
-    c->phone_fast = false;
-    ESP_LOGI(TAG, "conn %d: page link back to Coded (%s)", c->h, why);
-    ask_coded(c);
-}
-
-void ble_phone_fast(uint16_t conn, bool fast)
-{
-    conn_t *c = conn_get(conn);
-    if (!c || c->central || c->kind == LINK_BUTTON || fast == c->phone_fast) return;
-    if (!fast) {
-        phone_fast_end(c, "the page is done");
-        return;
-    }
-    c->phone_fast = true;
-    c->fast_at = host_ms() | 1;
-    c->phone_prefs = false;
-    int rc = ble_gap_set_prefered_le_phy(c->h, BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK,
-                                         BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK, 0);
-    ESP_LOGI(TAG, "conn %d: page link fast (2M or 1M): %d", c->h, rc);
-}
-
 static bool ask_coded(conn_t *c)
 {
     c->phy_try_at = host_ms() | 1;
@@ -1445,6 +1417,68 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
     if (now - c->good_since >= hold) phy_request(c, to, a, now);
 }
 
+// Page links (phones): Coded S8 unless the page wants the link fast, and then 2M or 1M only with plenty of headroom.
+// A phone transmits weaker than a button (and hears worse, likely), the RSSI here is of the phone, and a phone that
+// drops can only come back through a legacy advert in 1M range: so slower much sooner than a button link (at
+// once, while the link still works: a PHY change is agreed on the old PHY), and never S2 (it can't go to S8 later
+// without going through a worse PHY). Faster only after PHONE_UP_HOLD_MS of good RSSI and PHONE_MOVE_GAP_MS since
+// the last move: browsers take PHY changes badly, and may not take one at all (then it stays: the best there is).
+// After PHONE_FAST_MAX_MS fast, Coded until the page asks again (a phone in a pocket, a page that never says it's
+// done: the rest of a backfill comes on Coded, and by then it has most of the recent events).
+#define PHONE_2M_FROM (-60)
+#define PHONE_2M_FLOOR (-66)
+#define PHONE_1M_FROM (-68)
+#define PHONE_1M_FLOOR (-74)
+#define PHONE_UP_HOLD_MS 10000
+#define PHONE_MOVE_GAP_MS 30000
+#define PHONE_FAST_MAX_MS (5 * 60 * 1000)
+static void phone_policy(conn_t *c, int rx, uint32_t now)
+{
+    if (c->phy_req_at) {
+        if (now - c->phy_req_at < PHY_REQ_WAIT_MS) return;
+        c->phy_req_at = 0;
+    }
+    if (c->phone_fast && !c->fast_expired && now - c->fast_at >= PHONE_FAST_MAX_MS) {
+        c->fast_expired = true;
+        ESP_LOGI(TAG, "conn %d: fast for %d min: Coded until the page asks again", c->h, PHONE_FAST_MAX_MS / 60000);
+    }
+    bool want = c->phone_fast && !c->fast_expired;
+    int lv = link_level(c), to;
+    if (!want) to = LV_S8;
+    else if (lv == LV_2M) to = rx >= PHONE_2M_FLOOR ? LV_2M : rx >= PHONE_1M_FLOOR ? LV_1M : LV_S8;
+    else if (lv == LV_1M) to = rx >= PHONE_2M_FROM ? LV_2M : rx >= PHONE_1M_FLOOR ? LV_1M : LV_S8;
+    else to = rx >= PHONE_2M_FROM ? LV_2M : rx >= PHONE_1M_FROM ? LV_1M : LV_S8;
+    if (to == lv) {
+        c->good_since = 0;
+        return;
+    }
+    if (to > lv) {  // slower: at once
+        phy_request(c, to, rx, now);
+        return;
+    }
+    if (!c->good_since) c->good_since = now | 1;
+    if (now - c->good_since < PHONE_UP_HOLD_MS) return;
+    if ((c->last_faster_at && now - c->last_faster_at < PHONE_MOVE_GAP_MS) ||
+        (c->last_slower_at && now - c->last_slower_at < PHONE_MOVE_GAP_MS))
+        return;
+    phy_request(c, to, rx, now);
+}
+
+// A page's link while the page wants it fast (its history backfill, a scan-log download: mesh.c F_LINKPHY): 2M or
+// 1M by the RSSI, while there's plenty of headroom, else Coded S8 (phone_policy). Chrome connects on 1M, so it has
+// at least that; the wanting only delays the move to Coded that otherwise comes once its hello is in.
+void ble_phone_fast(uint16_t conn, bool fast)
+{
+    conn_t *c = conn_get(conn);
+    if (!c || c->central || c->kind == LINK_BUTTON || fast == c->phone_fast) return;
+    if (fast && s_slow) return;  // (off: nothing measured or moved, so Coded as always)
+    c->phone_fast = fast;
+    c->fast_expired = false;
+    c->fast_at = host_ms() | 1;
+    ESP_LOGI(TAG, "conn %d: the page %s", c->h, fast ? "wants this link fast" : "is done: back to Coded");
+    if (!fast && link_level(c) != LV_S8) phy_request(c, LV_S8, c->rx16 / 16, host_ms());
+}
+
 static void tx_policy(conn_t *c, int a)
 {
     int lv = link_level(c);
@@ -1509,9 +1543,6 @@ static void link_tick(struct ble_npl_event *ev)
             int rc = ble_gap_set_prefered_le_phy(c->h, BLE_GAP_LE_PHY_ANY_MASK, BLE_GAP_LE_PHY_ANY_MASK, BLE_GAP_LE_PHY_CODED_ANY);
             ESP_LOGI(TAG, "conn %d: a button after all: any PHY (%d)", c->h, rc);
         }
-        // A page's fast link goes back to Coded after PHONE_FAST_MAX_MS whatever (a page that never says it's done),
-        // or below PHONE_FAST_FLOOR (below).
-        if (c->phone_fast && now - c->fast_at > PHONE_FAST_MAX_MS) phone_fast_end(c, "held too long");
         if (s_slow) continue;  // (off: nothing measured or moved)
         int8_t rssi = 127;
         if (ble_gap_conn_rssi(c->h, &rssi) || rssi == 127) continue;
@@ -1528,8 +1559,8 @@ static void link_tick(struct ble_npl_event *ev)
         int rx_n = rx - (peer ? c->peer_tx - TX_BASE_DBM : button ? c->tx_dbm - TX_BASE_DBM : 0);
         int tx_n = peer && c->peer_rssi != 127 ? c->peer_rssi - (c->tx_dbm - TX_BASE_DBM) : rx_n;
         int a = rx_n < tx_n ? rx_n : tx_n;  // the PHY: the worse direction
-        if (c->phone_fast && c->kind == LINK_PHONE && rx < PHONE_FAST_FLOOR) phone_fast_end(c, "weak");
         if (c->central && button) phy_policy(c, a, now);
+        else if (!c->central && c->kind == LINK_PHONE && (c->phone_fast || link_level(c) != LV_S8)) phone_policy(c, rx, now);
         tx_policy(c, tx_n);  // our power: how the peer hears us
     }
     if (link_tick_wanted()) ble_npl_callout_reset(&s_link_co, ble_npl_time_ms_to_ticks32(LINK_TICK_MS));

@@ -87,12 +87,14 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     between two fixed nodes (neither's place mode mobile: the map's Mobile, `PLACE_MOBILE` in `src/ftm.h`, the same
     mode the FTM schedule ranks its sessions by), and never again with a node a link was lost to on S2 (until a
     restart).
-  - Phone links stay on Coded S8 (a phone that drops can only come back in 1M range), except while the page asks
-    for them fast (frame 17): 2M, else 1M, from its connect until its catch-up is over (no event 10 s or more old
-    for 3 s, 2 min at most) and during a scan-log download. A browser can't ask for a PHY, so the button does; Chrome
-    connected on 1M, so it has that. Back to Coded when the page says, when the RSSI falls below -75 dBm (sooner
-    than a button link leaves 1M: browsers take PHY changes badly), or after 5 min. An incoming 1M link waits for
-    the hello to say phone or button before anything is asked of it.
+  - Phone links: Coded S8 (a phone that drops can only come back through a legacy advert, in 1M range), except
+    while the page wants the link fast (frame 17): from its connect until the button's hello is in, while its
+    history backfill runs (until the button's "done" or "stopped"), and during a scan-log download. Then 2M or 1M
+    only with plenty of headroom (2M from -60 dBm, kept to -66; 1M from -68, kept to -74, the RSSI of the phone,
+    which transmits weaker than a button and likely hears worse), else Coded S8, never S2. Slower at once, while the
+    link still works; faster only after 10 s of good RSSI and 30 s since the last move (browsers take PHY changes
+    badly, and may refuse one: then it stays). After 5 min fast, Coded until the page asks again. An incoming 1M
+    link waits for the hello to say phone or button before anything is asked of it.
   - TX power by link: +9 dBm, raised near the PHY's floor up to a cap that is +9 dBm for now (no boost: the power
     rail's instability around PWR_EN rising under load, and +20 dBm draws about three times the current; range at
     1M and 2M at +9 dBm on this board isn't tested yet). On 2M only, with plenty to spare, lower: 0 dBm, then
