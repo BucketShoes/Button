@@ -12,7 +12,6 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 |---|---|
 | Project overview, build steps, repo map | [README.md](README.md) |
 | Licence terms | [LICENSE-hardware.md](LICENSE-hardware.md) |
-| Using the button and the control page | [design/user-guide.md](design/user-guide.md) |
 | Bluetooth protocol, for writing a controller | [design/ble-protocol.md](design/ble-protocol.md) |
 | Board pins, power, displays, LEDs, audio; other boards | [design/hardware.md](design/hardware.md) |
 | Build feedback and next-revision items | [design/next-revision.md](design/next-revision.md) |
@@ -42,12 +41,6 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 - **New notes:** none. Not a place for project content.
 
 ## design/
-
-### design/user-guide.md
-- **Kind:** guide to the button and the control page, for game admins and players.
-- **Holds:** using the control page; how the button behaves during play; power behaviour as seen from outside.
-- **Sections:** control page; behaviour; power.
-- **New notes:** play behaviour in *Behaviour*; page features in *Control page*; sleep or battery behaviour in *Power*.
 
 ### design/ble-protocol.md
 - **Kind:** technical reference for writing a controller.
@@ -104,7 +97,7 @@ Not indexed: `managed_components/`, third-party ESP-IDF components.
 ### design/mechanics.md
 - **Kind:** ideas, not decisions: game mechanics mapped to what nodes can sense, judge and show.
 - **Holds:** principles (sliding scale, degrading gracefully, no wrong blocks); judges; inputs and outputs; the built mechanics and what the map adds; the whistle; the likely first mechanics; further ones; measuring; setting them up.
-- **New notes:** a mechanic in *The likely first mechanics* or the *Further mechanics* table; a rule of thumb in *Principles*. A mechanic once built goes in `design/user-guide.md`, with its design in its own file.
+- **New notes:** a mechanic in *The likely first mechanics* or the *Further mechanics* table; a rule of thumb in *Principles*. A mechanic once built has its design in its own file.
 
 ### design/event-sync.md
 - **Kind:** design for how the network moves state: all of it as events (no latest-wins streams), built 2026-12-05.
