@@ -127,8 +127,6 @@ typedef struct {
     bool phone_prefs;       // ask_coded set this link's preference to Coded only (cleared if it's a button)
     bool phone_fast;        // the page wants this link fast (ble_phone_fast)
     bool fast_expired;      // ... and has for PHONE_FAST_MAX_MS: Coded until it asks again
-    uint8_t phone_ask_lv;   // the PHY phone_policy last asked for (LV_*), and when: the same again only after
-    uint32_t phone_ask_at;  //   PHONE_ASK_AGAIN_MS (a browser may refuse, or not answer)
     uint32_t fast_at;       // host ms it asked
 } conn_t;
 
@@ -1424,8 +1422,7 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
 // drops can only come back through a legacy advert in 1M range: so slower much sooner than a button link (at
 // once, while the link still works: a PHY change is agreed on the old PHY), and never S2 (it can't go to S8 later
 // without going through a worse PHY). Faster only after PHONE_UP_HOLD_MS of good RSSI and PHONE_MOVE_GAP_MS since
-// the last move: browsers take PHY changes badly, and may not take one at all (then it stays, and the
-// same move is asked again only after PHONE_ASK_AGAIN_MS).
+// the last move: browsers take PHY changes badly, and may not take one at all (then it stays: the best there is).
 // After PHONE_FAST_MAX_MS fast, Coded until the page asks again (a phone in a pocket, a page that never says it's
 // done: the rest of a backfill comes on Coded, and by then it has most of the recent events).
 #define PHONE_2M_FROM (-60)
@@ -1434,7 +1431,6 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
 #define PHONE_1M_FLOOR (-74)
 #define PHONE_UP_HOLD_MS 10000
 #define PHONE_MOVE_GAP_MS 30000
-#define PHONE_ASK_AGAIN_MS 60000
 #define PHONE_FAST_MAX_MS (5 * 60 * 1000)
 static void phone_policy(conn_t *c, int rx, uint32_t now)
 {
@@ -1456,9 +1452,8 @@ static void phone_policy(conn_t *c, int rx, uint32_t now)
         c->good_since = 0;
         return;
     }
-    if (c->phone_ask_at && c->phone_ask_lv == to && now - c->phone_ask_at < PHONE_ASK_AGAIN_MS) return;  // (refused)
     if (to > lv) {  // slower: at once
-        if (phy_request(c, to, rx, now)) c->phone_ask_lv = (uint8_t)to, c->phone_ask_at = now | 1;
+        phy_request(c, to, rx, now);
         return;
     }
     if (!c->good_since) c->good_since = now | 1;
@@ -1466,7 +1461,7 @@ static void phone_policy(conn_t *c, int rx, uint32_t now)
     if ((c->last_faster_at && now - c->last_faster_at < PHONE_MOVE_GAP_MS) ||
         (c->last_slower_at && now - c->last_slower_at < PHONE_MOVE_GAP_MS))
         return;
-    if (phy_request(c, to, rx, now)) c->phone_ask_lv = (uint8_t)to, c->phone_ask_at = now | 1;
+    phy_request(c, to, rx, now);
 }
 
 // A page's link while the page wants it fast (its history backfill, a scan-log download: mesh.c F_LINKPHY): 2M or
@@ -1481,8 +1476,7 @@ void ble_phone_fast(uint16_t conn, bool fast)
     c->fast_expired = false;
     c->fast_at = host_ms() | 1;
     ESP_LOGI(TAG, "conn %d: the page %s", c->h, fast ? "wants this link fast" : "is done: back to Coded");
-    if (!fast && link_level(c) != LV_S8 && phy_request(c, LV_S8, c->rx16 / 16, host_ms()))
-        c->phone_ask_lv = LV_S8, c->phone_ask_at = host_ms() | 1;
+    if (!fast && link_level(c) != LV_S8) phy_request(c, LV_S8, c->rx16 / 16, host_ms());
 }
 
 static void tx_policy(conn_t *c, int a)
