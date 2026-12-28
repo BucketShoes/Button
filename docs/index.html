@@ -2432,7 +2432,7 @@ function statsText(dv, det) {
 function scanLogText(dv, o) {
   if (dv.byteLength < o + 4) return [];
   const n = dv.getUint8(o), now = dv.getUint16(o + 2, true), out = ["Scan chain, last steps:"];
-  const SKIP = ["off", "connecting", "connections full", "scan active", "start failed"];
+  const SKIP = ["off or mesh off", "connecting", "connections full", "scan active", "start failed"];
   const HEAL = ["no scan was scheduled", "connect never reported", "scan never ended"];
   const step = (e, a) => [, `scan started${a ? " (1M)" : ""}`, "scan ran its time", `scan skipped: ${SKIP[a] || a}`, `scan start failed (${a})`,
     `connecting to …${a.toString(16).padStart(2, "0").toUpperCase()}`, "connected", `connect failed (status ${a})`,

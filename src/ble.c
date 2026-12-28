@@ -830,7 +830,7 @@ static void scan_start(struct ble_npl_event *ev)
         scan_later(scan_gap_ms());
         return;
     }
-    int skip = s_slow || (!s_mesh && !reach(0)) ? SKIP_SLOW  // (off, or the mesh setting off)
+    int skip = s_slow || (!s_mesh && !reach(0)) ? SKIP_SLOW  // (off, or the mesh setting off: mesh scans only; tracker scans go on)
                : s_connecting ? SKIP_CONNECTING
                : s_conns >= MAX_CONN - PHONE_SLOTS ? SKIP_FULL
                : (ble_gap_disc_active() && s_scan_kind != SCAN_TRACK) || s_hold ? SKIP_ACTIVE
