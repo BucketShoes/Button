@@ -357,23 +357,28 @@
   // simply sets the state back. Across a settings change, the mode and whether the clocks count up are put back
   // too, with the button's other settings (colours, idle times and so on) left as they are now. Across a line
   // change, the lines go back to as they were (the buttons log their line whenever it changes).
+  // A button the page hasn't heard for REWIND_SEEN_MS isn't in this game (gone home, or no longer one of these at all): it's
+  // left out. One heard since then whose settings never came is asked about: it's put back but for its mode.
+  const REWIND_SEEN_MS = 2 * 3600e3;
   function rewind() {
     const B = view.built, p = view.cursor;
     if (!B || p === null) return;
     if (!net.up().length) return alert("Not connected to any button.");
-    const blocked = [], unknown = [], plan = [];
+    const bare = [], gone = [], unknown = [], plan = [];
     const lkey = l => l ? [l.id, l.type, l.pdx, l.ends, l.retake, l.advance, ...l.members].join() : "";
     for (const r of B.rows) {
+      if (!(r.b && r.b.live()) && B.nowPos - r.r.last > REWIND_SEEN_MS) { gone.push(r.name); continue; }
       const s = stateAt(r.r, p);
       if (!s) { unknown.push(r.name); continue; }
-      const c = r.b && r.b.cfg;
-      if (!c) { blocked.push(`${r.name}: this page hasn't got its settings yet`); continue; }
+      const c = (r.b && r.b.cfg) || r.r.cfg;
+      if (!c) bare.push(r.name);
       const then = TL.lineAt(r.r, p), lineChange = lkey(then) !== lkey(r.r.line);
       const setMode = s.set !== undefined ? s.set : s.mode;  // (the mode setting then, not the line's teams-only)
-      const modeChange = c.mode !== setMode || !!c.countUp !== s.up;
+      const modeChange = !!c && (c.mode !== setMode || !!c.countUp !== s.up);
       plan.push({ r, s, c, then, lineChange, modeChange, setMode });
     }
-    if (blocked.length) return alert("Can't rewind to then:\n\n" + blocked.join("\n"));
+    if (bare.length && !confirm(`This page hasn't got the settings of ${bare.join(", ")} yet, so only the owner, clocks and line there ` +
+      "are put back, not the mode.\n\nDo it anyway?")) return;
     if (!plan.length) return alert("No button's state is known at that moment.");
     const MODES = MODE_NAMES;
     const text = plan.map(({ r, s, then, lineChange, modeChange, setMode }) => {
@@ -384,6 +389,7 @@
     });
     if (!confirm(`Rewind every button to ${when(wall(p, B.nowPos))}?\n\n${text.join("\n")}` +
       (unknown.length ? `\n\nNot known then, left as they are: ${unknown.join(", ")}` : "") +
+      (gone.length ? `\n\nNot seen for over 2 hours, left out: ${gone.join(", ")}` : "") +
       "\n\nThe game is paused first and stays paused: press Resume game when play starts again.")) return;
     // In this order on every button (they're events: none can be lost, and each button takes them in order):
     // the pause, the lines as they were then, the mode as it was then (either may reset the game), then the state.
@@ -398,7 +404,7 @@
       for (const id of nowIds) if (!thenLines.has(id)) lines.send({ id }, []);  // (everyone in it leaves)
     }
     for (const { r, s, c, lineChange, modeChange, setMode } of plan) {
-      if (modeChange || lineChange) net.command(r.o, CMD_KIND_CONFIG, new Uint8Array(encodeConfig({ ...c, mode: setMode, countUp: s.up ? 1 : 0 })));
+      if (c && (modeChange || lineChange)) net.command(r.o, CMD_KIND_CONFIG, new Uint8Array(encodeConfig({ ...c, mode: setMode, countUp: s.up ? 1 : 0 })));
       const owned = s.owned !== null && s.owned !== undefined ? Math.min(Math.round(s.owned), 0xfffffffe) : 0xffffffff;
       net.command(r.o, CMD_KIND_OP, cmd(OP.RESTORE, ["i8", s.owner], ["i8", s.winner], ["u8", s.run || (s.gp && s.was) ? 1 : 0],
         ["i32", Math.round(s.clk[0])], ["i32", Math.round(s.clk[1])], ["u32", owned]));

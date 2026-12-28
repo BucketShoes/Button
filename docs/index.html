@@ -64,6 +64,7 @@
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); display: inline-block; }
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
+  .swatch.ln-c { width: 22px; height: 22px; vertical-align: -5px; }  /* a line's colours: big enough to see both */
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
   .map-svg { width: 100%; height: 60vh; display: block; background: #1a2a1a; touch-action: none; border-radius: 6px; }
   .map-svg .mnode circle, .map-svg .mnode rect, .map-svg .mnode path { fill: #fd4; stroke: #000; stroke-width: 1.5; }
@@ -151,8 +152,8 @@
   .lines ol { list-style: none; margin-left: 0; }
   .lines .handle { cursor: grab; user-select: none; padding: 2px 8px; font-size: 18px; }
   .lines li.pick .handle { touch-action: none; background: var(--accent, #b48cff); color: #111; border-radius: 6px; }
-  .lines li.drag { opacity: .6; }
   .lines li { display: flex; align-items: center; gap: 6px; }
+  .lines li.pick, .lines li.drag { outline: 2px solid var(--accent, #b48cff); outline-offset: 1px; border-radius: 8px; background: #2d2738; }  /* the whole row: a finger hides the handle */
   .lines .l-name { flex: 1 1 6em; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .grid .lines li select, .lines li select:not(.x) { width: auto; flex: 0 1 auto; }  /* (not the grid's 100 %, or the name has no room) */
   .owner { border-radius: 10px; padding: 12px; font-weight: 700; font-size: 18px; text-align: center;
@@ -287,7 +288,7 @@
       <div id="lines" class="lines"></div>
       <p class="note">A line is tug-of-war (or forge-a-path, where a button once taken stays taken): a team can take a button
         only next to one it owns, or at its end of the line. Without the page: hold several buttons at once to the reset
-        (about 13 s) and they become a line, in the order shown here; a button held to the reset alone leaves its
+        (about 13 s) and they become a line, in the order they were pressed; a button held to the reset alone leaves its
         line. Four taps on a button shows its line's letter and colours, and its place. To reorder by touch, tap ≡, then drag it.</p>
     </details>
     <details id="map-d">
@@ -619,7 +620,7 @@ function setColour(input, hex) {
 // ---- lines (tug-of-war, forge-a-path) -------------------------------------------
 // Each button logs its line (EV.LINE) whenever it changes: u16 id (0 = none), u8 type, u8 ends (low nibble: the
 // team beyond #1, high: beyond #n; 0 none), u16 retake s, u16 advance s, u8 start, u8 n, n x u16 members in order.
-const LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 0, LINE_ADVANCE_S = 20;  // (defaults)
+const LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 3, LINE_ADVANCE_S = 5;  // (defaults: the same as src/main.c's)
 // A line's letter and its one or two colours, as the firmware's LINE_KIND (whose colours are set for the LEDs, not the
 // screen), picked by murmur3's finaliser over its id (line_kind).
 const LINE_COLOURS = { r: "#ff0000", o: "#ff7000", g: "#00c000", c: "#00d0d8", b: "#0030ff", w: "#ffffff" };
@@ -630,8 +631,9 @@ function lineKind(id) {
   x = Math.imul(x ^ x >>> 13, 0xc2b2ae35);
   return LINE_KINDS[((x ^ x >>> 16) >>> 0) % LINE_KINDS.length];
 }
-const lineNo = id => lineKind(id)[0];  // its letter
-const lineCol = id => { const k = lineKind(id); return `linear-gradient(90deg, ${LINE_COLOURS[k[1]]} 50%, ${LINE_COLOURS[k[2]]} 50%)`; };  // (a CSS background)
+const lineNo = id => lineKind(id)[0];  // its letter, in the case the 7 segments show it in
+const lineCol = id => { const k = lineKind(id); return `linear-gradient(${LINE_COLOURS[k[1]]} 50%, ${LINE_COLOURS[k[2]]} 50%)`; };  // (a CSS background: the first on top, as on the button)
+const lineDot = id => `<span class="swatch ln-c" style="background:${lineCol(id)}"></span>`;
 function parseLine(d, me) {  // d: the event's bytes; me: the button that logged it
   const u16 = k => d[k] | d[k + 1] << 8, n = Math.min(d[9] || 0, (d.length - 10) >> 1), members = [];
   for (let k = 0; k < n; k++) members.push(u16(10 + 2 * k));
@@ -668,10 +670,38 @@ const lines = {
   drafts: new Map(),  // line id -> unsaved edits: { id, type, ends, retake, advance, members: [{ id, owner }], fresh: Set }
   dragging: false,
   picked: null,       // the member whose handle was tapped
-  groups() {
-    const m = new Map();
+  // Which line each button is in (0: none), so it's shown in one place only while the buttons' lists catch up with a
+  // change: its own word; except one put in a line since then by the others' lists (Save here, or a forming) that
+  // hasn't said so itself yet (out of reach, say), which is in that one, as "not heard from".
+  where() {
+    // Since when the end of its line history has been like this, and whether the change to it was seen.
+    const since = (r, like) => {
+      let k = r.lineHist.length;
+      while (k > 0 && like(r.lineHist[k - 1].line)) k--;
+      return { p: k < r.lineHist.length ? r.lineHist[k].p : 0, seen: k > 0 };
+    };
+    const at = new Map();
     for (const b of buttons.values()) {
-      if (!b.line || !b.line.id) continue;
+      if (!b.r) continue;
+      const id = b.line ? b.line.id : 0;
+      at.set(b.id, { id, p: since(b.r, l => l.id === id).p });
+    }
+    const put = new Map();
+    for (const b of buttons.values()) {
+      if (!b.r || !b.line || !b.line.id) continue;
+      for (const x of b.line.members) {
+        const own = at.get(x);
+        if (!own || own.id === b.line.id) continue;
+        const s = since(b.r, l => l.id === b.line.id && l.members.includes(x));
+        if (s.seen && s.p > own.p && (!put.has(x) || s.p > put.get(x).p)) put.set(x, { id: b.line.id, p: s.p });
+      }
+    }
+    return new Map([...at].map(([x, own]) => [x, put.has(x) ? put.get(x).id : own.id]));
+  },
+  groups() {
+    const m = new Map(), where = this.in = this.where();
+    for (const b of buttons.values()) {
+      if (!b.line || !b.line.id || where.get(b.id) !== b.line.id) continue;
       if (!m.has(b.line.id)) m.set(b.line.id, []);
       m.get(b.line.id).push(b);
     }
@@ -692,12 +722,15 @@ const lines = {
       ["u16", l.retake ?? LINE_RETAKE_S], ["u16", l.advance ?? LINE_ADVANCE_S], ["u8", members.length],
       ...members.flatMap(m => [["u16", m.id], ["i8", m.owner]])));
   },
+  // A button's list of its line, without those that are in another one, or none, by now.
+  membersOf(l) { return l.members.filter(x => !this.in.has(x) || this.in.get(x) === l.id); },
   // The line as shown: its unsaved edits, or as the buttons say.
   view(id, g) {
     if (this.drafts.has(id)) return this.drafts.get(id);
-    const l = g[0].line;
+    const l = g[0].line, list = this.membersOf(l);
+    for (const b of g) if (!list.includes(b.id)) list.push(b.id);
     return { id, type: l.type, pdx: l.pdx, ends: l.ends, retake: l.retake, advance: l.advance,
-             members: (l.members.length ? l.members : g.map(b => b.id)).map(id => ({ id, owner: buttons.get(id) && buttons.get(id).state ? buttons.get(id).state.owner : -1 })),
+             members: list.map(id => ({ id, owner: buttons.get(id) && buttons.get(id).state ? buttons.get(id).state.owner : -1 })),
              fresh: new Set() };
   },
   draft(id) {
@@ -739,13 +772,14 @@ const lines = {
     el.className = "ln";
     const warn = [];
     if (!dirty) g.forEach(b => {
-      if (b.line.members.join() !== g[0].line.members.join()) warn.push(`${b.label()} has the line differently`);
-      else if (b.line.members.length !== g.length) warn.push(`${b.line.members.length - g.length} member(s) not heard from`);
+      const list = this.membersOf(b.line);
+      if (list.join() !== this.membersOf(g[0].line).join()) warn.push(`${b.label()} has the line differently`);
+      else if (list.length !== g.length) warn.push(`${list.length - g.length} member(s) not heard from`);
     });
     const first = v.members[0] ? v.members[0].id : 0, last = v.members.length ? v.members[v.members.length - 1].id : 0;
     const others = [...buttons.values()].filter(b => !v.members.some(m => m.id === b.id)).sort((a, b) => a.label().localeCompare(b.label()));
     el.innerHTML =
-      `<div class="row"><span class="swatch" style="background:${lineCol(id)}"></span> <b>Line ${lineNo(id)}</b>` +
+      `<div class="row">${lineDot(id)} <b>Line ${lineNo(id)}</b>` +
       ` <select class="l-type"><option value="0"${v.type === LINE_TUG ? " selected" : ""}>Tug-of-war</option>` +
       `<option value="1"${v.type === LINE_FORGE ? " selected" : ""}>Forge a path</option></select></div>` +
       `<div class="grid">` +
@@ -2389,7 +2423,7 @@ class Btn {
     if (!s || !c) return;
     $(e, ".name").textContent = this.label();
     const lb = $(e, ".lineb"), ln = this.line && this.line.id ? this.line : null;
-    lb.innerHTML = ln ? `<span class="swatch" style="background:${lineCol(ln.id)}"></span> Line ${lineNo(ln.id)} #${ln.index}` : "";
+    lb.innerHTML = ln ? `${lineDot(ln.id)} Line ${lineNo(ln.id)} #${ln.index}` : "";
     // Beside the name, one line that never wraps: USB, the battery (the icon is red-crossed when low),
     // how the page reaches it, and how many other buttons it links to.
     const known = s.power !== 2 || s.battMv;  // off: the % is from the last rest reading
