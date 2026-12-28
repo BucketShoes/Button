@@ -961,6 +961,22 @@ static void retry_hold(const ble_addr_t *a)
     s_retry[k].until = (now + RETRY_MS + esp_random() % (RETRY_MS + 1)) | 1;
 }
 
+// Links grow one at a time: an outgoing connect waits GROW_MS to GROW_MS + GROW_JITTER_MS after the last attempt
+// (made or not, so a slow one doesn't hold the next back). By then the last link has usually moved to 2M and
+// brought most of what this node was missing, so the next ones repeat little of it, and the jitter keeps nodes from
+// all connecting at once (with typical settings about one per mesh scan). With no link to a node yet there's no wait:
+// the first link is the one that matters. Incoming links aren't held.
+#define GROW_MS 7000
+#define GROW_JITTER_MS 9000
+static uint32_t s_grow_at;  // host ms: no outgoing connect before this (while linked to a node)
+static bool grow_held(void)
+{
+    if ((int32_t)(s_grow_at - host_ms()) <= 0) return false;
+    for (int i = 0; i < MAX_CONN; i++)
+        if (s_conn[i].used && (s_conn[i].central || s_conn[i].kind == LINK_BUTTON)) return true;
+    return false;
+}
+
 static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
 {
     int rc = ble_gap_disc_cancel();
@@ -985,6 +1001,7 @@ static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
     }
     s_connecting = true;
     s_connect_addr = *a;
+    s_grow_at = host_ms() + GROW_MS + esp_random() % (GROW_JITTER_MS + 1);
     s_connecting_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
     s_air_connect_at = s_connecting_at | 1;
     stats_connect(false);
@@ -1582,12 +1599,12 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             // the advert says the button wants mesh links.
             if (!button || !(d->props & BLE_HCI_ADV_CONN_MASK) || !adv_wants_mesh(d)) break;
             if (s_slow || s_hold || s_connecting || s_conns >= MAX_CONN - PHONE_SLOTS) break;
-            if (linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr)) break;
+            if (linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr) || grow_held()) break;
             connect_to(&d->addr, d->rssi, true);
             break;
         }
         if (s_connecting || !is_button_advert(d) || !adv_wants_mesh(d) || linked_to(&d->addr)) break;
-        if (addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr)) break;
+        if (addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr) || grow_held()) break;
         connect_to(&d->addr, d->rssi, false);
         break;
     }

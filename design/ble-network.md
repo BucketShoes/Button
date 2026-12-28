@@ -50,6 +50,9 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   same advert together from trying together again).
   - Both adverts carry a "want mesh" flag (manufacturer data under company id 0xFFFF, 5 bytes) while the node
     wants mesh links; without it (off, so far) the adverts stay, for phones, and nodes don't connect to it.
+  - Links grow one at a time: an outgoing connect waits a random 7–16 s after the last attempt (none while the
+    node has no link to another node). The newest link has usually reached 2M and brought most of what was missing
+    by then, so later links repeat little of it: catch-up needs no choosing of a source, and no mute.
   - With the device scan off, every other mesh scan is on 1M, for the legacy adverts (each button's phase is
     random); with it on, that scan hears them anyway and every mesh scan stays on Coded.
 - **Link PHY and TX power, automatic** (`link_tick` in `src/ble.c`; the comment there has the thresholds):
