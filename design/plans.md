@@ -368,3 +368,8 @@ do-clearer lines letters and hues -  A, b, c, d, E, F, G ,h , i, J, L, n, o, P, 
 
 if ble phone tracking doesnt work, theres much more efficient network/logging system for a pre-spread fixed enrollment. (logging swaps from aiming at 'whats available' and system design choices, to instead be more like replay of a game; so the logs need to match the map input to re-show it on the map)
 
+125 ms loop timing for more sleep
+moving off behavfiour tracking to the LP core, avoid waking up (can overdischarge use lp, avoid the penalty of the wake - theres no lp adc)
+voice lines at least for let go 'pausing', 'resetting', etc before reaching an admin menu
+
+button presses top/bottom/top/bottom for admin menu, rather than long hold
