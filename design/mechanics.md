@@ -2,7 +2,7 @@
 
 Collected 2026-12-21 from discussions with the user since 2026-11-18. It maps game mechanics to what nodes can
 measure, decide and show. Nothing here is built unless it says so, and nothing is decided unless it says so. The
-built mechanics are in `design/user-guide.md` and `design/lines-timeline.md`; positions in `design/map.md`; devices
+design of lines is in `design/lines-timeline.md`; positions in `design/map.md`; devices
 heard in `design/trackers.md`.
 
 **Words:** *press* is a player pressing the lid; *own* is a team having the node (its colour). "Hold" is avoided

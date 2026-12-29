@@ -381,19 +381,68 @@ const rec = (() => {
       });
     } catch { return 0; }
   }
-  async function all() {
+  // The chunks (about 5 s each, in order) from the time since on (0: all): read from the newest back, stopping at the
+  // first that starts before it, which is cut to it frame by frame.
+  async function chunksFrom(since) {
     await flush();
-    const d = await open();
-    return new Promise((ok, no) => {
-      const r = d.transaction("chunks").objectStore("chunks").getAll();
-      r.onsuccess = () => ok(r.result);
+    const d = await open(), out = [];
+    await new Promise((ok, no) => {
+      const r = d.transaction("chunks").objectStore("chunks").openCursor(null, "prev");
       r.onerror = () => no(r.error);
+      r.onsuccess = () => {
+        const c = r.result;
+        if (!c) return ok();
+        const u = c.value, v = new DataView(u.buffer, u.byteOffset, u.byteLength);
+        let p = 0;
+        while (p + 12 <= u.length && v.getFloat64(p, true) < since) p += 12 + v.getUint16(p + 10, true);
+        if (p < u.length) out.push(p ? u.slice(p) : u);
+        if (p) return ok();
+        c.continue();
+      };
     });
+    return out.reverse();
+  }
+  // What else a reader needs, as JSON in frames of type 255 at the end (the replay skips them): u8 1, u8 255, u16 part,
+  // u16 parts, then up to 60000 bytes. The timeline's events of the last hours (0: all) and every node's latest settings
+  // and place (they can be older), this browser's map settings (not the map's origin: it's a place on the earth), and
+  // which version of the page is in its cache.
+  async function extras(hours) {
+    const st = { saved: Date.now(), hours, map: {}, caches: [], events: {} };
+    for (const k of ["locateSet", "trackerLevels", "mapOffset"]) try { st.map[k] = JSON.parse(localStorage.getItem(k)); } catch {}
+    try { st.caches = await caches.keys(); } catch {}
+    const end = timeline.newestAll(), hex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+    for (const [o, l] of timeline.ev) {
+      const last = new Map();
+      l.forEach((e, i) => { if (e.type === EV.SETTINGS || e.type === EV.PLACE) last.set(e.type, i); });
+      const keep = new Set(last.values());
+      st.events[o] = l.filter((e, i) => !hours || e.t >= end - hours * 3600e3 || keep.has(i)).map(e => [e.t, e.type, hex(e.d)]);
+    }
+    const b = new TextEncoder().encode(JSON.stringify(st)), N = 60000, parts = Math.ceil(b.length / N), out = [];
+    for (let k = 0; k < parts; k++) {
+      const body = b.subarray(k * N, (k + 1) * N), f = new Uint8Array(18 + body.length), v = new DataView(f.buffer);
+      v.setFloat64(0, st.saved, true);
+      v.setUint16(10, 6 + body.length, true);
+      f[12] = 1; f[13] = 255;
+      v.setUint16(14, k, true);
+      v.setUint16(16, parts, true);
+      f.set(body, 18);
+      out.push(f);
+    }
+    return out;
   }
   async function saveFile() {
-    const chunks = await all();
-    if (!chunks.length) return alert("Nothing recorded yet.");
-    slog.save(new Blob([new TextEncoder().encode("PAGEREC1"), ...chunks]), `page-recording-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.bin`);
+    const hours = +document.getElementById("rec-span").value, b = document.getElementById("rec-save"), el = document.getElementById("rec-size");
+    b.disabled = true;
+    el.textContent = "making the file…";
+    try {
+      const chunks = await chunksFrom(hours ? Date.now() - hours * 3600e3 : 0);
+      if (!chunks.length) return alert(hours ? "Nothing recorded in that time." : "Nothing recorded yet.");
+      let blob = new Blob([new TextEncoder().encode("PAGEREC1"), ...chunks, ...await extras(hours)]), ext = ".bin";
+      if (typeof CompressionStream !== "undefined") { blob = await new Response(blob.stream().pipeThrough(new CompressionStream("gzip"))).blob(); ext = ".bin.gz"; }
+      slog.save(blob, `page-recording-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}${ext}`);
+      el.textContent = `saved: ${(blob.size / 1048576).toFixed(1)} MB`;
+    } catch (e) { alert(`Couldn't save the recording: ${e.message}`); }
+    finally { b.disabled = false; if (el.textContent === "making the file…") show(); }
   }
   async function clear() {
     if (!confirm("Clear what this page has recorded?")) return;

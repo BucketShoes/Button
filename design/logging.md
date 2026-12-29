@@ -5,7 +5,7 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
 
 ## The scan log (src/slog.c, on each button)
 
-- **Where:** its own 2 MB flash partition, `scanlog` (0x410000; the audio partition went from 4 MB to 1 MB to make
+- **Where:** its own flash partition (2MB on button nodes and other 8MB+ flash nodes), `scanlog` (0x410000; the audio partition went from 4 MB to 1 MB to make
   room: the ADPCM clip is about 660 KB at the same offset, so it doesn't need uploading again). A ring of 4 KB
   sectors, each erased just before it's used, starting with a header (`SLG1`, a sequence number, the epoch, the
   node id, a version), then records: `u8 type, u8 length, payload`. An erased byte where a type would be is the end
@@ -54,7 +54,7 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
   each sector of the current epoch in order (frames 13 and 14, `design/ble-protocol.md`). Saved as a `.bin` file:
   `SLOGFILE`, u16 node, f64 the page's wall-clock ms at the download, u32 the network ms then (so times can be
   turned into local times), then each sector as u16 length and its bytes.
-- **CSV:** the page's Logs section turns such a file into two CSV files: readings (a row per device per second:
+- **CSV:** the page's Logs section (inside Map) turns such a file into two CSV files: readings (a row per device per second:
   local time, network ms, the span's length, slot, address, kind, company, name, the RSSI bin's range, the advert
   count, listening %)
   and the rest (times, slots, FTM sessions, links).
@@ -62,9 +62,10 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
 ## The page's recording (docs/slog.js)
 
 Every frame the page receives, from any link, with the wall-clock time and the link's button, kept in IndexedDB
-until cleared (on by default; Logs section). "Save recording" makes one file: `PAGEREC1`, then per frame f64 ms,
+until cleared (on by default; Logs section). "Save recording" makes one file, of the last few hours or all of it, gzipped: `PAGEREC1`, then per frame f64 ms,
 u16 node, u16 length, the frame. It covers only what reaches the page while it's connected, but includes the
-timeline as it arrived.
+timeline as it arrived. At the end, as JSON in frames of
+type 255: the timeline's events of that time, the nodes' latest settings and places, and the browser's map settings.
 
 ## Later
 

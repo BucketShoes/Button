@@ -47,6 +47,9 @@ enum {
 // Start a sequence on a channel, replacing what it was playing (notes = NULL or n = 0 stops it). The
 // notes are read in place while they play, so they must stay valid until then.
 void synth_play(int slot, const note_t *notes, int n);
+// The same from `ms` into it. Exact for the plain waves and the sustained instruments (horn, swell, trumpet, flute), whose
+// envelopes go by the place in the note; a struck one would be struck again part way through its ring.
+void synth_play_from(int slot, const note_t *notes, int n, uint32_t ms);
 void synth_stop_all(void);
 void synth_reset(void);  // stop all and clear every channel's state (phases, noise): a fresh start, for repeatable renders
 bool synth_busy(void);  // any channel playing

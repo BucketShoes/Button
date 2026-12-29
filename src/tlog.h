@@ -19,6 +19,7 @@
 typedef struct {
     uint16_t origin;
     int64_t t;      // network ms (0: couldn't be placed)
+    int64_t prev;   // the time of the record before it from the same origin (0: not known; it may be gone since)
     uint8_t type;
     uint8_t n;      // payload bytes
     uint8_t pl[TLOG_PL_MAX];
@@ -34,6 +35,8 @@ typedef struct {
 // Finds the partition, the newest sector and where writing carries on, and the newest record of
 // every origin. Returns the newest time in the log (0: none, or no partition).
 int64_t tlog_init(void);
+// Erases the whole log. Nothing is logged after it until a restart, which starts it again, empty.
+void tlog_wipe(void);
 // Appends a record. Refused (false) if it's not newer than this origin's newest, or if it isn't a
 // snapshot and nothing of this origin can place it.
 bool tlog_add(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n);
@@ -43,15 +46,13 @@ bool tlog_origin(int slot, uint16_t *id, int64_t *newest);
 int tlog_slot(uint16_t origin);  // -1: not known
 uint32_t tlog_tail(void);    // where the next record will go
 uint32_t tlog_oldest(void);  // the first record still in the ring
-// Where to read from to give origin `slot` everything after time `after` (0: nothing yet): the
-// latest snapshot at or before it that's still in the ring, or failing that the oldest one. With
-// after 0 and `latest`, the latest snapshot. 0 if it has none.
-uint32_t tlog_start(int slot, int64_t after, bool latest);
+// Where to read from to give each origin's records after a time (pos, network ms by slot; -1: that origin doesn't
+// matter): the start of the newest sector everything asked for is in or after, by a binary search over the sectors'
+// indexes, or the oldest record held when it goes back further than that (or than the first sector with an index).
+uint32_t tlog_seek(const int64_t *pos);
 // Origin `slot`'s latest snapshot still in the ring: its address (0: none) and time (*t).
 uint32_t tlog_latest_snap(int slot, int64_t *t);
-// Where to read from to get every origin's records after time t (t <= 0: everything held), each from a snapshot
-// at or before t: the earliest such snapshot, or the oldest record held when one isn't among the last few
-// remembered (the reader skips an origin's records until its first snapshot). The tail if there's nothing after t.
+// The same for every origin's records after time t (t <= 0: everything held). The tail if there's nothing after t.
 uint32_t tlog_from(int64_t t);
 void tlog_cur_init(tlog_cur_t *c, uint32_t addr);
 // The next record at the cursor (false at the tail). r->t is 0 for one it can't place.

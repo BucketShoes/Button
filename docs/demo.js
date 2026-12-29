@@ -52,7 +52,7 @@
     };
     const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, x: 0, y: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
-    const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
+    const line = { id: 0, type: 0, ends: 0x21, retake: LINE_RETAKE_S, advance: LINE_ADVANCE_S, start: 0, members: [], prevMode: cfg.mode };
     const gm = () => line.id ? MODE_TEAMS : modeGame(cfg.mode);  // the mode the game runs in (a line: teams-only; the setting stays)
     const timed = () => gm() !== MODE_TEAMS;
     const share = t => { if (gm() === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
@@ -337,7 +337,7 @@
   function hear1(f, bx, by) {
     const mu = -65 + f.lvl - 25 * Math.log10(Math.max(0.5, Math.hypot(f.x - bx, f.y - by, 1)));
     const r = mu + (Math.random() + Math.random() + Math.random() - 1.5) * 6 - (f.body && Math.random() < 0.6 ? Math.random() * 15 : 0);
-    return r < -97 || Math.random() > 0.9 ? null : r;
+    return r < -97 || Math.random() > 0.65 ? null : r;
   }
   // The adverts one node hears from one device in a period: [count, loudest] or null.
   function hear(f, bx, by, cov, ms) {
@@ -454,7 +454,9 @@
     if (mobile) lastMob = now;
     const out = new Map();
     const pair = (a, b) => {
-      const cm = Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
+      // (About a third get no answer, as on real buttons; the longest pair, Bridge and Catapult, more.)
+      const miss = Math.random() < (Math.min(a, b) === 0xB001 && Math.max(a, b) === 0xB005 ? 0.6 : 0.35);
+      const cm = miss ? 0xffff : Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
       if (!out.has(a)) out.set(a, []);
       out.get(a).push(...u16(b), ...u16(cm), 6);
       rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });

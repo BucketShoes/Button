@@ -10,6 +10,7 @@
 #if CONFIG_BOARD_B43
 // Board b43 (see design/hardware.md).
 #define BOARD_NAME          "b43"
+#define BOARD_ENV           "b43"  // boards/<this>.defaults: what a firmware update is for (src/update_desc.h)
 #define BOARD_LID_WAKES_DEEP 1 // the three face switches are LP pads: a press wakes deep sleep
 #define BOARD_HAS_PEDALS    1
 #define BOARD_HAS_PWR_EN    1  // switched VSYS + 3V3_SW
@@ -43,6 +44,7 @@
 // Seeed Studio XIAO ESP32C6 (Seeed's getting-started wiki). Its charger and buck have no signal to the chip,
 // and there's no battery divider on the board (Seeed's suggestion: 2 x 200k to A0 = GPIO0, not fitted).
 #define BOARD_NAME          "xiao_c6"
+#define BOARD_ENV           "xiao_c6"
 #define BOARD_HAS_STAT_LED  1
 #define BOARD_STAT_LED_ON   0  // active low
 #define PIN_BOOT        ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)  // the BOOT button
@@ -59,6 +61,11 @@
 // captured and has the lid's holds; there's no BOOT input (so none of BOOT's holds: off at 3 s, Defaults at 8 s).
 // It can't wake deep sleep (IO9 isn't an LP pad).
 #define BOARD_NAME          "devkit_c6"
+#if CONFIG_ESPTOOLPY_FLASHSIZE_8MB
+#define BOARD_ENV           "devkitc_c6"
+#else
+#define BOARD_ENV           "devkitm_c6"
+#endif
 #define PIN_FACE1       ((gpio_num_t)CONFIG_BOARD_BOOT_GPIO)
 #define PIN_FACE2       GPIO_NUM_NC
 #define PIN_FACE3       GPIO_NUM_NC

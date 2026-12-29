@@ -36,7 +36,7 @@ Each period (1 s), a button reports **every device it heard in that period**, no
   everything the order (hit, miss, hit) would, since misses are close to independent. Per-advert timing would only
   add which expected advert fell when the radio was busy, and listening time already covers that.
 - **The peak, not a mean,** stays: bodies and fading only take signal away, so the loudest is the least wrong.
-- **Size:** one entry per heard device per node per period (the radio schedule's Period: a report on the network and a record in the scan log alike). iTags at 1 s periods: about one in three. Phones and buttons:
+- **Size:** one entry per heard device per node per period (the radio schedule's tracker period: a report on the network and a record in the scan log alike). iTags at 1 s periods: about one in three. Phones and buttons:
   every period. Before building, replay a game's scan logs to count the bytes these reports would have made per
   link, against what the Coded links carry; if too many, devices heard every period go to 2 s periods.
 
@@ -165,6 +165,23 @@ node that had just heard it, second by second, until its next advert pulled it b
 - **Checked** in the demo, and in a simulation of a still iTag among nodes 25 m apart: the real misses don't make
   it jump less there; what does is the spread allowed between readings (the "Spread" setting: at 2 m/s it stepped
   over 5 m in a second 6–17 times in two minutes, at 1 m/s 0–2 times) and showing the patch's middle.
+
+## What the page may conclude (2026-12-29; replaces what the sections around it say of the page)
+
+- **Only what nodes report:** a hit, a miss, or nothing. Nothing is no news, never a miss. The page doesn't know how
+  often a device advertises: it changes, and the interval in a name record can be old or lost. It used to work out
+  "expected adverts" from it for nodes that hadn't heard a device in the last minute, and pushed the device away from
+  them; that's gone, with the interval shown for a selected device.
+- **Misses wait:** a node's reported misses push a device away only once there have been 5 of them and 10 s have
+  passed, two separate measures, both since that node last heard it ("Misses push from"). A hit starts both again. (A
+  fast advertiser's silent period is reported as several misses at once, so for those it's the time that decides.)
+- **A node's misses are themselves worked out** from the interval it measures (src/scan.c), so after a change of rate
+  some are wrong until it has measured the new one.
+- **Every report counts:** two from one node in one step (they bunch up on slow links) used to leave only the last.
+- **65 %** of adverts heard close by ("Heard close by", was 85 %: 60-70 % at 2 feet, as measured by hand) and a spread of 1 m/s
+  ("Spread", was 2, which made a reading a few seconds old count for little).
+- **Checked only in the demo and a simulation,** which placed devices far better than the first field test
+  (2026-12-29, an earlier version: bad). Neither is evidence of how it does with real readings.
 
 ## As built (2026-12-09)
 

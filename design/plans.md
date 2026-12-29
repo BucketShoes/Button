@@ -31,7 +31,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   failover. It replaced the advert-only mesh first planned here, and 802.15.4 wasn't needed.
 - **Sounds:** an FM synth with a medieval set (the default) and a sci-fi set; a PC renderer
   (`tools/render_sounds.c`) to listen to them. See `design/audio.md`.
-- **Power lifecycle** (see `design/power-lifecycle.md` and the "Power" section of `design/user-guide.md`):
+- **Power lifecycle** (see `design/power-lifecycle.md`):
   - states: on, auto-off (dark, still in the game and network), peek, off (legacy adverts every 2–2.5 s, phones
     only), and deep sleeps for shipping, low, dead and overdischarge; the game state kept across all of them;
   - battery levels from an open-circuit-voltage estimate (not instantaneous readings): low < 3.5 V, dead
@@ -264,7 +264,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 
 ## OTA
-over the air updates new firmware
+Built 2026-12-25: a BLE update loader and `docs/update.html` (`design/update.md`).
 
 
 ##  iTag ble trackers
@@ -311,35 +311,38 @@ bug: line forming should always work if presses started together, regardless of 
 ## misc 
 
 at also makes wierd sound on tap after stop
-optionbal freeze time for 30 sec after tap, even uncaptured, contested waits until free
+optional freeze time for 30 sec after tap, even uncaptured, contested waits until free - a tap being used to imply an enemy is nearby but unable to properly capture - instead of the trackers
 
-improve: harder accidental on while off; especially in shipping.; the buttons too easy to press
+do improve: harder accidental on while off; especially in shipping.; the buttons too easy to press
 
-feature: battery log/graph
-how long does it last, curve frojm previous runs, energy  estimstion from voltage
+done-feature: battery log/graph
+done-how long does it last, curve frojm previous runs, energy  estimstion from voltage - (6-12h mostly brightness. auto-off 12+h)
 
 
 bug:pause broke a line, parrtially attached, partlyv independent. 
 bug?:paradox spread might have reordered?
 improve: capture during looking at line on page dont update - add live color next to dropdown, live retake/advance number, etc - live setting beside editable setting. revert to apply it.
-improve: dragging buttons reordering in line happens too easily when just trying to scroll the page
+
+do-improve: dragging buttons reordering in line happens too easily when just trying to scroll the page- ui change, need page scrolling to be stopped for a while or something, or tap to select then drag
+
 bug: line editing broken, failed state cant abolish the line. debug, but also add recovery for abolish and clear/rebuild. usually ok if just wait a moment without touching, but can get stuck, some buttons disagree, and line cant delete
-improve: batt peek shouldnt mess with ring colors, batt should stay in normal functionality for 2812's and only show displays (line peek shows line color only on the center 2 (led 1&2), and leaves the ring as normal.. possibly dim the ring for clarity)
-improve: when held, highlight more strongly on 7 seg
-feature: setting to allow/disallow paradox in lines. default disallow. paradoxes seem slightly broken as-is (2 captured at once, before the other became invulnerable - first started wins and other rejects mid hold vs started capture will allow capture and disjoint line)
+do-improve: batt peek shouldnt mess with ring colors, batt should stay in normal functionality for 2812's and only show displays (line peek shows line color only on the center 2 (led 1&2), and leaves the ring as normal.. possibly dim the ring for clarity) - currently battery % display makes it go green, just dont.
+do-improve: when held, highlight more strongly on 7 seg - max bright whenever one is brighter, while pressed
+do-feature: setting to allow/disallow paradox in lines. default disallow. paradoxes seem slightly broken as-is (2 captured at once, before the other became invulnerable - first started wins and other rejects mid hold vs started capture will allow capture and disjoint line). 3 setting values: A=allow if started pressing while valid (current behaviour); B=allow if captured before heard about other completing capture(disapointed sound when heard about other completing); C=if you hear about another mid-capture that would complete before you, play your capture sound more slowly, then either capture or reject when you learn their result. A is current behaviour. most satifying but easiest paradox. B prevents most paradox, latency dependent. C is latency hiding, avoids any paradox (<3sec latency) but makes sound play slower until the other resolves
 improve: maybe ditch hold to pause, or default longer, closer to reset, both longer holds. player pause not needed now timline rewind exists
-improve: adjacent capture in line should prevent auto-off, and should wake.
-improve/check: invulnerable counters for advance/retake should also prevent auto-off during last 61 sec, like normal counters
+do-improve: adjacent capture in line should prevent auto-off, and should wake. - if this ones state becomes vulnerable, wake to normal mode
+do-improve/check: invulnerable counters for advance/retake should also prevent auto-off during last 61 sec, like normal counters - i.e. our own advance/retake time about to expire, should keep us awake
 improve: sound priorities - capture sound vs dings, especially on line, should be consistent. prefer win fanfare, then capture sound, then completion ding (vuln/invuln), then countdown ding. also on count-up mode near 10:00 and after won inconsistencies. when holding when capture ineligible, the beeps stagger/sounds disable mid way, when the led reaches 6 oclock theres a beep missing/muted
 test: external led string matches team/ring
-able to have more than 255 minutes on time. should be up to 24 hours at least. exponential encoding
+done-able to have more than 255 minutes on time. should be up to 24 hours at least
 improve:better defaults, and more selective about what press and hold reset actually resets
-when dropping excess mesh links, prefer links to line neibours, they matter soonest
+optimize:when dropping excess mesh links, prefer links to line neibours, they matter soonest
 more actions in all - reset basic game modes, line, etc; all on work better - spread wake through legacy; move sound to the all buttons expando
-global actions: set all durations; start all at once (if assigned a team). more of the advanced actions able to "all", like reset. split simple/advanced overview, e.g. usb voltage
-tidy up text blocks/tips when needed, otherwise use less space
+feature: more global actions: set all durations from overview; assign team and start all at once (if assigned a team). more of the advanced actions able to "all", like reset. split simple/advanced overview, e.g. usb voltage display (although that moved to battery graph). expandable menu or something on the overview, instead of scrolling down and back. better management of the 'each button' stuff, when most of the time i just click copy to all anyway.
+do-feature: better identification of a connected button (active/passive), in the each button list, not just the overview
+done-tidy up text blocks/tips when needed, otherwise use less space
 reorganise page - tabs/panels? groups? fixed non scrollking block to find relevant block? goto top?
-fix get everything/ should get everything
+done-fix get everything/ should get everything
 if auto off wont sleep with a timer running, what about infinite count up? "dont sleep with a finite timer running"?
 
 phone tracking by IRK (bluefy, chrome if android keeps advertising; or by being a ble hid if people want that)
@@ -349,19 +352,24 @@ button split settings into settings/advanced
 for tracker enrollment - record if each device is expected to beep when disconnected. with link loss service, we can choose; but without it, i might destroy the buzzer on some, e.g. we give that one to the boss, and we regularly connect so we force it into fast advertising, but we need to know which ones are ok to do that.
 different set of sleep timeouts for low battery - e.g. in low, give a max time to half/dim/auto-off/full off; otherwise a button sitting on a shelf running with long timeouts ends up left at very low battery, rather than stopping at 30%. rephrase idle time configs in terms of duration at each stage (allow 0), so even a battery level shifting still gives min X minutes at each level, not just discovering its exceeded and instant off
 more persistent battery level behaviours - like a hysteresis, but use modes, more like a phone or a laptop?
-add usb voltage optional to battery graph (light/dark in each color; and also make colors more consistent/persistent)
+done-add usb voltage optional to battery graph (light/dark in each color; and also make colors more consistent/persistent)
 legacy connections for network - able to spread a connection and an awaken through each other, and establish through legacy (allowing much less frequent coded adverts, and rarely needing a scan. only lonely buttons coded scan often, everyone else very rare - on startup, and once a minute. but still advertise, other buttons can connect in)
 
-voices for more actions, not just music/sounds. clearer menu navigation (maybe 4 taps to menu, and everything else 4tap-and-hold. e.g. need a way for simultaneous hold at 2 buttons to avoid resetting the nodes)
+voices for more actions, not just music/sounds. maybe a "let go" / warning / "pausing" while a press that can't capture is held on: nothing sounds or fills then on purpose, but players think it didn't work and keep re-pressing (pausing a line may not make sense anyway). clearer menu navigation (maybe 4 taps to menu, and everything else 4tap-and-hold. e.g. need a way for simultaneous hold at 2 buttons to avoid resetting the nodes)
 
-rssi and distances on the map
-an option to display distance to the nearest mobile node onscreen
+done-rssi-based and distances on the map
+wip-done(?branch? setting? where did it go? built around 2026-12-24)-an option to display distance to the nearest mobile node onscreen
 timings for scanning vs ftm as configs
 make ftm/advert scanning being disabled to be more noticable when looking at the map
 
 ble mesh rssi, ftm link distances, link connectivity/error, data rate, etc, other map display modes for between nodes
 
-clearer lines letters and hues -  A, b, c, d, E, F, G ,h , i, J, L, n, o, P, Q, r, t, U (im thinking small is v, but dont use both here), Y. maybe double stack with 2-color pairings, like red/blue (which is unique, no blue/red exists); possibly pastel vs vibrant; although dim vs bright means needs to always show line colors at fixed max bright regardless of setting
+do-clearer lines letters and hues -  A, b, c, d, E, F, G ,h , i, J, L, n, o, P, Q, r, t, U (im thinking small is v, but dont use both here), Y. maybe double stack with 2-color pairings, like red/blue (which is unique, no blue/red exists); possibly pastel vs vibrant; although dim vs bright means needs to always show line colors at fixed max bright regardless of setting. - more and better colors for lines, and line letters not line numbers
 
 if ble phone tracking doesnt work, theres much more efficient network/logging system for a pre-spread fixed enrollment. (logging swaps from aiming at 'whats available' and system design choices, to instead be more like replay of a game; so the logs need to match the map input to re-show it on the map)
 
+125 ms loop timing for more sleep
+moving off behavfiour tracking to the LP core, avoid waking up (can overdischarge use lp, avoid the penalty of the wake - theres no lp adc)
+voice lines at least for let go 'pausing', 'resetting', etc before reaching an admin menu
+
+button presses top/bottom/top/bottom for admin menu, rather than long hold

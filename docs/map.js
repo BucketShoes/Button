@@ -3,14 +3,15 @@
 //  - the origin: a point on the earth that only this phone keeps (design/map.md, "Where the map is"); the nodes
 //    hold their places as cm from it, so nothing in a button, the timeline or a log says where on earth they are;
 //  - places: each node's place event (the latest): free, locked (at a place set from here), or mobile;
-//  - ranges: the latest FTM distance each node measured to each other one (live, and asked for on connecting);
+//  - ranges: the latest FTM distance each node measured to each other one (live, and asked for on connecting), kept
+//    through tries that got no answer (common, even close by) but counting for less with each;
 //  - the layout: springs, one per pair, pulled to the measured distance; locked nodes don't move, free ones
 //    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
 //    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
 //  - each node's own FTM offset (its radio's delays, often tens of metres), in its settings (kept in its NVS), taken
 //    off every range it's in; worked out by Calibrate, with the nodes in a pile;
 //  - devices: a grid filter each (locate.js, in a worker; design/locating.md), from every node's readings and the
-//    adverts it expected and missed; drawn as dots or blobs, with the selected one's readings as lines.
+//    misses it reports; drawn as dots or blobs, with the selected one's readings as lines.
 // The phone's location: shown (with which way it faces) whenever the browser already allows it, checked without
 // asking; asked for only when a control that needs it is used (Satellite with nothing placed yet, Lock at my position).
 "use strict";
@@ -29,11 +30,16 @@ const map = (() => {
   const ls = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
-  const ranges = new Map();  // "a>b" -> {a, b, cm (null: no answer), spread (m), t}
+  const ranges = new Map();  // "a>b" -> {a, b, cm (null: never an answer), spread (m), t (when cm was measured), tried (the last try), fails (tries without an answer since)}
+  const FAIL_W = 0.7, MIN_W = 0.05;  // a range's weight in the layout: this much less for each try since that got no answer, down to
+  const rangeW = r => Math.max(MIN_W, FAIL_W ** r.fails);
+  const tries = new Map();   // "a>b" -> the last TRIES sessions heard live from a to b (true: an answer), for Range success
+  const TRIES = 20;
   const pos = new Map();     // node id -> {x, y} (the layout, metres)
   let origin = ls("mapOrigin", null);  // {lat, lon, at (Date.now() it was set), how}
   let view = { cx: 0, cy: 0, scale: 4, fit: true };  // scale: pixels per metre
   let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null;
+  let linkMode = ls("mapLink", "plain");  // what the lines between nodes show (map-link)
   let me = null, heading = null, watchId = null, perm = "unknown";  // this phone: {lat, lon, acc}, degrees from north
   const el = id => document.getElementById(id);
   const svg = () => el("map-svg");
@@ -55,20 +61,32 @@ const map = (() => {
     return out;
   }
   function putRange(a, b, cm, spread, t) {
-    ranges.set(`${a}>${b}`, { a, b, cm: cm === 0xffff ? null : cm, spread: spread * 0.05, t });
+    const k = `${a}>${b}`, r = ranges.get(k) || { a, b, cm: null, spread: 0, t, tried: t, fails: 0 };
+    ranges.set(k, r);
+    if (cm === 0xffff) { r.fails++; if (r.cm === null) r.t = t; }
+    else { r.cm = cm; r.spread = spread * 0.05; r.t = t; if (t >= r.tried) r.fails = 0; }
+    r.tried = Math.max(r.tried, t);
   }
   // A range item (scan.h, SCAN_KIND_RANGES) in a scan frame: u16 node, u16 cm, u8 spread (5 cm), from the origin.
   function onRangeItem(origin, dv, o, end, age) {
     const t = performance.now() - age;
-    for (let p = o; p + 5 <= end; p += 5) putRange(origin, dv.getUint16(p, true), dv.getUint16(p + 2, true), dv.getUint8(p + 4), t);
+    for (let p = o; p + 5 <= end; p += 5) {
+      const b = dv.getUint16(p, true), cm = dv.getUint16(p + 2, true), k = `${origin}>${b}`;
+      putRange(origin, b, cm, dv.getUint8(p + 4), t);
+      if (!tries.has(k)) tries.set(k, []);
+      const l = tries.get(k);
+      l.push(cm !== 0xffff);
+      if (l.length > TRIES) l.shift();
+    }
   }
   // The ranges a button has kept (asked for on connecting): u16 from, u16 to, u16 cm, u8 spread, u16 age s.
   function onRanges(dv) {
     const now = performance.now();
     for (let p = 6; p + 9 <= dv.byteLength; p += 9) {
       const a = dv.getUint16(p, true), b = dv.getUint16(p + 2, true), t = now - dv.getUint16(p + 7, true) * 1000;
-      const had = ranges.get(`${a}>${b}`);
-      if (!had || had.t < t) putRange(a, b, dv.getUint16(p + 4, true), dv.getUint8(p + 6), t);
+      const had = ranges.get(`${a}>${b}`), cm = dv.getUint16(p + 4, true);
+      // (The age is in whole seconds: one within 1.5 s of a try already here is that try.)
+      if (!had || had.tried + 1500 < t || (had.cm === null && cm !== 0xffff)) putRange(a, b, cm, dv.getUint8(p + 6), t);
     }
   }
   function askRanges(link) {
@@ -142,7 +160,7 @@ const map = (() => {
       setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, places()));
     } catch (e) { alert("No location: " + e.message); }
   }
-  // Pairs with a measured distance (both ways averaged), metres.
+  // Pairs with a measured distance (both ways averaged, by weight), metres; w: the weight of the better way.
   function edges(ids, pl) {
     const now = performance.now(), have = new Set(ids), by = new Map();
     for (const r of ranges.values()) {
@@ -150,8 +168,9 @@ const map = (() => {
       const mobile = [r.a, r.b].some(id => (pl.get(id) || {}).mode === PLACE_MOBILE);
       if (now - r.t > (mobile ? MOBILE_FRESH_MS : RANGE_FRESH_MS)) continue;
       const k = r.a < r.b ? `${r.a}-${r.b}` : `${r.b}-${r.a}`;
-      const e = by.get(k) || { i: Math.min(r.a, r.b), j: Math.max(r.a, r.b), sum: 0, n: 0, spread: 0 };
-      e.sum += r.cm / 100; e.n++; e.spread = Math.max(e.spread, r.spread);
+      const e = by.get(k) || { i: Math.min(r.a, r.b), j: Math.max(r.a, r.b), sum: 0, n: 0, spread: 0, w: 0, fails: Infinity };
+      const w = rangeW(r);
+      e.sum += w * r.cm / 100; e.n += w; e.w = Math.max(e.w, w); e.fails = Math.min(e.fails, r.fails); e.spread = Math.max(e.spread, r.spread);
       by.set(k, e);
     }
     const off = ftmOff;
@@ -216,9 +235,9 @@ const map = (() => {
     for (const [id, q] of best.out) p.set(id, q);
   }
   function stress(es) {
-    let e = 0;
-    for (const r of es) { const a = sol.get(r.i), b = sol.get(r.j); e += Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - r.d); }
-    return es.length ? e / es.length : 0;
+    let e = 0, n = 0;
+    for (const r of es) { const a = sol.get(r.i), b = sol.get(r.j); e += r.w * Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - r.d); n += r.w; }
+    return n ? e / n : 0;
   }
   function solve(ids, pl, es) {
     const lockAt = new Map();
@@ -274,7 +293,7 @@ const map = (() => {
         const p = sol.get(id);
         let x = 0, y = 0, ws = 0;
         for (const [o, e] of nb.get(id)) {
-          const q = sol.get(o), dx = p.x - q.x, dy = p.y - q.y, len = Math.hypot(dx, dy) || 0.01, w = 1 / (1 + e.spread * e.spread);
+          const q = sol.get(o), dx = p.x - q.x, dy = p.y - q.y, len = Math.hypot(dx, dy) || 0.01, w = e.w / (1 + e.spread * e.spread);
           x += w * (q.x + e.d * dx / len); y += w * (q.y + e.d * dy / len); ws += w;
         }
         sol.set(id, { x: x / ws, y: y / ws });
@@ -426,7 +445,7 @@ const map = (() => {
           const p = pos.get(node), o = strength(dbm, age);
           if (p && o >= 0.04) out += line(a.x, a.y, p, o, 50, "mhair");
         }
-        // A node that should have heard it and didn't: a short broken piece of line towards it, 20 to 30 px out.
+        // A node that reports it missed it: a short broken piece of line towards it, 20 to 30 px out.
         for (const node of d.missed) {
           const p = pos.get(node);
           if (!p) continue;
@@ -436,14 +455,14 @@ const map = (() => {
       }
     }
     // Locators: the selected device's readings as lines all the way to the nodes, thicker for louder; a hollow ring
-    // on each node that should have heard it and didn't.
+    // on each node that reports it missed it.
     if (locators && sd && at.has(sd.key)) {
       const a = at.get(sd.key);
       for (const [node, dbm, age] of sd.seen) {
         const p = pos.get(node), o = strength(dbm, age);
         if (p && o >= 0.04) out += line(a.x, a.y, p, Math.min(1, o * 1.2), 100000, "mline", (1 + 4 * Math.max(0, Math.min(1, (dbm + 100) / 50))).toFixed(1));
       }
-      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} expected it and didn't hear it</title></circle>`; }
+      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} missed it</title></circle>`; }
     }
     // Every device as a solid, dot-sized symbol (so they can be counted), under the nodes (so a tap near a node is the node's).
     for (const d of loc.res.values()) {
@@ -500,6 +519,7 @@ const map = (() => {
     ["level", "1 m level", "dBm"], ["btnLevel", "Buttons' 1 m level", "dBm (blank: as above)"], ["exp", "Exponent", ""],
     ["sigma", "Scatter", "dB"], ["tail", "Weak side's weight", ""], ["tailDb", "Weak side down to", "dB"],
     ["sens", "Heard half the time at", "dBm"], ["p0", "Heard close by", "of adverts"], ["speed", "Spread", "m/s"],
+    ["missN", "Misses push from", "in a row"], ["missS", "and", "s unheard"],
   ];
   function setUi() {
     const box = el("loc-set"), cur = { ...Locate.DEF, ...locSet() };
@@ -519,7 +539,10 @@ const map = (() => {
     const all = [];
     let kinds = new Set();
     for (const f of files) {
-      const b = await f.arrayBuffer(), head = String.fromCharCode(...new Uint8Array(b, 0, Math.min(8, b.byteLength)));
+      let b = await f.arrayBuffer();
+      const z = new Uint8Array(b, 0, Math.min(2, b.byteLength));
+      if (z[0] === 0x1f && z[1] === 0x8b) b = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();  // (a page recording is saved compressed)
+      const head = String.fromCharCode(...new Uint8Array(b, 0, Math.min(8, b.byteLength)));
       if (head === "SLOGFILE") { all.push(...slog.readLog(b)); kinds.add("log"); }
       else if (head === "PAGEREC1") { all.push(...slog.readRec(b)); kinds.add("rec"); }
       else alert(`${f.name}: not a scan log or a page recording`);
@@ -699,6 +722,53 @@ const map = (() => {
     }
     return s;
   }
+  // The lines between nodes, as linkMode has them: each {i, j, cls or col, label, title}.
+  const GOOD = "#5d5", FAIR = "#fd4", POOR = "#f55";
+  function links(ids, es, name) {
+    const far = (i, j) => { const a = pos.get(i), b = pos.get(j); return Math.hypot(a.x - b.x, a.y - b.y); };
+    const pair = (i, j) => `${name(i)}–${name(j)}`;
+    if (linkMode === "none") return [];
+    if (linkMode === "ok") {
+      const by = new Map();
+      for (const [k, l] of tries) {
+        const [a, b] = k.split(">").map(Number), i = Math.min(a, b), j = Math.max(a, b);
+        if (!pos.has(i) || !pos.has(j) || !ids.includes(i) || !ids.includes(j)) continue;
+        const e = by.get(`${i}-${j}`) || { i, j, ok: 0, n: 0, ways: [] }, ok = l.filter(Boolean).length;
+        e.ok += ok; e.n += l.length; e.ways.push(`${name(a)} to ${name(b)}: ${ok} of ${l.length}`);
+        by.set(`${i}-${j}`, e);
+      }
+      return [...by.values()].map(e => {
+        const f = e.ok / e.n;
+        return { ...e, col: f >= 0.75 ? GOOD : f >= 0.4 ? FAIR : POOR, label: `${Math.round(100 * f)}%`, title: `Ranging tries answered. ${e.ways.join(", ")}` };
+      });
+    }
+    if (linkMode === "ble") {
+      // From each node's latest status (logged when its links change, or every half hour), so the signal can be old.
+      const by = new Map();
+      for (const a of ids) {
+        const b = buttons.get(a);
+        if (!b || !b.live() || !b.state) continue;
+        for (const x of b.state.neighbours) {
+          if (!ids.includes(x.id) || !pos.has(x.id) || !pos.has(a)) continue;
+          const i = Math.min(a, x.id), j = Math.max(a, x.id), e = by.get(`${i}-${j}`) || { i, j, rssi: [], phy: 0, ways: [] };
+          if (x.rssi !== 127) { e.rssi.push(x.rssi); e.ways.push(`${name(a)} hears ${name(x.id)} at ${x.rssi} dBm`); }
+          e.phy = e.phy || x.phy;
+          by.set(`${i}-${j}`, e);
+        }
+      }
+      return [...by.values()].map(e => {
+        const w = e.rssi.length ? Math.min(...e.rssi) : null, phy = PHY[e.phy] || "?";
+        return { ...e, col: w === null ? "#aaa" : w >= -75 ? GOOD : w >= -88 ? FAIR : POOR, label: `${e.rssi.join("/") || "?"} ${phy}`,
+          title: `BLE link, ${phy}. ${e.ways.join(", ") || "No signal reading"} (as of their latest status)` };
+      });
+    }
+    return es.map(e => {
+      const m = far(e.i, e.j), a = Math.abs(e.d - m);
+      const l = { i: e.i, j: e.j, title: `${pair(e.i, e.j)}: ${e.d.toFixed(1)} m measured, ${m.toFixed(1)} m is what fits${e.fails ? ` (no answer to the last ${e.fails > 1 ? `${e.fails} tries` : "try"} since, so it counts for less)` : ""}` };
+      if (linkMode === "dist") return { ...l, col: a < 1 ? GOOD : a < 3 ? FAIR : POOR, label: `${e.d.toFixed(1)} m${a < 1 ? "" : `, fits ${m.toFixed(1)}`}` };
+      return { ...l, cls: a > 3 ? " bad" : "" };
+    });
+  }
   function render() {
     const s = svg();
     if (!s || !el("map-d").open) return;
@@ -713,12 +783,14 @@ const map = (() => {
     // Scale bar: 10, 20, 50 or 100 m, whichever is about 80 px.
     const bar = [5, 10, 20, 50, 100, 200, 500].find(m => m * view.scale > 60) || 500;
     out += `<g class="mbar"><line x1="10" y1="${H - 12}" x2="${10 + bar * view.scale}" y2="${H - 12}"/><text x="10" y="${H - 18}">${bar} m</text></g>`;
-    for (const e of es) {
-      const a = pos.get(e.i), b = pos.get(e.j), err = Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - e.d);
-      out += `<line class="mrange${err > 3 ? " bad" : ""}" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(b.x)}" y2="${sy(b.y)}"><title>${escHtml(name(e.i))}–${escHtml(name(e.j))}: ${e.d.toFixed(1)} m measured, ${err.toFixed(1)} m off</title></line>`;
+    let labels = "";  // (over the devices, under the nodes)
+    for (const l of links(ids, es, name)) {
+      const a = pos.get(l.i), b = pos.get(l.j), x1 = sx(a.x), y1 = sy(a.y), x2 = sx(b.x), y2 = sy(b.y);
+      out += `<line class="${l.col ? "mlink" : "mrange" + l.cls}"${l.col ? ` style="stroke:${l.col}"` : ""} x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><title>${escHtml(l.title)}</title></line>`;
+      if (l.label && (sel === null || l.i === sel || l.j === sel)) labels += `<text class="mlinkl" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 + 4}">${escHtml(l.label)}</text>`;
     }
     const dd = drawDevices(name);
-    out += dd.under || "";
+    out += (dd.under || "") + labels;
     for (const id of ids) {
       const p = pos.get(id), q = pl.get(id) || { mode: PLACE_FREE, flags: 0 }, x = sx(p.x), y = sy(p.y);
       // Filled with its owner's colour (as its own settings have them), light grey uncaptured, dark not heard from.
@@ -764,15 +836,15 @@ const map = (() => {
       const d = loc.res.get(selDev), name = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
       const rd = d ? d.seen.filter(x => x[2] < 10000).sort((a, b) => b[1] - a[1]).map(([n, dbm, age]) => `${escHtml(name(n))} ${dbm} dBm${age > 2500 ? ` (${Math.round(age / 1000)} s)` : ""}`) : [];
       const html = `<b>${DEV_KIND[d ? d.kind : 0] || "Device"}</b> <code>${escHtml(selDev)}</code>` + (d ? `: give or take ${d.sd.toFixed(0)} m` +
-        `${d.iv ? `, an advert every ${(d.iv / 1000).toFixed(d.iv < 1000 ? 2 : 1)} s` : ""}${Math.abs(d.off) >= 0.05 ? `, its level ${d.off > 0 ? "+" : ""}${d.off.toFixed(1)} dB` : ""}` : " (not heard lately)") +
-        `<div class="note">${rd.join(" · ") || "No readings in the last 10 s."}${d && d.missed.length ? ` Expected and not heard: ${d.missed.map(n => escHtml(name(n))).join(", ")}.` : ""}</div>`;
+        `${Math.abs(d.off) >= 0.05 ? `, its level ${d.off > 0 ? "+" : ""}${d.off.toFixed(1)} dB` : ""}` : " (not heard lately)") +
+        `<div class="note">${rd.join(" · ") || "No readings in the last 10 s."}${d && d.missed.length ? ` Missed by: ${d.missed.map(n => escHtml(name(n))).join(", ")}.` : ""}</div>`;
       if (box.dataset.key !== html) { box.dataset.key = html; box.innerHTML = html; }
       return;
     }
     if (sel === null) { box.innerHTML = '<span class="note">Tap a node for its place. Drag one to move it: the layout carries on from there.</span>'; return; }
     const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
-    const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
-      .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m"}`; });
+    const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.tried - a.tried).slice(0, 8)
+      .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m" + (r.fails ? ` (${r.fails} missed since)` : "")}`; });
     const key = `${q.mode}|${ftmOff(sel)}|${sel}|${rs.join()}`;
     if (box.dataset.key === key) return;
     box.dataset.key = key;
@@ -958,6 +1030,9 @@ const map = (() => {
     });
     el("map-dev").addEventListener("change", render);
     el("map-look").addEventListener("change", () => { look = el("map-look").value; lsSet("mapLook", look); render(); });
+    el("map-link").value = linkMode;
+    if (!el("map-link").value) el("map-link").value = linkMode = "plain";
+    el("map-link").addEventListener("change", () => { linkMode = el("map-link").value; lsSet("mapLink", linkMode); render(); });
     el("loc-sack").addEventListener("click", sackStart);
     el("loc-set").addEventListener("change", setChanged);
     el("loc-def").addEventListener("click", () => { if (confirm("Back to the default settings (and no node offsets)?")) { lsSet(LOC_SET, {}); setUi(); } });

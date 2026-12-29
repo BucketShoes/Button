@@ -215,10 +215,9 @@ compiled only where the board has it. The game LED frame is b43's on every board
 - **Deep sleep:** b43 wakes on a lid press or USB appearing. These boards have neither (BOOT, IO9, isn't an LP pad,
   so it can't wake deep sleep), so factory off (shipping) turns them off instead, still in the network; every other
   deep sleep has a timer.
-- **4 MB flash** (`partitions_4mb.csv`): no audio partition, a 1 MB scan log, 640 KB kept free for a BLE update loader
-  (the factory app to come), then one 1.75 MB app slot (`ota_0`). The timeline is last, with room to grow to 256 KB
-  where it is.
+- **4 MB flash** (`partitions_4mb.csv`): no audio partition, a 1 MB scan log, a 1.75 MB app and the BLE update loader
+  (`design/update.md`), as on b43.
 - **DevKitC-1 vs DevKitM-1** (Espressif's user guides): the module and the flash size differ, and the M-1 breaks out
   IO14 but not IO10 and IO11. Both have the native USB port and a UART bridge port; the console is on the native one.
-- **Bench tools:** `tools/bench/dumpall.py` reads b43's 8 MB offsets, so it doesn't fit the 4 MB layout.
+- **Bench tools:** `tools/bench/dumpall.py` reads each board's own partition table, so it fits any layout.
 

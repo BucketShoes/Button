@@ -17,6 +17,7 @@
 #include "esp_app_desc.h"
 #include "scan.h"
 #include "stats.h"
+#include "update.h"
 
 static const char *TAG = "ble";
 
@@ -271,6 +272,16 @@ static conn_t *conn_get(uint16_t h)
     return NULL;
 }
 
+// The connections there are, from their slots. (Until 2026-12-29 counted up and down with the events, but one that fails
+// to establish (0x3E) sends a disconnect with no connect before it: the count fell short, and a button switched off
+// with a page linked took it for alone, and slept through the page's commands for up to an hour.)
+static int conns_used(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_CONN; i++) n += s_conn[i].used;
+    return n;
+}
+
 // Links known to be phones (the stats' phone-free window follows them).
 static int phone_links(void)
 {
@@ -363,8 +374,9 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         } else if (which == CHR_FW) {
             const esp_app_desc_t *d = esp_app_get_description();
             const uint8_t *e = d->app_elf_sha256;  // the start of the ELF hash: this exact binary
-            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s", d->version, e[0], e[1], e[2],
-                             e[3], e[4], d->date, d->time);
+            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s\n%s\n%s\n%04X", d->version, e[0],
+                             e[1], e[2], e[3], e[4], d->date, d->time, update_board(), update_loader_version(),
+                             s_node_id);
             n = k < 0 ? 0 : (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1;
         } else if (which == CHR_LINK) {
             link_info(conn, buf);
@@ -395,6 +407,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         if (ble_hs_mbuf_to_flat(ctxt->om, m.data, sizeof m.data, &len) != 0) return BLE_ATT_ERR_UNLIKELY;
         m.len = (uint8_t)len;
         if (xQueueSend(s_q, &m, 0) != pdTRUE) return BLE_ATT_ERR_INSUFFICIENT_RES;
+        if (s_notify_task) xTaskNotifyGive(s_notify_task);  // (the game loop may be in a long sleep: off)
         return 0;
     }
     return BLE_ATT_ERR_UNLIKELY;
@@ -1632,9 +1645,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             break;
         }
         uint16_t h = ev->connect.conn_handle;
-        s_conns++;
         log_conn(h, "connected");
-        ESP_LOGI(TAG, "%d connected", s_conns);
         struct ble_gap_conn_desc d;
         if (ble_gap_conn_find(h, &d) == 0 && d.role == BLE_GAP_ROLE_MASTER) {
             if (s_connecting) stats_connect(true);
@@ -1647,6 +1658,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (s_connecting) ESP_LOGI(TAG, "conn %d: incoming link while our connect is pending", h);
         }
         on_connect(h);
+        s_conns = conns_used();
+        ESP_LOGI(TAG, "%d connected", s_conns);
         link_tick_kick();
         advertise();  // stay visible for more centrals while there are free slots
         track_start();
@@ -1654,8 +1667,6 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     }
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t h = ev->disconnect.conn.conn_handle;
-        if (s_conns > 0) s_conns--;
-        ESP_LOGI(TAG, "conn %d disconnected (reason 0x%x, %d left)", h, ev->disconnect.reason, s_conns);
         conn_t *c = conn_get(h);
         if (c) {
             if (c->phy == BLE_GAP_LE_PHY_CODED && c->s2 && ev->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO)) {
@@ -1666,6 +1677,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             c->used = false;
             stats_phones(phone_links());
         }
+        s_conns = conns_used();
+        ESP_LOGI(TAG, "conn %d disconnected (reason 0x%x, %d left)%s", h, ev->disconnect.reason, s_conns, c ? "" : ": it was never up");
         advertise();
         break;
     }

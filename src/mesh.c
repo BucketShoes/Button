@@ -20,7 +20,11 @@ static const char *TAG = "mesh";
 // ---- wire format (design/ble-protocol.md, "Network") ------------------------------
 // Frame: u8 version, u8 type, u32 sender's network ms (0 from phones), then by type:
 //   HELLO      u16 node/origin id, u8 kind, u8 flags (bit0: admin wants items on this link)
-//   ITEMS      items: u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len, payload
+//   ITEMS      items: u16 origin, u8 stream, u32 the low 32 bits of the event's network ms, u8 len, payload.
+//              Stream 4: an event. Between buttons (from 2026-12-29), 5 or 6 goes before each origin's first event in
+//              a frame, with no payload: its time is of the event of that origin's before it in the sender's log. A
+//              receiver without that one takes none of them and asks again (EVSUM). 6: the sender has a gap there
+//              itself (older ones have gone from its log), so they're taken anyway
 //   HEARTBEAT  u32 hash of the sender's event list (0 to phones); to buttons then the link report (ble.h,
 //              BLE_LINK_REPORT_LEN: our PHY and coding, TX power, filtered RSSI of the peer, mobile)
 //   EVSUM      u8 flags (bit0 first part, bit1 last part), entries: u16 origin, u32 low bits of the newest
@@ -43,7 +47,7 @@ static const char *TAG = "mesh";
 //   RANGES     entries: u16 from, u16 to, u16 cm (0xFFFF: no answer), u8 spread (5 cm), u16 age s
 #define FRAME_VERSION 2
 enum { F_HELLO = 1, F_ITEMS = 2, F_HEARTBEAT = 3, F_EVSUM = 5, F_LOGREQ = 6, F_SCAN = BLE_FRAME_TYPE_SCAN, F_MUTE = 8, F_NAMEREQ = 9, F_NAMES = 10, F_RANGEREQ = 11, F_RANGES = 12, F_SLOGREQ = 13, F_SLOG = 14, F_NAMES2 = 15, F_BACKFILL = 16, F_LINKPHY = 17 };
-enum { S_EV = 4 };
+enum { S_EV = 4, S_PREV = 5, S_GAP = 6 };
 enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 // A button's hello flags: bit1 it serves a page's backfill; bit2 turn your mesh on (and power on, if off); bit3 and
 // tell other nodes for SPREAD_HELLO_MS. (bit0 is a page's: it wants items on this link.)
@@ -64,10 +68,10 @@ enum { K_NONE = 0, K_BUTTON = 1, K_ADMIN = 2 };
 #define TURN_ON_MS 120000     // a Power on or Mesh on action makes nodes reach out for this long, network time
 #define SPREAD_HELLO_MS 30000 // a hello saying "turn mesh on, and tell others": this long, local time
 #define REACH_N 8             // single nodes being reached at once
-#define EV_CAP (64 * 1024)    // a button's catch-up starts at most this far back in the ring
 #define EV_SCAN 256           // records the cursor reads per data frame at most (skipped ones included)
 #define EV_PER_FRAME 24
 #define EV_ITEM_MAX (1 + 5 + TLOG_PL_MAX)
+#define SUM_AGAIN_MS 1500     // events refused (an earlier one didn't come): our list goes again, at most this often
 
 typedef struct {
     bool used, ready, central, active;
@@ -75,20 +79,22 @@ typedef struct {
     uint8_t kind;
     uint16_t peer;
     uint32_t last_rx, last_hb, last_data, mismatch_since;
+    uint32_t sum_at;  // local ms our event list last went
+    uint16_t miss_id; // events refused: this origin's (0: none), up to this time (network ms, low bits) didn't come
+    uint32_t miss_t;
     bool want_sum, hello_sent;
 } link_t;
 
 static link_t s_l[MAX_LINKS];
 // Events per link (by s_l index): a cursor in the timeline ring, and per origin (by tlog slot) the
 // newest event the peer has, and the newest this link's cursor has sent. If the peer's list says it has
-// less than that, the cursor goes back. contig: the peer's newest is behind the cursor for this origin,
-// so what follows is in sequence for it; until then (or a snapshot) that origin's records aren't sent.
+// less than that, the cursor goes back.
 typedef struct {
     bool ready;  // the peer's event list has come: send
     tlog_cur_t cur;
     uint16_t id[TLOG_ORIGINS];
     int64_t pos[TLOG_ORIGINS], passed[TLOG_ORIGINS];
-    uint64_t contig, listed;
+    uint64_t listed;
 } ev_link_t;
 static ev_link_t s_ev[MAX_LINKS];
 
@@ -179,6 +185,7 @@ void mesh_set_off(bool off)
     if (off == s_off) return;
     if (!s_off && !s_nomesh) s_off_since = s_now;
     s_off = off;
+    if (off) ftm_setup_done();  // (no window will come to end it)
     ESP_LOGI(TAG, "%s", off ? "powered off: dropping button links shortly" : "on: button links allowed");
 }
 
@@ -444,56 +451,46 @@ static int64_t ev_pos(ev_link_t *E, int s, uint16_t id)
     if (E->id[s] != id) {
         E->id[s] = id;
         E->pos[s] = E->passed[s] = 0;
-        E->contig &= ~(1ULL << s);
     }
     return E->pos[s];
 }
 
-// Where the cursor starts: the earliest snapshot needed to give the peer what it's missing, and no later
-// than every origin's latest snapshot, so every origin's records can be placed in time from there. A
-// button's catch-up goes back EV_CAP at most. first: a new link (else it goes back only for an origin
-// the cursor has already sent past that the peer turns out not to have). req: a page asked for the log
-// from `from` (0: from the latest snapshots), whatever it has.
+// Where the cursor starts: the sector that has the first event the peer is missing (tlog_seek), so every origin's
+// records can be placed in time from there. first: a new link (else it goes back only for an origin the cursor has
+// already sent past that the peer turns out not to have). req: a page asked for the log from `from` (0: from the
+// latest snapshots), whatever it has.
 static void ev_plan(link_t *l, bool first, bool req, int64_t from)
 {
     ev_link_t *E = ev_of(l);
     bool phone = l->kind == K_ADMIN, back = first || req;
-    uint32_t start = UINT32_MAX;
+    static int64_t want[TLOG_ORIGINS];  // give it this origin's after this (-1: nothing to give)
     for (int s = 0; s < TLOG_ORIGINS; s++) {
+        want[s] = -1;
         uint16_t id;
-        int64_t newest;
+        int64_t newest, snap_t;
         if (!tlog_origin(s, &id, &newest)) continue;
         int64_t pos = ev_pos(E, s, id);
         if (req) pos = E->pos[s] = E->passed[s] = 0;
+        bool held = tlog_latest_snap(s, &snap_t) != 0;
         // A page's new link: live from the newer of where its copy ends and the origin's latest snapshot, so the
         // state now comes first; anything between its copy and that snapshot is the backfill's (from 2026-12-20:
         // it went from where the copy ended, oldest first, so the page caught up through the hours missed).
-        uint32_t live_at = 0;
-        if (phone && first && !req) {
-            int64_t snap_t;
-            uint32_t a = tlog_latest_snap(s, &snap_t);
-            if (a && pos < snap_t) {
-                pos = E->pos[s] = snap_t - 1;
-                E->passed[s] = 0;
-                live_at = a;
-            }
+        if (phone && first && !req && held && pos < snap_t) {
+            pos = E->pos[s] = snap_t - 1;
+            E->passed[s] = 0;
         }
-        bool need = newest > pos && !(l->kind == K_BUTTON && id == l->peer);
-        if (!need) E->contig |= 1ULL << s;  // up to date: whatever comes next is next for it
-        if (need && !req && !first && pos < E->passed[s]) back = true;
-        uint32_t a = req ? (from < 0 ? tlog_start(s, 0, false) : tlog_start(s, from, from == 0))
-                   : live_at ? live_at : need ? tlog_start(s, pos, phone) : tlog_start(s, 0, true);
-        if (a && a < start) start = a;
+        if (newest <= pos || !held || (l->kind == K_BUTTON && id == l->peer)) continue;
+        if (!req && !first && pos < E->passed[s]) back = true;
+        want[s] = req && !from ? snap_t - 1 : pos;
     }
     if (!back) return;
-    uint32_t tail = tlog_tail();
-    if (req && from) start = tlog_from(from < 0 ? 0 : from);  // (any time held, not just the last few snapshots)
-    if (start == UINT32_MAX) start = tail;
-    if (!phone && tail > EV_CAP && start < tail - EV_CAP) start = tail - EV_CAP;
+    int64_t us = esp_timer_get_time();
+    uint32_t tail = tlog_tail(), start = req && from ? tlog_from(from < 0 ? 0 : from) : tlog_seek(want);
+    us = esp_timer_get_time() - us;
     tlog_cur_init(&E->cur, start);
     for (int s = 0; s < TLOG_ORIGINS; s++) E->passed[s] = 0;
-    ESP_LOGI(TAG, "conn %d: events from %lu (tail %lu)%s", l->conn, (unsigned long)start, (unsigned long)tail,
-             req ? ", asked for" : "");
+    ESP_LOGI(TAG, "conn %d: events from %lu (tail %lu, found in %lu us)%s", l->conn, (unsigned long)start,
+             (unsigned long)tail, (unsigned long)us, req ? ", asked for" : "");
 }
 
 // Test load (serial "c"): every button link gets the whole log again, from its start, as a page's request would,
@@ -531,6 +528,7 @@ static bool send_evsum(link_t *l)
         if (last) break;
     }
     l->want_sum = false;
+    l->sum_at = s_now;
     return true;
 }
 
@@ -735,14 +733,13 @@ static int64_t ev_time(uint16_t id, uint32_t ver, const uint8_t **p, uint8_t *le
     return newest ? widen(newest, ver) : 0;  // (a sender starts every origin at a snapshot)
 }
 
-static void ev_taken(link_t *src, uint16_t id, int64_t t, bool added)
+static void ev_taken(link_t *src, uint16_t id, int64_t t)
 {
     ev_link_t *E = ev_of(src);
     int s = tlog_slot(id);
     if (s < 0) return;
     ev_pos(E, s, id);
     if (t > E->pos[s]) E->pos[s] = t;
-    if (added) E->contig |= 1ULL << s;  // it's our newest: all we have before it, it has
 }
 
 // An event from another button.
@@ -752,7 +749,7 @@ static void take_ev(link_t *src, uint16_t id, uint32_t ver, const uint8_t *p, ui
     int64_t t = ev_time(id, ver, &p, &len, &type);
     if (!t) return;
     bool added = id != s_me && tlog_add(id, t, type, p, len);
-    ev_taken(src, id, t, added);
+    ev_taken(src, id, t);
     if (added && s_on_ev) s_on_ev(id, t, type, p, len);
 }
 
@@ -780,7 +777,9 @@ static void take_admin_ev(link_t *src, uint16_t id, uint32_t ver, const uint8_t 
     if (s_on_ev) s_on_ev(id, t, type, p, len);
 }
 
-// Events for one link into the frame. On a failed send the caller puts the cursor back (*undo).
+// Events for one link into the frame. On a failed send the caller puts the cursor back (*undo). The first of each
+// origin's in the frame has the time of the one before it in front (S_PREV), so a peer that hasn't got that one (a
+// frame was lost, or the link broke with some on their way) refuses them instead of leaving a hole it can't see.
 typedef struct {
     int8_t s;
     int64_t t;
@@ -795,13 +794,15 @@ static int ev_fill(link_t *l, fb_t *f, ev_sent_t *sent)
         if (!tlog_read(&E->cur, &r)) break;
         int s = tlog_slot(r.origin);
         if (!r.t || s < 0) continue;
-        uint64_t bit = 1ULL << s;
-        int64_t pos = ev_pos(E, s, r.origin);
-        if (r.t <= pos) {
-            E->contig |= bit;
-            continue;
-        }
-        if (r.type != TLOG_SNAP && !(E->contig & bit)) continue;  // not in sequence for it: wait for a snapshot
+        int64_t upto = ev_pos(E, s, r.origin);  // it has this origin's up to here, with this frame's
+        if (r.t <= upto) continue;
+        bool begun = false;
+        for (int j = n - 1; j >= 0 && !begun; j--)
+            if (sent[j].s == s) begun = true, upto = sent[j].t;
+        // In sequence: the one before it is one it has. If not (older ones have gone from the log), from a snapshot,
+        // which can be placed whatever it has.
+        bool gap = !r.prev || r.prev > upto;
+        if (gap && r.type != TLOG_SNAP) continue;
         uint8_t b[EV_ITEM_MAX];
         int bn = 0;
         b[bn++] = r.type;
@@ -809,8 +810,14 @@ static int ev_fill(link_t *l, fb_t *f, ev_sent_t *sent)
             for (int k2 = 0; k2 < 5; k2++) b[bn++] = (uint8_t)((r.t >> 24) >> (8 * k2));
         memcpy(b + bn, r.pl, r.n);
         bn += r.n;
+        size_t before = f->n;
+        // (Too long to go with it in the smallest frames: on its own, unchecked. None is today.)
+        if (l->kind == K_BUTTON && !begun && HDR + 2 * ITEM_HDR + (size_t)bn <= f->max)
+            fb_item(f, r.origin, gap ? S_GAP : S_PREV, (uint32_t)r.prev, NULL, 0);
         if (!fb_item(f, r.origin, S_EV, (uint32_t)r.t, b, (uint8_t)bn)) {
-            E->cur.addr = at;  // (its origin's place in time is this record's own: read again, the same)
+            f->n = before;
+            E->cur.addr = at;  // (read again next time, the same: its origin's place in time put back too)
+            E->cur.ctx[s] = r.prev;
             break;
         }
         sent[n].s = (int8_t)s;
@@ -845,7 +852,6 @@ static void send_data(link_t *l)
         int s = ev[k].s;
         if (ev[k].t > E->pos[s]) E->pos[s] = ev[k].t;
         if (ev[k].t > E->passed[s]) E->passed[s] = ev[k].t;
-        E->contig |= 1ULL << s;
     }
     l->last_data = s_now;
 }
@@ -1197,7 +1203,7 @@ static bool ftm_ready(void)
 }
 
 // Wi-Fi isn't touched at all (not even the driver's init, which ties it into light sleep) until the mesh has 3
-// links and 1 s more, or 30 s after boot, and never while ranging is switched off in the settings: the IDF's Wi-Fi
+// links and 1 s more, or a link and 30 s after boot (without one there's nothing to range with), and never while ranging is switched off in the settings: the IDF's Wi-Fi
 // set up but stopped, with auto light sleep, is where both core dumps of 2026-12-10 crashed (vTaskStepTick's assert
 // after a light sleep ran long). (Once set up it stays so, stopped, if ranging is switched off later.)
 #define WIFI_LINKS 3
@@ -1213,7 +1219,7 @@ static void wifi_gate(void)
     if (n >= WIFI_LINKS && !links_at) links_at = s_now | 1;
     uint32_t boot_ms = (uint32_t)(esp_timer_get_time() / 1000);
     bool links = links_at && s_now - links_at >= WIFI_AFTER_LINKS_MS;
-    if (!links && boot_ms < WIFI_AFTER_BOOT_MS) return;
+    if (!links && (!n || boot_ms < WIFI_AFTER_BOOT_MS)) return;
     done = true;
     ESP_LOGI(TAG, "Wi-Fi from now: %d links, %lu s after boot", n, (unsigned long)(boot_ms / 1000));
     ftm_init();
@@ -1248,17 +1254,44 @@ static void scan_tick_links(void)
 static void on_items(link_t *l, const uint8_t *p, size_t n)
 {
     bool joined = false;
+    uint16_t refused[EV_PER_FRAME];  // origins whose events in this frame don't join on to what we have
+    int nr = 0;
     while (n >= ITEM_HDR) {
         uint16_t id = rd16(p);
         uint8_t s = p[2];
         uint32_t ver = rd32(p + 3);
         uint8_t len = p[7];
         if (ITEM_HDR + len > n) break;
-        if (s == S_EV && l->kind == K_BUTTON) take_ev(l, id, ver, p + ITEM_HDR, len);
+        if ((s == S_PREV || s == S_GAP) && l->kind == K_BUTTON) {
+            int64_t newest = tlog_newest(id);
+            bool miss = s == S_PREV && id != s_me && (!newest || (int32_t)(ver - (uint32_t)newest) > 0);
+            if (miss) {
+                refused[nr < EV_PER_FRAME ? nr++ : 0] = id;
+                l->miss_id = id;  // (asked for by the tick: miss_ask)
+                l->miss_t = ver;
+            }
+        } else if (s == S_EV && l->kind == K_BUTTON) {
+            bool no = false;
+            for (int k = 0; k < nr; k++) no |= refused[k] == id;
+            if (!no) take_ev(l, id, ver, p + ITEM_HDR, len);
+        }
         else if (s == S_EV && l->kind == K_ADMIN && id == l->peer) take_admin_ev(l, id, ver, p + ITEM_HDR, len, &joined);
         p += ITEM_HDR + len;
         n -= ITEM_HDR + len;
     }
+}
+
+// Events were refused: our list goes to that peer again, unless they've come since (it may be sending them already, or
+// another link did).
+static void miss_ask(link_t *l)
+{
+    if (!l->miss_id || s_now - l->sum_at < SUM_AGAIN_MS) return;
+    int64_t newest = tlog_newest(l->miss_id);
+    if (!newest || (int32_t)(l->miss_t - (uint32_t)newest) > 0) {
+        ESP_LOGI(TAG, "conn %d: some of %04X's events didn't come: asking again", l->conn, l->miss_id);
+        l->want_sum = true;
+    }
+    l->miss_id = 0;
 }
 
 static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  // (net_lo: the frame header's time)
@@ -1505,6 +1538,7 @@ void mesh_tick(uint32_t now)
         link_t *l = &s_l[k];
         if (l->used && !l->hello_sent) send_hello(l);  // (refused, or not yet discovered: until it goes)
         if (!l->used || !l->ready) continue;
+        if (l->kind == K_BUTTON) miss_ask(l);
         if (l->want_sum && l->kind == K_BUTTON) send_evsum(l);
         uint32_t gap = ble_conn_itvl_ms(l->conn);
         if (gap < DATA_GAP_MIN_MS) gap = DATA_GAP_MIN_MS;

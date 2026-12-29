@@ -49,8 +49,8 @@ merges. Not yet: anything in the firmware that uses what the others hear.
   (8 bytes). (2026-12-09 only: every device heard, with a count, and no misses; before that, only what changed.)
 - **The advert interval:** each button estimates each device's, from the shortest gap between its adverts over
   the last 8–16 (adverts closer than 15 ms are one advert, heard on two channels), and sends it in the device's
-  name record, again whenever it changes by about 12 %. With it, the page knows how many adverts each node should
-  have heard (`design/locating.md`).
+  name record, again whenever it changes by about 12 %. The page doesn't use it: it can be old or lost
+  (`design/locating.md`).
 - **The kind** (iTag, button, Apple, Samsung, Microsoft, Google, other named) is guessed from the advert: an iTag
   by its name ("iTAG...") or service 0xFFE0, a button by our service UUID, the rest by manufacturer data or Google's
   service UUIDs. Passive scanning gets no scan responses, so a name that's only in a scan response isn't seen: check
@@ -99,7 +99,7 @@ Per button (config version 6, bytes 46–47): scan for devices (on), send them t
 
 ## The page
 
-"Devices heard" in the game panel: one row per address, with each button that hears it, strongest first: its value
+"Devices heard", inside the page's Map section: one row per address, with each button that hears it, strongest first: its value
 in dBm, × for more than one advert a period, and how long ago when that's more than a few seconds. Filter by kind,
 and "Show gone" for devices no button has heard for a minute. Rows come from the reports on the active link; a slot
 the page has no name for shows as `origin#slot` until the names arrive. The demo has iTags, phones (whose addresses
