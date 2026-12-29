@@ -201,18 +201,48 @@ static bool links_dropped(void) { return (s_off || s_nomesh) && s_now - s_off_si
 
 // ---- turning nodes on ---------------------------------------------------------------
 // A recent Power on all or Mesh on all (or a hello saying "tell others") makes this node spread it: for that while
-// it connects to nodes whose adverts say they don't want links (only to those: they're the ones that need it), and
-// its hellos say "turn mesh on, and tell others". A recent Power on or Mesh on to one node makes it connect to that
-// one, flag or not, and say "turn mesh on" to it alone. A later Power off or Mesh off ends either.
+// it connects to nodes whose adverts say they don't want links first (they're the ones that need it), then the
+// others as usual, and its hellos say "turn mesh on, and tell others", whatever the advert said. A recent Power on or
+// Mesh on to one node makes it connect to that one, flag or not, and say "turn mesh on" to it alone. A later Power off
+// or Mesh off ends either; one to a single node leaves that node out of the spreading.
 static void (*s_turn_on_fn)(void);
 void mesh_on_turn_on(void (*fn)(void)) { s_turn_on_fn = fn; }
 static uint32_t s_spread_until;  // local ms (0: not spreading)
 static int64_t s_spread_t;       // the network time of what started it (a hello's: when it was heard)
+static int64_t s_on_t;           // the newest Power on all or Mesh on all
 static struct {
     uint16_t id;
     uint32_t until;  // local ms (0: free)
     int64_t t;
 } s_reach[REACH_N];
+static struct {
+    uint16_t id;
+    int64_t t;  // when it was switched off, by itself (0: free)
+} s_leave[REACH_N];  // nodes not to turn on while spreading: switched off since the last on to all, or to them
+
+static void leave_out(uint16_t id, int64_t t, bool out)
+{
+    int k = -1;  // its slot, else (to leave it out) the oldest
+    for (int i = 0; i < REACH_N && k < 0; i++)
+        if (s_leave[i].t && s_leave[i].id == id) k = i;
+    if (!out) {
+        if (k >= 0 && t > s_leave[k].t) s_leave[k].t = 0;
+        return;
+    }
+    if (k < 0) {
+        k = 0;
+        for (int i = 1; i < REACH_N; i++)
+            if (s_leave[i].t < s_leave[k].t) k = i;
+    }
+    s_leave[k].id = id;
+    s_leave[k].t = t;
+}
+static bool left_out(uint16_t id)
+{
+    for (int i = 0; i < REACH_N; i++)
+        if (s_leave[i].t > s_on_t && s_leave[i].id == id) return true;
+    return false;
+}
 
 static bool live_until(uint32_t until) { return until && (int32_t)(until - s_now) > 0; }
 static bool spreading(void) { return live_until(s_spread_until); }
@@ -239,9 +269,15 @@ void mesh_turn_on_event(uint16_t target, int64_t t, bool on)
         if (left > TURN_ON_MS) left = TURN_ON_MS;
         uint32_t until = s_now + (uint32_t)left;
         if (target == MESH_ALL) {
+            if (t > s_on_t) {
+                s_on_t = t;
+                ble_reach_again();  // (a new one: every node may be tried again, from now)
+            }
             spread_from(t, until);
             return;
         }
+        leave_out(target, t, false);
+        ble_reach_again();
         int k = -1;  // its slot, else a free or ended one, else the first
         for (int i = 0; i < REACH_N && k < 0; i++)
             if (live_until(s_reach[i].until) && s_reach[i].id == target) k = i;
@@ -254,18 +290,19 @@ void mesh_turn_on_event(uint16_t target, int64_t t, bool on)
         ESP_LOGI(TAG, "turning %04X on: for %lu s", target, (unsigned long)(left / 1000));
     } else {
         if (target == MESH_ALL && t > s_spread_t) s_spread_until = 0;
+        if (target != MESH_ALL) leave_out(target, t, true);
         for (int i = 0; i < REACH_N; i++)
             if ((target == MESH_ALL || s_reach[i].id == target) && t > s_reach[i].t) s_reach[i].until = 0;
     }
 }
 
-// For ble.c, at each node advert: 0 don't reach out, 1 this node is being reached, 2 spreading to every node that
-// doesn't want links. id 0: anything at all. Not with this node's own mesh off (or off): its links would go at once.
+// For ble.c, at each node advert: 0 don't reach out, 1 this node is being reached, 2 spreading: every node, those that
+// don't want links first. id 0: anything at all. Not with this node's own mesh off (or off): its links would go at once.
 static int reach_fn(uint16_t id)
 {
     if (s_off || s_nomesh) return 0;
-    if (spreading()) return 2;
-    return reaching(id) ? 1 : 0;
+    if (reaching(id)) return 1;
+    return spreading() && !(id && left_out(id)) ? 2 : 0;
 }
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -415,8 +452,9 @@ static void send_hello(link_t *l)
     wr16(f.b + HDR, s_me);
     f.b[HDR + 2] = K_BUTTON;
     uint8_t fl = HELLO_BACKFILL;  // (from 2026-12-17)
-    if (spreading()) fl |= HELLO_TURN_ON | HELLO_SPREAD;
-    else if (reaching(ble_link_node_id(l->conn))) fl |= HELLO_TURN_ON;
+    uint16_t to = ble_link_node_id(l->conn);
+    if (spreading() && !left_out(to)) fl |= HELLO_TURN_ON | HELLO_SPREAD;
+    else if (reaching(to)) fl |= HELLO_TURN_ON;
     f.b[HDR + 3] = fl;
     // The network time's high 32 bits, of the same reading as the header's low 32 (fb_start: s_now, not esp_timer,
     // so a rollover between two readings can't put it 2^32 out). From 2026-12-19: buttons agree on all 64 bits.
@@ -1311,9 +1349,12 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  //
         }
         bool turn_on = p[3] & HELLO_TURN_ON;
         if (turn_on) {
+            bool was_off = s_off || s_nomesh;
             ESP_LOGI(TAG, "conn %d: button %04X says turn the mesh on%s", l->conn, id, p[3] & HELLO_SPREAD ? ", and tell others" : "");
             if (s_turn_on_fn) s_turn_on_fn();  // (power on and the mesh setting on, now: so the link stays)
-            if (p[3] & HELLO_SPREAD) spread_from(mesh_net_ms64(), s_now + SPREAD_HELLO_MS);
+            // (Only a node this turned on tells others from the hello: one that was on hears of a recent action from
+            // its links' events anyway, and hellos between nodes that are on would keep the spreading going.)
+            if ((p[3] & HELLO_SPREAD) && was_off) spread_from(mesh_net_ms64(), s_now + SPREAD_HELLO_MS);
         }
         if (links_dropped()) {
             ESP_LOGI(TAG, "conn %d: button %04X while %s, dropping", l->conn, id, s_off ? "off" : "the mesh is off");

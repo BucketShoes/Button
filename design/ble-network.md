@@ -45,7 +45,8 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   runs most of the time) or its Coded one (heard in the mesh scans) starts a connect, and the controller initiates
   on 1M and Coded together, connecting through whichever advert it hears first: in 1M range the legacy one, every
   100–150 ms, so the link starts on 1M; beyond it, the Coded one, so the link starts on Coded S8 and buttons never
-  need to be brought close together to link up. A node whose connect failed isn't tried again for a random 20–40 s
+  need to be brought close together to link up. A node whose connect failed, or that let go within 15 s of
+  it (its mesh is off, or it's full), isn't tried again for a random 20–40 s, so the others get their turn
   (it reaches out itself if it wants links, and others try it too; the jitter keeps two nodes that failed on the
   same advert together from trying together again).
   - Both adverts carry a "want mesh" flag (manufacturer data under company id 0xFFFF, 5 bytes) while the node
@@ -62,13 +63,18 @@ This covers admin one-to-many control and game state. Player tracking comes at t
 - **Turning nodes on** (`src/mesh.c`, "turning nodes on"). Power on and Mesh on (each implies the other: the mesh
   is only while on) have to reach nodes that have no links, so the nodes that see the command reach out:
   - A Power on all or Mesh on all in the timeline, for 2 min of network time after it: the node connects to nodes
-    whose adverts lack the want-mesh flag (only those: the rest are on and get the event anyway), and its hellos
-    carry "turn mesh on, and tell others". A node getting that hello powers on, turns its mesh setting on, keeps
-    the link, and spreads it the same way for 30 s of local time; when the event itself arrives it acts on it as
-    normal (and spreads for what's left of its 2 min).
+    whose adverts lack the want-mesh flag first, and to the others as usual (at the end of a mesh scan that heard
+    none lacking it, the loudest), and all its hellos then carry "turn mesh on, and tell others", whatever the
+    advert said. A node getting that hello powers on, turns its mesh setting on and keeps the link; if it was off, it
+    spreads it the same way for 30 s of local time. When the event itself arrives it acts on it as normal (and
+    spreads for what's left of its 2 min).
+  - Meanwhile it runs its mesh scans every 3 s, as a node with no links does: a node that's off has only a legacy
+    advert every 2–2.5 s to hear. A new command scans at once, and nodes on hold after a failed try may be tried
+    again.
   - A Power on or Mesh on to one node: the nodes that have it connect to that node, flag or not, and say "turn
     mesh on" (not "tell others") to it alone.
-  - A later Power off or Mesh off (to all, or that node) ends it. A node that's off, or has its mesh off, doesn't
+  - A later Power off or Mesh off (to all, or that node) ends it (one to a single node only leaves that node out of
+    the spreading). A node that's off, or has its mesh off, doesn't
     reach out. New links still grow one at a time.
   - Every hello's network time is taken, also by a node that then drops the link.
 

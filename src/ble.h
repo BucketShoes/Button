@@ -106,8 +106,9 @@ void ble_phone_fast(uint16_t conn, bool fast);
 // no node is connected to (unless the reach function says so). The node itself runs as normal.
 void ble_set_mesh(bool on);
 // Asked at each node's advert (mesh.c): 0 nothing, 1 connect to this node whatever its advert's flag, 2 connect to
-// every node whose advert has no "want mesh" flag, and only to those. id 0: is anything wanted at all (scans).
+// every node, those whose advert has no "want mesh" flag first. id 0: is anything wanted at all (scans).
 void ble_set_reach_fn(int (*fn)(uint16_t id));
+void ble_reach_again(void);  // a new turn on: a scan at once, and nodes on hold after a failed try may be tried again
 uint16_t ble_link_node_id(uint16_t conn);  // the node id a link's peer address gives (0: not connected)  // this node's place mode is mobile (links to it move onto Coded as S8, not S2)
 bool ble_link_report(uint16_t conn, uint8_t *out);
 void ble_link_peer(uint16_t conn, const uint8_t *in);
