@@ -539,7 +539,10 @@ const map = (() => {
     const all = [];
     let kinds = new Set();
     for (const f of files) {
-      const b = await f.arrayBuffer(), head = String.fromCharCode(...new Uint8Array(b, 0, Math.min(8, b.byteLength)));
+      let b = await f.arrayBuffer();
+      const z = new Uint8Array(b, 0, Math.min(2, b.byteLength));
+      if (z[0] === 0x1f && z[1] === 0x8b) b = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();  // (a page recording is saved compressed)
+      const head = String.fromCharCode(...new Uint8Array(b, 0, Math.min(8, b.byteLength)));
       if (head === "SLOGFILE") { all.push(...slog.readLog(b)); kinds.add("log"); }
       else if (head === "PAGEREC1") { all.push(...slog.readRec(b)); kinds.add("rec"); }
       else alert(`${f.name}: not a scan log or a page recording`);

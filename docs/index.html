@@ -344,7 +344,7 @@
           <button id="loc-lvclear" class="danger">Forget trackers' levels</button>
         </div>
         <div class="row">
-          <label>Replay: <input type="file" id="loc-file" multiple accept=".bin"></label> <span id="loc-span" class="note"></span>
+          <label>Replay: <input type="file" id="loc-file" multiple accept=".bin,.gz"></label> <span id="loc-span" class="note"></span>
         </div>
         <div class="row">
           <label>from <input id="loc-from" type="number" class="num" value="0" style="width:4em"> min</label>
@@ -389,8 +389,8 @@
           <span id="rec-size" class="note"></span>
         </div>
         <div class="row">
-          <button id="rec-save">Save recording</button>
-          <a href="recent.html">Save only the recent part</a>
+          <label>Recording: <select id="rec-span"><option value="0.5">last 30 minutes</option><option value="1">last hour</option><option value="3" selected>last 3 hours</option><option value="6">last 6 hours</option><option value="24">last 24 hours</option><option value="0">all of it</option></select></label>
+          <button id="rec-save" title="One file, compressed, with the timeline's events of that time, each node's latest settings and place, and this browser's map settings. Where the map's origin is on earth isn't in it. Nothing is deleted">Save recording</button>
           <button id="rec-clear" class="danger">Clear recording</button>
           <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
         </div>
