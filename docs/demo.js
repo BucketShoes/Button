@@ -457,7 +457,7 @@
       const cm = miss ? 0xffff : Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
       if (!out.has(a)) out.set(a, []);
       out.get(a).push(...u16(b), ...u16(cm), 6);
-      if (!miss || !rangesKept.has(`${a}>${b}`) || rangesKept.get(`${a}>${b}`).cm === 0xffff) rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });
+      rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });
     };
     if (full) for (let i = 0; i < DEMOS.length; i++) for (let j = i + 1; j < DEMOS.length; j++) pair(DEMOS[i].id, DEMOS[j].id);
     else for (const m of mob) for (const f of fixed) pair(f, m);
