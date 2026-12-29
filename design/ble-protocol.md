@@ -32,7 +32,7 @@ All values are little-endian. UUIDs are `5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50`:
 | 6 | network frames | write, write without response, notify |
 | 7 | wake log (up to 248 bytes) | read |
 | 8 | radio stats (468 bytes) | read |
-| 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, then (from 2026-12-25) the board, the update loader's version (`-`: none) and the node id, one per line (text) | read |
+| 9 | firmware: `git:<commit hash>[-dirty] elf:<first 10 hex of the ELF SHA-256>`, build date, build time, then (from 2026-12-25) the board, the update loader's version (`-`: none) and the node id, and (from 2026-12-30) 1 if the loader has the app's address, else 0, one per line (text) | read |
 | 10 (`5c0b000a-…`) | radio stats details and scan chain log (up to 152 bytes) | read |
 | 11 (`5c0b000b-…`) | USB debug status (32 bytes, see op 26; not used by the page) | read |
 

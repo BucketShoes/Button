@@ -7,6 +7,8 @@
 
 const char *update_board(void);           // the board this image is for (BOARD_ENV)
 const char *update_loader_version(void);  // the loader's version, "-" if there's none on this board
+// The loader has this firmware's Bluetooth address and GATT table, so the page reaches it without choosing again.
+bool update_loader_same_address(void);
 // Makes the next start the loader's. False if there's no loader: nothing changed.
 bool update_boot_loader(void);
 // A new image is on trial until this: any reset before it (or a deep sleep) starts the loader. Does nothing after.

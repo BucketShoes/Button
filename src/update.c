@@ -35,6 +35,18 @@ const char *update_loader_version(void)
     return ver;
 }
 
+bool update_loader_same_address(void)
+{
+    static int8_t same = -1;  // (read once, as the version)
+    if (same < 0) {
+        update_desc_t u;
+        const esp_partition_t *p = loader();
+        same = p && strcmp(update_loader_version(), "-") && esp_partition_read(p, UPDATE_DESC_OFFSET, &u, sizeof u) == ESP_OK &&
+               !memcmp(u.magic, LOADER_DESC_MAGIC, sizeof u.magic);
+    }
+    return same;
+}
+
 bool update_boot_loader(void)
 {
     if (!strcmp(update_loader_version(), "-")) {

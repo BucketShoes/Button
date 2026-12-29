@@ -10,6 +10,7 @@
 #include <string.h>
 #include "board.h"
 #include "display.h"
+#include "gatt_table.h"
 #include "driver/rtc_io.h"
 #include "esp_private/periph_ctrl.h"
 #include "esp_app_desc.h"
@@ -83,8 +84,6 @@ static volatile uint32_t s_last_ms;    // the last data, command, connection or 
 static StreamBufferHandle_t s_rx;
 static TaskHandle_t s_main;
 static volatile int s_conn = -1;
-static uint16_t s_ctl_h;
-static uint8_t s_addr[6];
 static uint16_t s_node;
 static const esp_partition_t *s_app;
 static bool s_crashed;                 // the app was reset during its trial
@@ -94,13 +93,15 @@ static void lock(void) { xSemaphoreTake(s_mu, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mu); }
 
 // ---- BLE ---------------------------------------------------------------------------
-// 5c0b00NN-7a1e-4d2b-9f3a-6b1e2d3c4f50, as the app's (src/ble.c), whose service is 01.
-#define UUID(n) BLE_UUID128_INIT(0x50, 0x4f, 0x3c, 0x2d, 0x1e, 0x6b, 0x3a, 0x9f, 0x2b, 0x4d, 0x1e, 0x7a, (n), 0x00, 0x0b, 0x5c)
-static const ble_uuid128_t SVC_UUID = UUID(0x20);
-static const ble_uuid128_t INFO_UUID = UUID(0x21);
-static const ble_uuid128_t CTL_UUID = UUID(0x22);
-static const ble_uuid128_t DATA_UUID = UUID(0x23);
-enum { CHR_INFO = 1, CHR_CTL, CHR_DATA };
+// The app's table (gatt_table.h), whose own service is 01; the loader's is 20.
+static const ble_uuid128_t SVC_UUID = BTN_UUID(LDR_SVC);
+static uint16_t gatt_h[GATT_CHR_N];  // value handles, by CHR_*
+
+// For the app, which reads it off the partition: this loader has the app's address and table.
+const __attribute__((section(".rodata_custom_desc"), used)) update_desc_t LOADER_DESC = {
+    .magic = LOADER_DESC_MAGIC,
+    .board = BOARD_ENV,
+};
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -128,13 +129,13 @@ static void notify(void)
     // The page goes by these, so one that finds no buffer is tried again for a while.
     for (int i = 0; i < 20; i++) {
         struct os_mbuf *om = ble_hs_mbuf_from_flat(b, sizeof b);
-        if (om && ble_gatts_notify_custom((uint16_t)conn, s_ctl_h, om) == 0) return;
+        if (om && ble_gatts_notify_custom((uint16_t)conn, gatt_h[CHR_LDR_CTL], om) == 0) return;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     ESP_LOGW(TAG, "a status didn't go out");
 }
 
-// What the page shows and checks: one value a line.
+// What the page shows and checks: one value a line. (The last: it has the app's address.)
 static int info_text(uint16_t conn, char *b, size_t max)
 {
     esp_app_desc_t d;
@@ -142,7 +143,7 @@ static int info_text(uint16_t conn, char *b, size_t max)
     lock();
     bool ok = s_st.app_ok;
     unlock();
-    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d", BOARD_ENV, s_node, esp_app_get_description()->version,
+    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d\n1", BOARD_ENV, s_node, esp_app_get_description()->version,
                      have && ok ? d.version : "-", !ok ? "none" : s_crashed ? "crashed" : "ok", (unsigned long)s_app->size,
                      ble_att_mtu(conn), (int)esp_reset_reason());
     return n < (int)max ? n : (int)max - 1;
@@ -197,30 +198,23 @@ static int on_ctl(struct os_mbuf *om)
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     int which = (int)(intptr_t)arg;
-    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) return which == CHR_DATA ? on_data(ctxt->om) : on_ctl(ctxt->om);
+    if (which < CHR_LDR_INFO) {
+        // The app's: the control page, connecting again by itself to a button it knows. It would keep the update
+        // page out (there's one connection), so it's let go of.
+        ESP_LOGI(TAG, "conn %d wants the app: dropping it", conn);
+        ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) return which == CHR_LDR_DATA ? on_data(ctxt->om) : on_ctl(ctxt->om);
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
     static char b[160];  // (host task only)
     int n = STATUS_LEN;
-    if (which == CHR_INFO) n = info_text(conn, b, sizeof b);
+    if (which == CHR_LDR_INFO) n = info_text(conn, b, sizeof b);
     else status_bytes((uint8_t *)b);
     return os_mbuf_append(ctxt->om, b, n) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
 
-static const struct ble_gatt_svc_def SVCS[] = {
-    {
-        .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &SVC_UUID.u,
-        .characteristics =
-            (struct ble_gatt_chr_def[]){
-                {.uuid = &INFO_UUID.u, .access_cb = chr_access, .arg = (void *)CHR_INFO, .flags = BLE_GATT_CHR_F_READ},
-                {.uuid = &CTL_UUID.u, .access_cb = chr_access, .arg = (void *)CHR_CTL, .val_handle = &s_ctl_h,
-                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY},
-                {.uuid = &DATA_UUID.u, .access_cb = chr_access, .arg = (void *)CHR_DATA, .flags = BLE_GATT_CHR_F_WRITE_NO_RSP},
-                {0},
-            },
-    },
-    {0},
-};
+static const struct ble_gatt_svc_def SVCS[] = GATT_TABLE;
 
 static void advertise(void);
 
@@ -275,16 +269,11 @@ static void advertise(void)
                                    .itvl_min = 160, .itvl_max = 240};  // 100-150 ms
     int rc = ble_gap_adv_set_fields(&f);
     if (!rc) rc = ble_gap_adv_rsp_set_fields(&r);
-    if (!rc) rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
+    if (!rc) rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGE(TAG, "advertising: %d", rc);
 }
 
-static void on_sync(void)
-{
-    int rc = ble_hs_id_set_rnd(s_addr);
-    if (rc) ESP_LOGE(TAG, "address: %d", rc);
-    advertise();
-}
+static void on_sync(void) { advertise(); }
 
 static void host_task(void *arg)
 {
@@ -294,14 +283,12 @@ static void host_task(void *arg)
 
 static void ble_start(void)
 {
-    // Not the app's address: a phone remembers a device's services by its address, and would look for the app's
-    // here. A static random one made from it, the last two bytes (the node id) kept. The page picks it as a new device.
+    // The app's address (the chip's own), so the page reaches it with the device it was given for the app, and the
+    // app's table, as a phone remembers that by the address (gatt_table.h). Only the advert differs: the loader's
+    // service, so other buttons don't take it for one, and its name.
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_BT);
-    for (int i = 0; i < 6; i++) s_addr[i] = mac[5 - i];
-    s_addr[2] ^= 0xA5;
-    s_addr[5] |= 0xC0;
-    s_node = (uint16_t)(s_addr[1] << 8 | s_addr[0]);
+    s_node = (uint16_t)(mac[4] << 8 | mac[5]);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();
@@ -683,7 +670,8 @@ void app_main(void)
     bool usb = BOARD_HAS_VBUS_SENSE && sense_vbus_present();
     bool dead = mv != SENSE_ERR && mv < BATT_DEAD_MV;
     bool low = mv != SENSE_ERR && mv < BATT_LOW_MV;
-    ESP_LOGI(TAG, "update loader %s, board " BOARD_ENV "; app %s%s, battery %d mV%s", esp_app_get_description()->version,
+    ESP_LOGI(TAG, "update loader %s, board %s; app %s%s, battery %d mV%s", esp_app_get_description()->version,
+             LOADER_DESC.board,  // (used here, or the linker leaves it out)
              ok ? "whole" : "missing or broken", s_crashed ? ", reset during its trial" : "", mv, usb ? ", USB" : "");
     ESP_LOGI(TAG, "this start's reset reason: %d", (int)esp_reset_reason());
     if (dead || (low && !usb)) {

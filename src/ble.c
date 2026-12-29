@@ -17,26 +17,14 @@
 #include "esp_app_desc.h"
 #include "scan.h"
 #include "stats.h"
+#include "gatt_table.h"
 #include "update.h"
 
 static const char *TAG = "ble";
 
-// 5c0b000N-7a1e-4d2b-9f3a-6b1e2d3c4f50 (NimBLE wants the bytes little-endian).
-#define BTN_UUID(n) \
-    BLE_UUID128_INIT(0x50, 0x4f, 0x3c, 0x2d, 0x1e, 0x6b, 0x3a, 0x9f, 0x2b, 0x4d, 0x1e, 0x7a, (n), 0x00, 0x0b, 0x5c)
-static const ble_uuid128_t SVC_UUID = BTN_UUID(1);
-static const ble_uuid128_t STATE_UUID = BTN_UUID(2);
-static const ble_uuid128_t CONFIG_UUID = BTN_UUID(3);
-static const ble_uuid128_t CMD_UUID = BTN_UUID(4);
-static const ble_uuid128_t LINK_UUID = BTN_UUID(5);
-static const ble_uuid128_t NET_UUID = BTN_UUID(6);
-static const ble_uuid128_t WAKES_UUID = BTN_UUID(7);
-static const ble_uuid128_t STATS_UUID = BTN_UUID(8);
-static const ble_uuid128_t FW_UUID = BTN_UUID(9);
-static const ble_uuid128_t DETAIL_UUID = BTN_UUID(0x0a);
-static const ble_uuid128_t USB_UUID = BTN_UUID(0x0b);
-
-enum { CHR_STATE = 1, CHR_CONFIG, CHR_CMD, CHR_LINK, CHR_NET, CHR_WAKES, CHR_STATS, CHR_FW, CHR_DETAIL, CHR_USB };
+// (the services and characteristics: gatt_table.h, shared with the update loader)
+static const ble_uuid128_t SVC_UUID = BTN_UUID(APP_SVC);
+static const ble_uuid128_t NET_UUID = BTN_UUID(0x06);
 
 // Two advertising sets: legacy 1M (Chrome can only connect through legacy adverts) and
 // extended connectable on Coded PHY, primary and secondary (range; buttons and apps).
@@ -137,7 +125,7 @@ static SemaphoreHandle_t s_mu;
 static QueueHandle_t s_q, s_evq;
 static uint8_t s_state[VAL_MAX], s_config[VAL_MAX];
 static size_t s_state_len, s_config_len;
-static uint16_t s_state_h, s_config_h, s_net_h;
+static uint16_t gatt_h[GATT_CHR_N];  // value handles, by CHR_*
 static uint8_t s_own_addr_type;
 static volatile uint16_t s_node_id;
 static volatile bool s_synced;
@@ -173,87 +161,7 @@ static void air_frame(uint16_t conn, size_t n, bool rx);
 static void track_start(void);
 static void track_ev_fn(struct ble_npl_event *ev);
 
-static const struct ble_gatt_svc_def SVCS[] = {
-    {
-        .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &SVC_UUID.u,
-        .characteristics =
-            (struct ble_gatt_chr_def[]){
-                {
-                    .uuid = &STATE_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_STATE,
-                    .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
-                    .val_handle = &s_state_h,
-                },
-                {
-                    .uuid = &CONFIG_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_CONFIG,
-                    .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
-                    .val_handle = &s_config_h,
-                },
-                {
-                    .uuid = &CMD_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_CMD,
-                    .flags = BLE_GATT_CHR_F_WRITE,
-                },
-                {
-                    .uuid = &LINK_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_LINK,
-                    .flags = BLE_GATT_CHR_F_READ,
-                },
-                {
-                    // Network frames: centrals (phones, buttons) write them, we notify ours to them.
-                    // The CCCD follows the value handle (button centrals rely on that).
-                    .uuid = &NET_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_NET,
-                    .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_NOTIFY,
-                    .val_handle = &s_net_h,
-                },
-                {
-                    // The wake log (main.c wake_log_read): read on demand, filled by the reader.
-                    .uuid = &WAKES_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_WAKES,
-                    .flags = BLE_GATT_CHR_F_READ,
-                },
-                {
-                    // Radio and wake counters (stats.c): read on demand.
-                    .uuid = &STATS_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_STATS,
-                    .flags = BLE_GATT_CHR_F_READ,
-                },
-                {
-                    // Firmware: "git:<commit hash>[-dirty] elf:<ELF hash start>", build date, build time, one per line.
-                    .uuid = &FW_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_FW,
-                    .flags = BLE_GATT_CHR_F_READ,
-                },
-                {
-                    // Radio stats details since the start, and the scan chain log (stats.c).
-                    .uuid = &DETAIL_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_DETAIL,
-                    .flags = BLE_GATT_CHR_F_READ,
-                },
-                {
-                    // USB debug status (main.c usb_debug_read; design/ble-protocol.md, op 26).
-                    .uuid = &USB_UUID.u,
-                    .access_cb = chr_access,
-                    .arg = (void *)CHR_USB,
-                    .flags = BLE_GATT_CHR_F_READ,
-                },
-                {0},
-            },
-    },
-    {0},
-};
+static const struct ble_gatt_svc_def SVCS[] = GATT_TABLE;
 
 static const char *phy_name(uint8_t phy)
 {
@@ -360,6 +268,10 @@ static void link_info(uint16_t conn, uint8_t *buf)
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     int which = (int)(intptr_t)arg;
+    if (which >= CHR_LDR_INFO) {  // the loader's service: this is the app
+        if (which != CHR_LDR_INFO || ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+        return os_mbuf_append(ctxt->om, "app", 3) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         static uint8_t buf[READ_MAX];  // host task only
         size_t n = 0;
@@ -374,9 +286,9 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         } else if (which == CHR_FW) {
             const esp_app_desc_t *d = esp_app_get_description();
             const uint8_t *e = d->app_elf_sha256;  // the start of the ELF hash: this exact binary
-            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s\n%s\n%s\n%04X", d->version, e[0],
+            int k = snprintf((char *)buf, sizeof buf, "git:%s elf:%02x%02x%02x%02x%02x\n%s\n%s\n%s\n%s\n%04X\n%d", d->version, e[0],
                              e[1], e[2], e[3], e[4], d->date, d->time, update_board(), update_loader_version(),
-                             s_node_id);
+                             s_node_id, update_loader_same_address());
             n = k < 0 ? 0 : (size_t)k < sizeof buf ? (size_t)k : sizeof buf - 1;
         } else if (which == CHR_LINK) {
             link_info(conn, buf);
@@ -1957,8 +1869,8 @@ static void publish(uint8_t *dst, size_t *dst_len, uint16_t handle, const void *
     if (s_synced && s_conns > 0 && handle) ble_gatts_chr_updated(handle);
 }
 
-void ble_publish_state(const void *p, size_t n) { publish(s_state, &s_state_len, s_state_h, p, n); }
-void ble_publish_config(const void *p, size_t n) { publish(s_config, &s_config_len, s_config_h, p, n); }
+void ble_publish_state(const void *p, size_t n) { publish(s_state, &s_state_len, gatt_h[CHR_STATE], p, n); }
+void ble_publish_config(const void *p, size_t n) { publish(s_config, &s_config_len, gatt_h[CHR_CONFIG], p, n); }
 int ble_connections(void) { return s_conns; }
 int ble_phone_links(void) { return phone_links(); }
 
@@ -2096,7 +2008,7 @@ int ble_send_frame(uint16_t conn, const uint8_t *p, size_t n, bool control)
     } else {
         struct os_mbuf *om = ble_hs_mbuf_from_flat(p, (uint16_t)n);
         if (!om) return BLE_HS_ENOMEM;
-        rc = ble_gatts_notify_custom(conn, s_net_h, om);  // consumes om
+        rc = ble_gatts_notify_custom(conn, gatt_h[CHR_NET], om);  // consumes om
     }
     if (rc == 0) air_frame(conn, n, false);
     return rc;

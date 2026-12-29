@@ -8,7 +8,7 @@ at the end.
 1. **File:** every build leaves one for its board in `update-files/` (`button-<board>-<version>.bin`, `tools/loader.py`).
    The page reads the board and version from it.
 2. **Into the loader:** the page asks the button to restart into its update loader, a small firmware of its own
-   (`loader/`) in the `loader` partition. The button leaves the game and the network, and shows up as a new device,
+   (`loader/`) in the `loader` partition. The button leaves the game and the network, and its name becomes
    "Update 059A".
 3. **Write:** the loader checks the start of the image, then writes it over the app and checks the whole (its SHA-256).
 4. **Trial:** the new app starts. Once its radio has been up for 10 s (`src/update.c`), or if it goes into deep sleep by
@@ -25,9 +25,12 @@ button only has the loader. What can go wrong:
 | The new firmware runs 10 s but its Bluetooth or page command is broken | it needs a USB flash |
 | Nobody connects to the loader for 3 min | it starts the app if there's a good one, else it switches off |
 
-The page drives it all, and only sends a button into the loader once it has a file that fits it: restart into the
-loader, write as soon as the loader is connected (the browser asks for the device a second time), and the loader starts
-the new app. If the link drops while writing, the page reconnects by itself for a minute and starts the image again.
+The page takes any number of buttons, each added by one pick in the browser's chooser, and updates them side by side.
+Each goes through 7 steps: connect, restart into the loader, connect to the loader, write, check, start the new firmware,
+connect and confirm its version. They run by themselves from the pick on (or from Update, with "as soon as it's added"
+off), or one at a time with the "Only step ..." button (checking and starting go with writing: the loader does them by
+itself). A button is only sent into the loader once there's a file that fits it. If the link drops while writing, the
+page reconnects by itself for a minute and starts the image again.
 
 So nobody has to look after a button in the loader. Left alone for 3 min it's back to normal, or, part written, off
 (deep sleep). A lid press or USB appearing starts the loader again for another 3 min. An app that was reset during its
@@ -66,9 +69,15 @@ Wi-Fi and BLE fill most of the image, so two app slots of a useful size don't fi
 sizes work the same way (2026-12-25). The loader is BLE only and about 500 KB of its 640. It can only be replaced over
 USB, so it does as little as possible.
 
-It has its own Bluetooth address (the app's with one byte changed and the static random bits set, the last two bytes
-kept). Phones remember a device's services by its address, and would look for the app's in the loader. That's why the
-page asks to pick a device a second time.
+It has the app's Bluetooth address, so the device the browser was given for the app reaches the loader too, and one pick
+does for the whole update. Phones remember a device's services by its address, so the two have the same GATT table, from
+one header (`src/gatt_table.h`): the app's service, then the loader's. The app answers "app" at the loader's info and
+refuses the rest; the loader drops whoever uses the app's service (the control page, reconnecting by itself, would keep
+the update page out: the loader takes one connection). A phone that remembers a button from before it had this table may
+need its Bluetooth turned off and on once.
+
+Loaders from before 2026-12-30 have an address of their own, and the page asks to pick "Update ..." as well. The app
+tells which kind it has from the loader's image (`LOADER_DESC_MAGIC` at byte 288). Only a USB upload replaces a loader.
 
 ## Partitions
 
@@ -91,13 +100,14 @@ An image says which board it's for in `update_desc_t` (`src/update_desc.h`), at 
 ## Protocol
 
 **Into the loader:** command 29 with the bytes `LOAD` to characteristic 4 of the button itself (never through the
-network). Characteristic 9's text has the board, the loader's version (`-`: none) and the node id as its lines 4 to 6.
+network). Characteristic 9's text has the board, the loader's version (`-`: none), the node id, and 1 if the loader has the app's address (else 0) as its
+lines 4 to 7.
 
 **The loader's service** is `5c0b0020-7a1e-4d2b-9f3a-6b1e2d3c4f50`, advertised on 1M. Integers are little-endian.
 
 | Characteristic | | |
 |---|---|---|
-| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29) |
+| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29), 1 (it has the app's address; from 2026-12-30). From the app, which has this characteristic too: `app` |
 | 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app. Read or notified: the status |
 | 0x23 data | write without response | u32 offset, then the bytes there |
 

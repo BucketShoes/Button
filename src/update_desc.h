@@ -4,6 +4,9 @@
 #pragma once
 
 #define UPDATE_DESC_MAGIC  "CAPTBTN"  // 8 bytes with its 0
+// The loader has one too, from 2026-12-30, with this in place of it: a loader with it has the app's Bluetooth address
+// and GATT table (gatt_table.h). One without has an address of its own.
+#define LOADER_DESC_MAGIC  "CAPTLDR"
 #define UPDATE_DESC_OFFSET (24 + 8 + 256)  // esp_image_header_t, the first segment's header, esp_app_desc_t
 
 typedef struct {
