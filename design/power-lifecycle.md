@@ -77,10 +77,13 @@ The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in eve
   - in every deep sleep it's an ext1 wake: appearing in all of them, going in all but overdischarge;
   - in light sleep it's read whenever something else wakes the chip.
   A power bank, a charger and a computer all look the same here.
+- **VBUS present doesn't mean there's enough power** to charge the cell and run. In the lower battery levels (dead, overdischarge) and the lower power modes, don't assume it does: a supply can hold VBUS high and still give too little, and the cell would go on draining. In the higher ones the assumption is fine. So dead and overdischarge sleep by their own rules whatever is on USB, a working data connection included.
 - **USB data** means a computer has enumerated the button and sends it a frame every millisecond (`usb_lock_update` in `src/main.c`):
-  - **Held awake for it,** in every state but the deep sleeps (from 2026-12-29 in off too): for 30 s after USB power appears, after a start, and after turning on, peeking or coming back from auto-off, so a computer can enumerate it; then for as long as the frames come. So a charger costs 30 s awake, and a computer keeps it awake (not on) while it's connected.
-  - **Off the bus the rest of the time** (from 2026-12-29), D+ let go as with the cable out. Light sleep takes the USB pad down and each wake puts it back, so before, a computer saw a device come and go many times a second without ever answering, and Windows gave up on the port until a replug (seen with the buttons off, plugged in).
-  - **After the computer has slept,** it finds the button gone: turning it on (or a press from off or auto-off), Reboot on the page, or a replug brings it back.
+  - **On, peek and auto-off:** the button holds itself awake for 30 s after USB power appears, a start, or turning on from off, so a computer can enumerate it, and then for as long as the frames come. (Auto-off's display flash is not one of these: it holds nothing awake.)
+  - **Off:** never held awake for USB, computer or not. It may be charging from a power bank, which mustn't be flattened.
+  - **Off the bus whenever it isn't held awake** (from 2026-12-29), D+ let go as with the cable out. Light sleep takes the USB pad down and each wake puts it back, so before, a computer saw a device come and go many times a second without ever answering, and Windows gave up on the port until a replug (seen with the buttons off, plugged in). This holds nothing awake itself.
+  - **"Stay awake while on"** keeps it on the bus too, for as long as that setting keeps it awake with USB power there.
+  - **After the computer has slept,** it finds the button gone: turning it on from off, Reboot on the page, or a replug brings it back.
   - D+ has two pull-ups, the USB block's and the pad's own, and both have to go for a hub to see it leave (`usb_bus`).
   - **Deep sleeps:** data counts for nothing. The USB peripheral is off and only the VBUS rail can wake the chip.
 

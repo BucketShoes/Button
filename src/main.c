@@ -2262,14 +2262,17 @@ static bool countdown_running(void)
     return s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner) && !s_cfg.count_up;
 }
 
-// USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, whatever its power state (from
-// 2026-12-29 switched off too): for USB_PLUG_MS after USB power appears (or a start, or turning on or back from
-// auto-off, with it there), so a host can enumerate, and then for as long as a host sends frames (SOF, every 1 ms to a
-// configured device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power bank) then lets
-// it light-sleep. The rest of the time it's off the bus (usb_bus), as with the cable out: IDF turns the USB pad off
+// USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on, peeking or
+// auto-off (switched off it never does: it may be charging from a power bank): for USB_PLUG_MS after USB power appears
+// (or a start, or turning on, with it there), so a host can enumerate, and then for as long as a host sends frames (SOF,
+// every 1 ms to a configured device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power
+// bank) then lets it light-sleep. When it isn't held awake it's off the bus (usb_bus), as with the cable out: IDF turns the USB pad off
 // for each light sleep and on at each wake, so a PC saw a device come and go many times a second and never answer, and
 // marked the port as failed until a replug (an off button plugged in, 2026-12-29). It goes on the bus only once held
-// awake, and off it before sleep is allowed. A PC that slept finds it gone; turning it on, or a replug, brings it back.
+// awake, and off it before sleep is allowed. That holds nothing awake by itself. With "Stay awake while on" set it's on
+// the bus for as long as that keeps it awake with USB power there. None of it keeps it out of a deep sleep: a dead cell
+// goes to sleep with a PC talking to it (batt_deep), as USB power being there doesn't mean it's enough.
+// A PC that slept finds it gone; turning it on from off, or a replug, brings it back.
 // IDF's own lock
 // (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, off) wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
 // and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
@@ -2291,20 +2294,19 @@ static RTC_NOINIT_ATTR uint32_t s_sleep_on_mark;
 #define USB_FRAMES_MS 3000
 static uint32_t s_usb_until;  // local ms: awake for a host until then
 static uint16_t s_usb_sof;    // the USB block's frame number when last looked at
-static pwr_t s_usb_pwr_was = PWR_OFF;  // the power state when last looked at
-static int8_t s_usb_on_bus = -1;       // usb_bus, as last set (-1: not since the start; it's on it from reset)
+static bool s_usb_was_off = true;
+static int8_t s_usb_on_bus = -1;  // usb_bus, as last set (-1: not since the start; it's on it from reset)
 static void usb_lock_update(uint32_t now)
 {
     if (!s_usb_lock || s_reboot_at) return;  // (a restart on its way: as usb_replug has it)
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
-    bool woken = (s_usb_pwr_was == PWR_OFF && s_pwr != PWR_OFF) || (s_usb_pwr_was == PWR_AUTO && s_pwr == PWR_ON);
-    if (usb && (!s_usb_seen || woken)) {
+    if (usb && (!s_usb_seen || (s_usb_was_off && s_pwr != PWR_OFF))) {
         s_usb_until = now + USB_PLUG_MS;
         ESP_LOGI(TAG, "USB: awake %d s for a host to connect", USB_PLUG_MS / 1000);
     }
     s_usb_seen = usb;
-    s_usb_pwr_was = s_pwr;
+    s_usb_was_off = s_pwr == PWR_OFF;
     if (usb && s_usb_pll_held) {  // (the frame number only moves with the USB clock running)
         uint16_t f = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
         if (f != s_usb_sof && (int32_t)(s_usb_until - (now + USB_FRAMES_MS)) < 0) s_usb_until = now + USB_FRAMES_MS;
@@ -2313,10 +2315,10 @@ static void usb_lock_update(uint32_t now)
     bool host = usb && (int32_t)(s_usb_until - now) > 0;
     bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
     // USB keeps the chip awake and the BBPLL on (the USB block's 48 MHz comes from it, and the CPU's drop to the
-    // 40 MHz crystal would otherwise turn it off); stay-awake only keeps it out of light sleep, the CPU clock left to
-    // power management as usual (from 2026-12-20; it held the BBPLL too).
-    bool usb_want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE);
-    bool want = usb_want || (stay && s_pwr != PWR_OFF);
+    // 40 MHz crystal would otherwise turn it off). Stay-awake keeps it out of light sleep; the BBPLL (and the bus) only
+    // with USB power there, otherwise the CPU clock is left to power management as usual.
+    bool usb_want = (((host || (stay && usb)) && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE) && s_pwr != PWR_OFF;
+    bool want = (usb_want || stay) && s_pwr != PWR_OFF;
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
     if (want == s_usb_lock_held && usb_want == s_usb_pll_held && s_usb_on_bus == usb_want) return;
     if (want != s_usb_lock_held) {
@@ -2855,7 +2857,7 @@ static void power_tick_auto(uint32_t now)
         s_flash_until = now + 30 + AUTO_FLASH_MS;  // (30 ms of that is the rails starting)
         if (!s_flash_until) s_flash_until = 1;
         batt_loaded(sense_vsys_mv(), now);
-        int d = batt_deep(false);  // (none on USB)
+        int d = batt_deep(false);  // (on USB too)
         if (d >= 0) {
             ESP_LOGW(TAG, "auto-off: battery %d mV (%s)", s_batt_mv, BATT_LEVEL_NAME[batt_level()]);
             show_low_and_sleep((deep_t)d);
@@ -3594,7 +3596,6 @@ static void usb_debug(const uint8_t *a, int n, uint32_t now)
     switch (sub) {
     case 1:  // u8 mode: what USB power does to light sleep (USB_KEEP, USB_FORCE, USB_IGNORE)
         if (v <= USB_IGNORE) s_usb_mode = v;
-        if (v == USB_KEEP) s_usb_until = now + USB_PLUG_MS;  // (back on the bus, for a PC to find it)
         ESP_LOGW(TAG, "USB debug: mode %u (0 USB power keeps it awake, 1 always awake, 2 USB power ignored)", s_usb_mode);
         break;
     case 2:  // u8 pulls: 0xFF the override off (the block decides), else override with bit0 D+ up, 1 D+ down, 2 D- up, 3 D- down
@@ -5209,7 +5210,7 @@ void app_main(void)
             int32_t send = mesh_send_in(t);  // (as in auto-off)
             if (send >= 0 && (uint32_t)send < period) period = send < 1 ? 1 : (uint32_t)send;
         }
-        else if (ble_connections() || s_factory_off_at || s_usb_pll_held) period = 1000;  // (USB: is a PC still there?)
+        else if (ble_connections() || s_factory_off_at) period = 1000;
         else {
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;

@@ -40,7 +40,9 @@ comment block above the code before changing an area.
   that no longer apply (a unit with no cell, or an extra capacitor on 3V3_SW), so they don't explain resets now.
 - **Power behaviour:** say which choice (on, off, shipping), which battery level, and "in the current code"; the design
   is expected to change. Overdischarge is the last protection (there is no protection IC) and must not be loosened;
-  low and dead behave differently from normal too. Before adding anything periodic, read the rules in
+  low and dead behave differently from normal too. At those lower levels and in the lower power modes, USB VBUS being
+  present doesn't mean there's enough power to charge the cell and run (in the higher ones that's fine to assume), so
+  they sleep by their own rules even with a working USB connection. Before adding anything periodic, read the rules in
   `design/power-lifecycle.md` (the paragraph before "USB betrayal").
 - **Dump before flashing or pressing Defaults:** both clear the diagnostics (`tools/bench/dumpall.py`).
 
