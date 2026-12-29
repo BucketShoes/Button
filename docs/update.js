@@ -22,7 +22,7 @@ const WINDOW = 24 * 1024;  // bytes sent past what the loader has written (its b
 const STALL_MS = 2000;     // nothing taken for this long: ask where it is and go on from there
 // Why the loader started (esp_reset_reason), where that says what ended an app's trial.
 const RESET = { 1: "it lost power", 3: "it restarted itself", 4: "it crashed", 5: "it hung", 6: "it hung", 7: "it hung", 9: "its supply dipped (brown-out)", 11: "USB reset it" };
-const RECONNECT_MS = 60000;  // the link lost while writing: tried again for this long (the loader waits 2 min)
+const RECONNECT_MS = 60000;  // the link lost while writing: tried again for this long (the loader waits 3 min)
 const CHIP_C6 = 13;
 
 const $ = id => document.getElementById(id);

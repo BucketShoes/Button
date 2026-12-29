@@ -40,11 +40,10 @@
 
 static const char *TAG = "loader";
 
-#define WAIT_MS      (2 * 60 * 1000)   // nobody connected for this long: on to the app, or off without a good one
-#define CONN_IDLE_MS (5 * 60 * 1000)   // connected, but nothing asked or sent for this long: dropped
+#define WAIT_MS      (3 * 60 * 1000)   // nobody connected for this long: on to the app, or off without a good one
+#define MAX_MS       (30 * 60 * 1000)  // the same after this long, whoever is connected
 #define DATA_IDLE_MS (20 * 1000)       // an update with no data for this long has failed
 #define HOLD_MS      3000              // the lid (or BOOT) held this long: the same at once
-#define BATT_MS      (10 * 1000)       // between battery readings
 #define BLOCK        4096
 #define RX_BUF       (40 * 1024)       // more than the page's window (docs/update.js: 24 KB past `written`)
 #define BATT_LOW_MV  3500              // as the app's levels (src/main.c)
@@ -605,35 +604,35 @@ static void sleep_now(bool dead)
 }
 
 // Off, from the running loader: says so, and stops the radio first.
-static void go_off(bool dead)
+static void go_off(void)
 {
     if (!CAN_SLEEP) return;
     if (s_ota_open) esp_ota_abort(s_ota);
     s_ota_open = false;
-    show(dead ? "bAtt" : "oFF", dead ? "Lo" : "");
+    show("oFF", "");
     int conn = s_conn;
     if (conn >= 0) ble_gap_terminate((uint16_t)conn, BLE_ERR_REM_USER_CONN_TERM);
     vTaskDelay(pdMS_TO_TICKS(1000));
     nimble_port_stop();
     nimble_port_deinit();
     show("", "");
-    sleep_now(dead);
+    sleep_now(false);
 }
 
 // Out of the loader: into the app if there's a good one, else off. An app that was reset during its trial only when asked
 // for by hand (or on a board that can't switch off), or the two could go round and round until the cell is flat.
-static void leave(bool by_hand, bool dead)
+static void leave(bool by_hand)
 {
     if (app_ok() && (by_hand || !s_crashed || !CAN_SLEEP)) start_app();
-    go_off(dead);
+    go_off();
 }
 
-// Every pass, whatever else is going on: the lid's hold and the battery.
+// Every pass, whatever else is going on: the lid's hold, and the longest it runs. The battery isn't looked at once it has
+// started (it only starts above BATT_LOW_MV, or on USB).
 static void tend(void)
 {
     static bool seen_open;  // (a press that woke it isn't a hold)
-    static uint32_t down_at, batt_at;
-    static int low;
+    static uint32_t down_at, start;
     uint32_t now = now_ms();
     if (!pressed()) {
         seen_open = true;
@@ -645,18 +644,15 @@ static void tend(void)
         ESP_LOGW(TAG, "held: %s", app ? "starting the app" : "off");
         show(app ? "APP" : "oFF", "");
         for (int i = 0; i < 100 && pressed(); i++) vTaskDelay(pdMS_TO_TICKS(50));  // (let go first, or the app sees a hold)
-        leave(true, false);
+        leave(true);
         show("bLE", "OtA");  // (a board that can't switch off)
         seen_open = false;
         s_last_ms = now_ms();
     }
-    if (now - batt_at < BATT_MS) return;
-    batt_at = now;
-    int mv = battery_mv(64);
-    low = mv != SENSE_ERR && mv < BATT_DEAD_MV ? low + 1 : 0;
-    if (low < 3) return;
-    ESP_LOGW(TAG, "battery %d mV: dead", mv);
-    leave(false, true);  // (the app looks after a dead battery itself)
+    if (now - start < MAX_MS) return;
+    ESP_LOGW(TAG, "%d min: leaving", MAX_MS / 60000);
+    leave(false);
+    start = now;  // (a board that can't switch off)
 }
 
 void app_main(void)
@@ -716,10 +712,8 @@ void app_main(void)
             receive();
         } else {
             uint32_t idle = now_ms() - s_last_ms;
-            if (s_conn >= 0) {
-                if (idle > CONN_IDLE_MS) ble_gap_terminate((uint16_t)s_conn, BLE_ERR_REM_USER_CONN_TERM);
-            } else if (idle > WAIT_MS) {
-                leave(false, false);
+            if (s_conn < 0 && idle > WAIT_MS) {
+                leave(false);
                 s_last_ms = now_ms();
             }
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
