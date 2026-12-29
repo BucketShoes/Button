@@ -6,7 +6,9 @@
 const F_SLOGREQ = 13, F_SLOG = 14;
 
 const slog = (() => {
-  let job = null;  // {link, b, info, after, sectors: [Uint8Array], cur: {seq, parts: Map(off -> bytes)}, done, status}
+  // The downloads going: one per direct link (each button serves its own on each link), as many at once as are asked.
+  // A job: {link, b, info, after, sectors: [Uint8Array], cur: {seq, parts: Map(off -> bytes)}, status}
+  const jobs = new Map();
   const SECTOR_HDR = 16;  // (versions 1 and 2; 24 from version 3, with the sector's start on network time)
   const hdrLen = (u, s) => u[s + 14] >= 3 ? 24 : SECTOR_HDR;
   // Version 3 (2026-12-24): spans follow the radio schedule, from a SYNC record (src/slog.h): its schedule, and the
@@ -49,31 +51,31 @@ const slog = (() => {
     f.set(bytes, 6);
     return link.write(f);
   }
-  function status(t) { if (job) { job.status = t; const s = job.b.el.querySelector(".slog-st"); if (s) s.textContent = t; } }
+  function status(job, t) { job.status = t; const s = job.b.el.querySelector(".slog-st"); if (s) s.textContent = t; }
   async function download(b) {
     const link = b.link();
     if (!link || !link.up) return alert("Download needs a direct connection to this button (its scan log isn't passed through the network).");
-    if (job) return alert("A download is already going.");
-    job = { link, b, info: null, after: 0, sectors: [], cur: null, t0: performance.now(), timer: null };
+    if (jobs.has(link)) return alert(`${b.label()}'s download is already going.`);
+    const job = { link, b, info: null, after: 0, sectors: [], cur: null, t0: performance.now(), timer: null, retries: 0 };
+    jobs.set(link, job);
     link.fast("slog", true);  // (2M or 1M for the download, then back to Coded)
-    status("asking…");
+    status(job, "asking…");
     await req(link, [0]).catch(() => {});
-    tickle();
+    tickle(job);
   }
   // If nothing comes for a while, ask again (a lost frame), or give up.
-  function tickle() {
+  function tickle(job) {
     clearTimeout(job.timer);
     job.timer = setTimeout(() => {
-      if (!job) return;
-      if (!job.link.up) return finish("the link dropped");
+      if (jobs.get(job.link) !== job) return;
+      if (!job.link.up) return finish(job, "the link dropped");
       if (!job.info) req(job.link, [0]).catch(() => {});
-      else askNext();
-      job.retries = (job.retries || 0) + 1;
-      if (job.retries > 5) finish("no answer");
-      else tickle();
+      else askNext(job);
+      if (++job.retries > 5) finish(job, "no answer");
+      else tickle(job);
     }, 4000);
   }
-  function askNext() {
+  function askNext(job) {
     job.cur = { seq: null, parts: new Map() };
     const b = new Uint8Array(5);
     b[0] = 1;
@@ -81,15 +83,16 @@ const slog = (() => {
     req(job.link, [...b]).catch(() => {});
   }
   function onFrame(link, dv) {
-    if (!job || link !== job.link || dv.byteLength < 7) return;
+    const job = jobs.get(link);
+    if (!job || dv.byteLength < 7) return;
     job.retries = 0;
-    tickle();
+    tickle(job);
     const k = dv.getUint8(6);
     if (k === 0 && !job.info) {
       job.info = { epoch: dv.getUint32(7, true), lo: dv.getUint32(11, true), hi: dv.getUint32(15, true), used: dv.getUint16(19, true), size: dv.getUint32(21, true) };
-      if (!job.info.used) return finish("the log is empty");
-      status(`0 of ${job.info.used} sectors`);
-      askNext();
+      if (!job.info.used) return finish(job, "the log is empty");
+      status(job, `0 of ${job.info.used} sectors`);
+      askNext(job);
     } else if (k === 1 && job.cur) {
       const seq = dv.getUint32(7, true), off = dv.getUint16(11, true);
       if (job.cur.seq === null) job.cur.seq = seq;
@@ -99,19 +102,18 @@ const slog = (() => {
       const s = new Uint8Array(len);
       let have = 0;
       for (const [off, p] of job.cur.parts) { s.set(p.subarray(0, Math.max(0, len - off)), off); have += p.length; }
-      if (have < len) { askNext(); return; }  // (a frame went missing: the same sector again)
+      if (have < len) { askNext(job); return; }  // (a frame went missing: the same sector again)
       job.sectors.push(s);
       job.after = seq;
       const kb = job.sectors.reduce((a, x) => a + x.length, 0) / 1024, secs = (performance.now() - job.t0) / 1000;
-      status(`${job.sectors.length} of ${job.info.used} sectors, ${kb.toFixed(0)} KB, ${(kb / secs).toFixed(1)} KB/s`);
-      askNext();
+      status(job, `${job.sectors.length} of ${job.info.used} sectors, ${kb.toFixed(0)} KB, ${(kb / secs).toFixed(1)} KB/s`);
+      askNext(job);
     } else if (k === 3) {
-      finish(null);
+      finish(job, null);
     }
   }
-  function finish(err) {
-    const j = job;
-    job = null;
+  function finish(j, err) {
+    if (jobs.get(j.link) === j) jobs.delete(j.link);
     clearTimeout(j.timer);
     j.link.fast("slog", false);
     const st = j.b.el.querySelector(".slog-st");

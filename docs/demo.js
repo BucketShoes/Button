@@ -631,6 +631,15 @@
     setInterval(() => {
       if (!device.gatt.connected) return;
       const now = performance.now();
+      const send = (type, parts) => {
+        const [f, dv] = frame(type, parts.reduce((n, p) => n + p.length, 0));
+        dv.setUint32(2, netMs() >>> 0, true);
+        let o = 6;
+        for (const p of parts) { f.set(p, o); o += p.length; }
+        net.notify(f);
+      };
+      // Answers to what the page asked on this link (a real button answers on any page link, active or not).
+      while (namesQ.length) { const q = namesQ.shift(); send(q.type, [q.bytes]); }
       if (active && evReady) {
         const evs = evItems(238);
         if (evs.length) {
@@ -644,14 +653,6 @@
           }
           net.notify(f);
         }
-        const send = (type, parts) => {
-          const [f, dv] = frame(type, parts.reduce((n, p) => n + p.length, 0));
-          dv.setUint32(2, netMs() >>> 0, true);
-          let o = 6;
-          for (const p of parts) { f.set(p, o); o += p.length; }
-          net.notify(f);
-        };
-        while (namesQ.length) { const q = namesQ.shift(); send(q.type, [q.bytes]); }
         let parts = [], n = 0;
         for (const q of scanQ) {
           if (q.n <= scanAt) continue;
