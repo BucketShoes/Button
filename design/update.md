@@ -23,17 +23,30 @@ button only has the loader. What can go wrong:
 | The link goes, or power goes, part way | the loader starts every time until an image is written whole |
 | The new firmware crashes within its trial | the loader starts, and takes another image |
 | The new firmware runs 10 s but its Bluetooth or page command is broken | it needs a USB flash |
-| Nobody connects to the loader for 3 min | it starts the app, if there's a whole one (one that crashed in its trial gets another trial) |
+| Nobody connects to the loader for 2 min | it starts the app if there's a good one, else it switches off |
 
-A button with no whole app and nobody connecting, on a battery, deep-sleeps after those 3 min; a lid press or USB
-appearing starts the loader again. The loader reads the battery once, before its radio starts: under 3.5 V without USB,
-or under 3.3 V at all, it doesn't start the radio, but goes to the app (which looks after a low battery), or without one
-sleeps (under 3.3 V, until USB appears, and on USB it looks every 15 min). The app refuses to go into the loader at a
-low battery without USB, or a dead one. On USB without an app it goes on waiting, starting again every 3 min to read the
-battery, as USB power being there doesn't mean it's enough. Boards that can't sense USB or their battery stay in the
-loader, awake, until they have an app.
+The page drives it all, and only sends a button into the loader once it has a file that fits it: restart into the
+loader, write as soon as the loader is connected (the browser asks for the device a second time), and the loader starts
+the new app. If the link drops while writing, the page reconnects by itself for a minute and starts the image again.
 
-The status LED blinks in the loader (b43's red one inside the case, the XIAO's user LED): slowly while waiting, fast
+So nobody has to look after a button in the loader. Left alone for 2 min it's back to normal, or, part written, off
+(deep sleep). A lid press or USB appearing starts the loader again for another 2 min. An app that was reset during its
+trial counts as not good here, or the two could go round and round until the cell is flat.
+
+**Without the page:** the displays say "bLE" "OtA" in the loader. Holding the lid (or BOOT) for 3 s leaves it at once:
+"APP" and it starts the app, also one that was reset during its trial, or "oFF" and it switches off when there's no
+whole one. It acts when the lid is let go.
+
+**Battery:** read before the radio starts, then every 10 s, also while writing. Under 3.5 V without USB, or under 3.3 V
+at all, the radio isn't started: it goes to the app (which looks after a low battery), or without one says "bAtt" "Lo"
+and sleeps. Under 3.3 V three times running while it's on, the same. From a dead cell only USB appearing wakes it, and
+on USB it looks every 15 min, as USB power being there doesn't mean it's enough. The app refuses to go into the loader
+at a low battery without USB, or a dead one.
+
+Boards with no lid to wake them (the XIAO, the DevKits) can't switch off: they stay in the loader, awake, until they
+have an app. Holding BOOT for 3 s starts it.
+
+The status LED blinks in the loader too (b43's red one inside the case, the XIAO's user LED): slowly while waiting, fast
 while connected.
 
 ## What's kept

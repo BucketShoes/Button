@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 # The version: the last commit that touched the loader (or what it shares with the app), "-dirty" with changes since.
-set(LOADER_FILES . ../src/board.h ../src/board.c ../src/sense.h ../src/sense.c ../src/update_desc.h ../src/Kconfig.projbuild)
+set(LOADER_FILES . ../src/board.h ../src/board.c ../src/sense.h ../src/sense.c ../src/display.h ../src/display.c ../src/update_desc.h ../src/Kconfig.projbuild)
 execute_process(COMMAND git log -1 --format=%h --abbrev=10 -- ${LOADER_FILES}
                 WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
                 OUTPUT_VARIABLE GIT_VER OUTPUT_STRIP_TRAILING_WHITESPACE)

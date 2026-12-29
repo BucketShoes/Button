@@ -20,6 +20,7 @@ const ERR = {
 };
 const WINDOW = 24 * 1024;  // bytes sent past what the loader has written (its buffer is 40 KB)
 const STALL_MS = 2000;     // nothing taken for this long: ask where it is and go on from there
+const RECONNECT_MS = 60000;  // the link lost while writing: tried again for this long (the loader waits 2 min)
 const CHIP_C6 = 13;
 
 const $ = id => document.getElementById(id);
@@ -33,6 +34,7 @@ let file = null;    // { name, bytes, board, version, elf }
 let link = null;    // { device, kind: "app" | "loader", ... }
 let appDevice = null;  // the button as its app, to look at again once it's updated
 let expect = null;  // the id of the loader to look for, after the app was asked to restart into it
+let sending = false;  // the app was asked to restart to be given the file: write it once its loader is connected
 let busy = false, stopping = false;
 
 function say(id, msg, cls = "") {
@@ -155,8 +157,8 @@ async function connect(options) {
         device.gatt.disconnect();
         throw e;
       }
-      if (link.kind === "app") { appDevice = device; expect = null; }
-      else if (expect !== link.id) { appDevice = null; expect = link.id; }  // (another button's loader)
+      if (link.kind === "app") { appDevice = device; expect = null; sending = false; }
+      else if (expect !== link.id) { appDevice = null; expect = link.id; sending = false; }  // (another button's loader)
       say("dev-msg");
     }
   } catch (e) {
@@ -164,6 +166,7 @@ async function connect(options) {
   }
   busy = false;
   render();
+  if (sending && link?.kind === "loader" && !$("write").disabled) write();
 }
 
 const BOTH = [APP.svc, LDR.svc];
@@ -188,7 +191,8 @@ $("to-loader").onclick = async () => {
       say("dev-msg", "It didn't restart. It refuses on a low battery: charge it, or plug in USB, and try again.", "bad");
     } else {
       expect = l.id || null;
-      say("dev-msg", expect ? `It's now in the list as "Update ${expect}".` : 'It\'s now in the list as "Update …": connect to that.', "ok");
+      sending = true;
+      say("dev-msg", expect ? `Connect to "Update ${expect}" and the file is written.` : 'It\'s now in the list as "Update …": connect to that.', "ok");
     }
   } catch (e) {
     say("dev-msg", `That didn't work: ${e.message}`, "bad");
@@ -282,6 +286,21 @@ async function send(l, bytes) {
   }
 }
 
+// The loader again after the link went: the same device, so no choosing. Null if it doesn't come back in time.
+async function reconnect(device) {
+  for (const until = Date.now() + RECONNECT_MS; Date.now() < until && !stopping;) {
+    say("up-msg", "The connection went. Trying to get it back…", "warn");
+    await sleep(2000);
+    try {
+      const l = await Promise.race([open(device), sleep(15000).then(() => { throw new Error("no answer"); })]);
+      if (l.kind === "loader") return l;
+      device.gatt.disconnect();
+      return null;
+    } catch { device.gatt.disconnect(); }
+  }
+  return null;
+}
+
 // The button as its app again, running what was sent.
 async function verify(sent) {
   if (!appDevice) {
@@ -304,21 +323,34 @@ async function verify(sent) {
   say("up-msg", `Written and checked, but the button hasn't come back yet. If it shows up as "Update ${expect || "…"}", the new firmware didn't start properly.`, "warn");
 }
 
-$("write").onclick = async () => {
+async function write() {
   if (busy || !file || !link || link.kind !== "loader") return;
   busy = true;
+  sending = false;
   stopping = false;
   render();
-  const l = link, sent = file;
-  let lock = null;
+  const sent = file;
+  let l = link, lock = null;
   $("bar").value = 0;
   $("bar").hidden = false;
   $("stop").hidden = false;
   say("up-msg", "Starting…");
   try {
     lock = await navigator.wakeLock?.request("screen").catch(() => null);
-    await readLoader(l);  // (again: the MTU may have been agreed after connecting)
-    await send(l, sent.bytes);
+    for (;;) {  // (from the start each time: the loader keeps nothing of a try that was cut off)
+      try {
+        await readLoader(l);  // (again: the MTU may have been agreed after connecting)
+        await send(l, sent.bytes);
+        break;
+      } catch (e) {
+        if (link === l || stopping) throw e;
+        if (l.status.written === sent.bytes.length) break;  // (all there: it may have gone to start the app)
+        const again = await reconnect(l.device);
+        if (!again) throw e;
+        l = link = again;
+        render();
+      }
+    }
     $("stop").hidden = true;
     for (let i = 0; i < 30 && link === l; i++) await sleep(100);
     await verify(sent);
@@ -330,7 +362,8 @@ $("write").onclick = async () => {
   $("stop").hidden = true;
   busy = false;
   render();
-};
+}
+$("write").onclick = write;
 $("stop").onclick = () => { stopping = true; };
 
 // ---- what shows ------------------------------------------------------------------------

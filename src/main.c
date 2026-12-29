@@ -4861,6 +4861,7 @@ static void over_wake(bool by_usb)
 // Serial commands on the USB console, for testing without the page. A line "f<0-7>" sets the scan flags
 // (1 scan, 2 report, 4 FTM ranging) as the page's settings would (saved); "u0" lets it light-sleep on USB
 // power, as on a battery (a test: the USB port stops until a restart, e.g. the page's Reboot); "r" restarts;
+// "wipe" erases the timeline and restarts (all of them at once, or they fill each other in again);
 // "n" prints the network time; "j" moves the network time a random 0-30 s on, as a badly kept clock would (an RC
 // timer overnight): how fast does the network agree again? "hw ..." shows or sets the unit's hardware record (board.c).
 // Polled from the game loop, straight from the USB block's receive FIFO (the console has no driver installed
@@ -4909,6 +4910,11 @@ static void serial_cmd_poll(uint32_t now)
         } else if (!strcmp(line, "c")) {
             ESP_LOGW(TAG, "serial: whole event log to every button link again (catch-up load)");
             mesh_replay_all();
+        } else if (!strcmp(line, "wipe")) {
+            // (the others give it their copies again unless they're wiped in the same moment)
+            ESP_LOGW(TAG, "serial: timeline wiped, restarting");
+            tlog_wipe();
+            esp_restart();
         } else if (!strcmp(line, "r")) {
             ESP_LOGW(TAG, "serial: restart");
             esp_restart();
@@ -5402,7 +5408,10 @@ void app_main(void)
             s_loader_at = 0;
             mesh_flush();
             slog_flush();
-            if (update_boot_loader()) esp_restart();
+            if (update_boot_loader()) {
+                periph_power(false);  // (on USB the LEDs would keep their last frame)
+                esp_restart();
+            }
         }
         update_tick(now, s_radio);
         if (s_pwr == PWR_ON) countdown_blips();

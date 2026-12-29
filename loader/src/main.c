@@ -1,13 +1,15 @@
 // The BLE update loader (design/update.md): the factory app. The bootloader starts it when otadata picks no app: the
 // app asked for it (src/update.c blanks otadata), or a new app was reset during its trial, or its image is broken.
 // It takes an app image over BLE from docs/update.html, writes it to the app partition and starts it, on trial.
-// With nobody connected for WAIT_MS it starts the app it has, or, without a good one, sleeps.
+// With nobody connected for WAIT_MS it starts the app it has, or, without a good one, switches off. Holding the lid does
+// the same at once.
 //
 // Two tasks: NimBLE's host task takes what the page writes (chunks go into a stream buffer), and the main task does
 // everything else (the flash, starting the app, sleeping). The fields of s_st are shared, under s_mu.
 #include <stdio.h>
 #include <string.h>
 #include "board.h"
+#include "display.h"
 #include "driver/rtc_io.h"
 #include "esp_private/periph_ctrl.h"
 #include "esp_app_desc.h"
@@ -38,9 +40,11 @@
 
 static const char *TAG = "loader";
 
-#define WAIT_MS      (3 * 60 * 1000)   // nobody connected for this long: on to the app (or asleep)
+#define WAIT_MS      (2 * 60 * 1000)   // nobody connected for this long: on to the app, or off without a good one
 #define CONN_IDLE_MS (5 * 60 * 1000)   // connected, but nothing asked or sent for this long: dropped
 #define DATA_IDLE_MS (20 * 1000)       // an update with no data for this long has failed
+#define HOLD_MS      3000              // the lid (or BOOT) held this long: the same at once
+#define BATT_MS      (10 * 1000)       // between battery readings
 #define BLOCK        4096
 #define RX_BUF       (40 * 1024)       // more than the page's window (docs/update.js: 24 KB past `written`)
 #define BATT_LOW_MV  3500              // as the app's levels (src/main.c)
@@ -233,8 +237,9 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         s_conn = ev->connect.conn_handle;
         ESP_LOGI(TAG, "connected");
         ble_gap_set_data_len(ev->connect.conn_handle, 251, 2120);
-        ble_gap_set_prefered_le_phy(ev->connect.conn_handle, BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK,
-                                    BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK, 0);
+        // 2M alone: offered 1M as well, the other end may keep to it. One without 2M stays on 1M.
+        int rc = ble_gap_set_prefered_le_phy(ev->connect.conn_handle, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
+        if (rc) ESP_LOGW(TAG, "asking for 2M: %d", rc);
         // 7.5-15 ms, and a 5 s supervision timeout: the phone is next to it.
         struct ble_gap_upd_params p = {.itvl_min = 6, .itvl_max = 12, .supervision_timeout = 500};
         ble_gap_update_params(ev->connect.conn_handle, &p);
@@ -253,7 +258,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         ESP_LOGI(TAG, "mtu %d", ev->mtu.value);
         break;
     case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
-        ESP_LOGI(TAG, "phy tx %d rx %d", ev->phy_updated.tx_phy, ev->phy_updated.rx_phy);
+        ESP_LOGI(TAG, "phy tx %d rx %d (status %d)", ev->phy_updated.tx_phy, ev->phy_updated.rx_phy, ev->phy_updated.status);
         break;
     default:
         break;
@@ -498,14 +503,19 @@ static void pins_init(void)
     gpio_set_drive_capability(PIN_PWR_EN, GPIO_DRIVE_CAP_0);
     gpio_set_level(PIN_PWR_EN, 0);
 #endif
+    const gpio_num_t sw[4] = {PIN_FACE1, PIN_FACE2, PIN_FACE3, PIN_BOOT};
+    for (int i = 0; i < 4; i++) {
+        if (sw[i] < 0) continue;
+        gpio_config_t in = {.pin_bit_mask = 1ULL << sw[i], .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+        gpio_config(&in);
+    }
 }
 
-// The cell's voltage (mV), SENSE_ERR on a board that can't read it. b43's divider is on VSYS, so PWR_EN goes on for
-// the reading, raised slowly (through the pull-up first) for the reasons above pwr_en_write in src/main.c. Before the
-// radio starts.
-static int battery_mv(void)
+// PWR_EN on: the displays, and VSYS's divider. Raised slowly (through the pull-up first) for the reasons above
+// pwr_en_write in src/main.c. Before the radio starts, and left on until the end.
+static void rails_on(void)
 {
-#if BOARD_HAS_VSYS_SENSE
+#if BOARD_HAS_PWR_EN
     gpio_set_direction(PIN_PWR_EN, GPIO_MODE_INPUT);
     gpio_pullup_en(PIN_PWR_EN);
     gpio_set_level(PIN_PWR_EN, 1);
@@ -513,23 +523,49 @@ static int battery_mv(void)
     gpio_set_direction(PIN_PWR_EN, GPIO_MODE_OUTPUT);
     gpio_pullup_dis(PIN_PWR_EN);
     vTaskDelay(pdMS_TO_TICKS(50));
-    int mv = sense_vsys_mv_n(256);
-    gpio_set_level(PIN_PWR_EN, 0);
-    return mv;
+#endif
+    display_init();
+}
+
+// The displays, top and bottom: up to 4 letters each.
+static void show(const char *top, const char *bottom)
+{
+    uint8_t seg[4];
+    display_text(seg, top);
+    display_set(0, seg, 2);
+    display_text(seg, bottom);
+    display_set(1, seg, 2);
+}
+
+// The cell's voltage (mV) with the rails on, SENSE_ERR on a board that can't read it.
+static int battery_mv(int samples)
+{
+#if BOARD_HAS_VSYS_SENSE
+    return sense_vsys_mv_n(samples);
 #else
     return SENSE_ERR;
 #endif
 }
 
-// Deep sleep, with no app to start. Wakes (into the loader again) on a lid press or USB appearing; on a dead battery
+// The lid or BOOT, held down now.
+static bool pressed(void)
+{
+    const gpio_num_t pin[4] = {PIN_FACE1, PIN_FACE2, PIN_FACE3, PIN_BOOT};
+    for (int i = 0; i < 4; i++)
+        if (pin[i] >= 0 && !gpio_get_level(pin[i])) return true;
+    return false;
+}
+
+// Off: deep sleep, with no app to start. Wakes (into the loader again) on a lid press or USB appearing; on a dead battery
 // only on USB appearing, or if USB is already there, on a timer, to see whether it has charged. The radio must be off.
+#define CAN_SLEEP (BOARD_HAS_VBUS_SENSE && BOARD_LID_WAKES_DEEP)  // (nothing would wake the other boards)
 #define DEAD_USB_MS (15 * 60 * 1000)
 static void sleep_now(bool dead)
 {
 #if BOARD_HAS_VBUS_SENSE && BOARD_LID_WAKES_DEEP
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
     bool usb = sense_vbus_present();
-    ESP_LOGW(TAG, "no app to start: asleep until %s", dead ? "it's charged" : "a lid press or USB");
+    ESP_LOGW(TAG, "off until %s", dead ? "it's charged" : "a lid press or USB");
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
 #if BOARD_HAS_STAT_LED
     gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(0));
@@ -561,11 +597,66 @@ static void sleep_now(bool dead)
     if (lid) esp_sleep_enable_ext1_wakeup_io(lid, ESP_EXT1_WAKEUP_ANY_LOW);
     if (held) esp_sleep_enable_ext1_wakeup_io(held, ESP_EXT1_WAKEUP_ANY_HIGH);
     if (!usb) esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, ESP_EXT1_WAKEUP_ANY_HIGH);
-    else esp_sleep_enable_timer_wakeup((uint64_t)DEAD_USB_MS * 1000);
+    else if (dead) esp_sleep_enable_timer_wakeup((uint64_t)DEAD_USB_MS * 1000);
     esp_deep_sleep_start();
 #else
-    (void)dead;  // (nothing would wake these boards)
+    (void)dead;
 #endif
+}
+
+// Off, from the running loader: says so, and stops the radio first.
+static void go_off(bool dead)
+{
+    if (!CAN_SLEEP) return;
+    if (s_ota_open) esp_ota_abort(s_ota);
+    s_ota_open = false;
+    show(dead ? "bAtt" : "oFF", dead ? "Lo" : "");
+    int conn = s_conn;
+    if (conn >= 0) ble_gap_terminate((uint16_t)conn, BLE_ERR_REM_USER_CONN_TERM);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    nimble_port_stop();
+    nimble_port_deinit();
+    show("", "");
+    sleep_now(dead);
+}
+
+// Out of the loader: into the app if there's a good one, else off. An app that was reset during its trial only when asked
+// for by hand (or on a board that can't switch off), or the two could go round and round until the cell is flat.
+static void leave(bool by_hand, bool dead)
+{
+    if (app_ok() && (by_hand || !s_crashed || !CAN_SLEEP)) start_app();
+    go_off(dead);
+}
+
+// Every pass, whatever else is going on: the lid's hold and the battery.
+static void tend(void)
+{
+    static bool seen_open;  // (a press that woke it isn't a hold)
+    static uint32_t down_at, batt_at;
+    static int low;
+    uint32_t now = now_ms();
+    if (!pressed()) {
+        seen_open = true;
+        down_at = 0;
+    } else if (seen_open && !down_at) {
+        down_at = now | 1;
+    } else if (seen_open && now - down_at >= HOLD_MS) {
+        bool app = app_ok();
+        ESP_LOGW(TAG, "held: %s", app ? "starting the app" : "off");
+        show(app ? "APP" : "oFF", "");
+        for (int i = 0; i < 100 && pressed(); i++) vTaskDelay(pdMS_TO_TICKS(50));  // (let go first, or the app sees a hold)
+        leave(true, false);
+        show("bLE", "OtA");  // (a board that can't switch off)
+        seen_open = false;
+        s_last_ms = now_ms();
+    }
+    if (now - batt_at < BATT_MS) return;
+    batt_at = now;
+    int mv = battery_mv(64);
+    low = mv != SENSE_ERR && mv < BATT_DEAD_MV ? low + 1 : 0;
+    if (low < 3) return;
+    ESP_LOGW(TAG, "battery %d mV: dead", mv);
+    leave(false, true);  // (the app looks after a dead battery itself)
 }
 
 void app_main(void)
@@ -588,7 +679,8 @@ void app_main(void)
     esp_ota_img_states_t ota;
     if (esp_ota_get_state_partition(s_app, &ota) == ESP_OK) s_crashed = ota == ESP_OTA_IMG_ABORTED || ota == ESP_OTA_IMG_INVALID;
     s_st.app_ok = ok;
-    int mv = battery_mv();
+    rails_on();
+    int mv = battery_mv(256);
     bool usb = BOARD_HAS_VBUS_SENSE && sense_vbus_present();
     bool dead = mv != SENSE_ERR && mv < BATT_DEAD_MV;
     bool low = mv != SENSE_ERR && mv < BATT_LOW_MV;
@@ -598,11 +690,16 @@ void app_main(void)
         // Too low to update, or to wait: the app looks after a low battery. Not one that was reset during its trial:
         // that could go round and round, and flatten the cell.
         if (ok && !s_crashed) start_app();
+        show("bAtt", "Lo");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        show("", "");
         sleep_now(dead);
     }
+    show("bLE", "OtA");
     ble_start();
     s_last_ms = now_ms();
     for (;;) {
+        tend();
         lock();
         uint8_t req = s_req, state = s_st.state;
         s_req = REQ_NONE;
@@ -621,20 +718,10 @@ void app_main(void)
             if (s_conn >= 0) {
                 if (idle > CONN_IDLE_MS) ble_gap_terminate((uint16_t)s_conn, BLE_ERR_REM_USER_CONN_TERM);
             } else if (idle > WAIT_MS) {
-                // One reset during its trial gets another: it may only have been switched off then. On a battery
-                // that's low by now, the start above stops it going round.
-                if (app_ok()) start_app();
-                if (BOARD_HAS_VBUS_SENSE && !sense_vbus_present()) {
-                    nimble_port_stop();
-                    nimble_port_deinit();
-                    sleep_now(false);
-                }
-                // On USB it goes on waiting, but USB power there doesn't mean it keeps the cell up: again from the
-                // start, which reads the battery (before the radio) and sleeps if it's dead.
-                if (BOARD_HAS_VSYS_SENSE) esp_restart();
+                leave(false, false);
                 s_last_ms = now_ms();
             }
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
         }
 #if BOARD_HAS_STAT_LED
         gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(now_ms() / (s_conn >= 0 ? 125 : 500) & 1));  // blinks: the loader

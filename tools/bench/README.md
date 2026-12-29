@@ -31,3 +31,5 @@ worktree's build once at its start. Watchers may already be running: check befor
 - A core dump needs the ELF of the firmware that wrote it, named by the start of its ELF hash (in the dump and in
   the flash log). Copy `.pio/build/button/firmware.elf` aside before rebuilding when buttons run it.
 - Flashing a new image, or Defaults, clears the diagnostics: dump first.
+- The timeline can be wiped over USB: the console line `wipe` erases it and restarts the button. Send it to every button
+  in the same moment, or one that still has its copy fills the others in again. Dump first.

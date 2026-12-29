@@ -458,3 +458,10 @@ fail:
     s_part = NULL;
     return 0;
 }
+
+void tlog_wipe(void)
+{
+    if (!s_part) return;
+    esp_partition_erase_range(s_part, 0, (size_t)s_n * SECTOR);
+    s_part = NULL;
+}

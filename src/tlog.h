@@ -35,6 +35,8 @@ typedef struct {
 // Finds the partition, the newest sector and where writing carries on, and the newest record of
 // every origin. Returns the newest time in the log (0: none, or no partition).
 int64_t tlog_init(void);
+// Erases the whole log. Nothing is logged after it until a restart, which starts it again, empty.
+void tlog_wipe(void);
 // Appends a record. Refused (false) if it's not newer than this origin's newest, or if it isn't a
 // snapshot and nothing of this origin can place it.
 bool tlog_add(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n);
