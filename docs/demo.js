@@ -335,7 +335,7 @@
   function hear1(f, bx, by) {
     const mu = -65 + f.lvl - 25 * Math.log10(Math.max(0.5, Math.hypot(f.x - bx, f.y - by, 1)));
     const r = mu + (Math.random() + Math.random() + Math.random() - 1.5) * 6 - (f.body && Math.random() < 0.6 ? Math.random() * 15 : 0);
-    return r < -97 || Math.random() > 0.9 ? null : r;
+    return r < -97 || Math.random() > 0.65 ? null : r;
   }
   // The adverts one node hears from one device in a period: [count, loudest] or null.
   function hear(f, bx, by, cov, ms) {
@@ -452,12 +452,12 @@
     if (mobile) lastMob = now;
     const out = new Map();
     const pair = (a, b) => {
-      // (The longest pair, Bridge and Catapult, often gets no answer.)
-      const miss = Math.min(a, b) === 0xB001 && Math.max(a, b) === 0xB005 && Math.random() < 0.4;
+      // (About a third get no answer, as on real buttons; the longest pair, Bridge and Catapult, more.)
+      const miss = Math.random() < (Math.min(a, b) === 0xB001 && Math.max(a, b) === 0xB005 ? 0.6 : 0.35);
       const cm = miss ? 0xffff : Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
       if (!out.has(a)) out.set(a, []);
       out.get(a).push(...u16(b), ...u16(cm), 6);
-      rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });
+      if (!miss || !rangesKept.has(`${a}>${b}`) || rangesKept.get(`${a}>${b}`).cm === 0xffff) rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });
     };
     if (full) for (let i = 0; i < DEMOS.length; i++) for (let j = i + 1; j < DEMOS.length; j++) pair(DEMOS[i].id, DEMOS[j].id);
     else for (const m of mob) for (const f of fixed) pair(f, m);

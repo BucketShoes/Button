@@ -329,6 +329,7 @@ static void range_put(uint16_t a, uint16_t b, uint16_t cm, uint8_t spread)
         if (s_rng[k].a == a && s_rng[k].b == b) r = &s_rng[k];
         else if ((int32_t)(s_rng[k].at - old->at) < 0 || !s_rng[k].a) old = &s_rng[k];
     }
+    if (r && cm == 0xFFFF && r->cm != 0xFFFF) return;  // no answer (common): the last distance stays, with its age
     if (!r) r = old;
     r->a = a, r->b = b, r->cm = cm, r->spread = spread, r->at = ms_now() | 1;
 }

@@ -16,8 +16,8 @@ const Locate = (() => {
     tailDb: 25,
     sens: -95,     // dBm: where an advert is heard half the time
     sensDb: 4,     // dB: how sharply that falls
-    p0: 0.85,      // an advert's chance of being heard close by (collisions)
-    speed: 2,      // m/s: the spread each second for carried things (players run faster, but rarely for long)
+    p0: 0.65,      // an advert's chance of being heard close by (60-70 % measured at 2 feet: the radio's other work, collisions)
+    speed: 1,      // m/s: the spread each second for carried things: how fast older readings stop counting (design/locating.md)
     slow: 0.2,     // m/s: buttons' own adverts
     cell: 2, margin: 30, maxCells: 100, h: 1,  // grid: cell metres, margin round the nodes, most cells a side; heights
     mobileW: 0.5,  // a mobile node's readings count this much (its own place is uncertain)

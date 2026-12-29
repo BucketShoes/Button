@@ -277,7 +277,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 - **Names request** (phones only): the button sends every device name it knows, its own and those from the others'
   reports, as **names with intervals** frames (15): `u16 origin`, then 9-byte name records (as in a kind 2 item)
   to the end. (Buttons before 2026-12-09 sent **names** frames (10), with 8-byte records.)
-- **Ranges request** (phones only): the button sends every FTM range it has kept (the latest per pair, its own and from
+- **Ranges request** (phones only): the button sends every FTM range it has kept (the latest answered one per pair, or no answer if there's never been one, its own and from
   the others' items), as **ranges** frames: entries of `u16 from, u16 to, u16 cm, u8 spread, u16 age in seconds`.
   before that time (0: from each one's latest snapshot; 1: everything it has), whatever the page said it has. The
   page's one cursor goes back for it, so live events wait behind it. Pages from before 2026-12-17 send it (Get the

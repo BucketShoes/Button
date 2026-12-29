@@ -166,6 +166,23 @@ node that had just heard it, second by second, until its next advert pulled it b
   it jump less there; what does is the spread allowed between readings (the "Spread" setting: at 2 m/s it stepped
   over 5 m in a second 6–17 times in two minutes, at 1 m/s 0–2 times) and showing the patch's middle.
 
+## How long readings count (2026-12-29)
+
+- **What was wrong:** nodes hear 60-70 % of adverts even at 2 feet, for reasons other than signal strength, but the
+  model took 85 % as heard close by, so ordinary misses pushed a device away from nodes it was near. And a spread of
+  2 m/s made a reading a few seconds old count for little.
+- **Now:** 65 % ("Heard close by") and 1 m/s ("Spread"). Both are in the map's "Placing devices"; one changed there
+  earlier stays as it was set.
+- **From a simulation** (iTags every 3.5 s, 6 nodes 20 m apart, median error in m, and steps over 5 m per 1000 s):
+
+  | adverts heard close by | device | 85 %, 2 m/s | 65 %, 1 m/s |
+  |---|---|---|---|
+  | 65 % | still | 13.1, 110 | 7.6, 30 |
+  | 65 % | walking (1.3 m/s) | 9.8, 141 | 7.9, 51 |
+  | 65 % | running (3 m/s) | 12.6, 170 | 9.2, 69 |
+  | 90 % | still | 7.2, 101 | 3.5, 17 |
+  | 90 % | walking | 6.5, 122 | 6.6, 44 |
+
 ## As built (2026-12-09)
 
 All built at once, before any game's logs, so the report size (§1) hasn't been counted against a real game yet.

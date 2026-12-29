@@ -3,7 +3,8 @@
 //  - the origin: a point on the earth that only this phone keeps (design/map.md, "Where the map is"); the nodes
 //    hold their places as cm from it, so nothing in a button, the timeline or a log says where on earth they are;
 //  - places: each node's place event (the latest): free, locked (at a place set from here), or mobile;
-//  - ranges: the latest FTM distance each node measured to each other one (live, and asked for on connecting);
+//  - ranges: the latest FTM distance each node measured to each other one (live, and asked for on connecting), kept
+//    through tries that got no answer (common, even close by) but counting for less with each;
 //  - the layout: springs, one per pair, pulled to the measured distance; locked nodes don't move, free ones
 //    settle slowly (they're mostly stationary), mobile ones follow quickly. Distances alone can't tell a layout
 //    from its mirror image or any turn of it, so it can be flipped and turned by hand, until locked nodes fix it;
@@ -29,7 +30,9 @@ const map = (() => {
   const ls = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
-  const ranges = new Map();  // "a>b" -> {a, b, cm (null: no answer), spread (m), t}
+  const ranges = new Map();  // "a>b" -> {a, b, cm (null: never an answer), spread (m), t (when cm was measured), tried (the last try), fails (tries without an answer since)}
+  const FAIL_W = 0.7, MIN_W = 0.05;  // a range's weight in the layout: this much less for each try since that got no answer, down to
+  const rangeW = r => Math.max(MIN_W, FAIL_W ** r.fails);
   const tries = new Map();   // "a>b" -> the last TRIES sessions heard live from a to b (true: an answer), for Range success
   const TRIES = 20;
   const pos = new Map();     // node id -> {x, y} (the layout, metres)
@@ -58,7 +61,11 @@ const map = (() => {
     return out;
   }
   function putRange(a, b, cm, spread, t) {
-    ranges.set(`${a}>${b}`, { a, b, cm: cm === 0xffff ? null : cm, spread: spread * 0.05, t });
+    const k = `${a}>${b}`, r = ranges.get(k) || { a, b, cm: null, spread: 0, t, tried: t, fails: 0 };
+    ranges.set(k, r);
+    if (cm === 0xffff) { r.fails++; if (r.cm === null) r.t = t; }
+    else { r.cm = cm; r.spread = spread * 0.05; r.t = t; if (t >= r.tried) r.fails = 0; }
+    r.tried = Math.max(r.tried, t);
   }
   // A range item (scan.h, SCAN_KIND_RANGES) in a scan frame: u16 node, u16 cm, u8 spread (5 cm), from the origin.
   function onRangeItem(origin, dv, o, end, age) {
@@ -77,8 +84,9 @@ const map = (() => {
     const now = performance.now();
     for (let p = 6; p + 9 <= dv.byteLength; p += 9) {
       const a = dv.getUint16(p, true), b = dv.getUint16(p + 2, true), t = now - dv.getUint16(p + 7, true) * 1000;
-      const had = ranges.get(`${a}>${b}`);
-      if (!had || had.t < t) putRange(a, b, dv.getUint16(p + 4, true), dv.getUint8(p + 6), t);
+      const had = ranges.get(`${a}>${b}`), cm = dv.getUint16(p + 4, true);
+      // (The age is in whole seconds: one within 1.5 s of a try already here is that try.)
+      if (!had || had.tried + 1500 < t || (had.cm === null && cm !== 0xffff)) putRange(a, b, cm, dv.getUint8(p + 6), t);
     }
   }
   function askRanges(link) {
@@ -152,7 +160,7 @@ const map = (() => {
       setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, places()));
     } catch (e) { alert("No location: " + e.message); }
   }
-  // Pairs with a measured distance (both ways averaged), metres.
+  // Pairs with a measured distance (both ways averaged, by weight), metres; w: the weight of the better way.
   function edges(ids, pl) {
     const now = performance.now(), have = new Set(ids), by = new Map();
     for (const r of ranges.values()) {
@@ -160,8 +168,9 @@ const map = (() => {
       const mobile = [r.a, r.b].some(id => (pl.get(id) || {}).mode === PLACE_MOBILE);
       if (now - r.t > (mobile ? MOBILE_FRESH_MS : RANGE_FRESH_MS)) continue;
       const k = r.a < r.b ? `${r.a}-${r.b}` : `${r.b}-${r.a}`;
-      const e = by.get(k) || { i: Math.min(r.a, r.b), j: Math.max(r.a, r.b), sum: 0, n: 0, spread: 0 };
-      e.sum += r.cm / 100; e.n++; e.spread = Math.max(e.spread, r.spread);
+      const e = by.get(k) || { i: Math.min(r.a, r.b), j: Math.max(r.a, r.b), sum: 0, n: 0, spread: 0, w: 0, fails: Infinity };
+      const w = rangeW(r);
+      e.sum += w * r.cm / 100; e.n += w; e.w = Math.max(e.w, w); e.fails = Math.min(e.fails, r.fails); e.spread = Math.max(e.spread, r.spread);
       by.set(k, e);
     }
     const off = ftmOff;
@@ -226,9 +235,9 @@ const map = (() => {
     for (const [id, q] of best.out) p.set(id, q);
   }
   function stress(es) {
-    let e = 0;
-    for (const r of es) { const a = sol.get(r.i), b = sol.get(r.j); e += Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - r.d); }
-    return es.length ? e / es.length : 0;
+    let e = 0, n = 0;
+    for (const r of es) { const a = sol.get(r.i), b = sol.get(r.j); e += r.w * Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - r.d); n += r.w; }
+    return n ? e / n : 0;
   }
   function solve(ids, pl, es) {
     const lockAt = new Map();
@@ -284,7 +293,7 @@ const map = (() => {
         const p = sol.get(id);
         let x = 0, y = 0, ws = 0;
         for (const [o, e] of nb.get(id)) {
-          const q = sol.get(o), dx = p.x - q.x, dy = p.y - q.y, len = Math.hypot(dx, dy) || 0.01, w = 1 / (1 + e.spread * e.spread);
+          const q = sol.get(o), dx = p.x - q.x, dy = p.y - q.y, len = Math.hypot(dx, dy) || 0.01, w = e.w / (1 + e.spread * e.spread);
           x += w * (q.x + e.d * dx / len); y += w * (q.y + e.d * dy / len); ws += w;
         }
         sol.set(id, { x: x / ws, y: y / ws });
@@ -751,7 +760,7 @@ const map = (() => {
     }
     return es.map(e => {
       const m = far(e.i, e.j), a = Math.abs(e.d - m);
-      const l = { i: e.i, j: e.j, title: `${pair(e.i, e.j)}: ${e.d.toFixed(1)} m measured, ${m.toFixed(1)} m is what fits` };
+      const l = { i: e.i, j: e.j, title: `${pair(e.i, e.j)}: ${e.d.toFixed(1)} m measured, ${m.toFixed(1)} m is what fits${e.fails ? ` (no answer to the last ${e.fails > 1 ? `${e.fails} tries` : "try"} since, so it counts for less)` : ""}` };
       if (linkMode === "dist") return { ...l, col: a < 1 ? GOOD : a < 3 ? FAIR : POOR, label: `${e.d.toFixed(1)} m${a < 1 ? "" : `, fits ${m.toFixed(1)}`}` };
       return { ...l, cls: a > 3 ? " bad" : "" };
     });
@@ -830,8 +839,8 @@ const map = (() => {
     }
     if (sel === null) { box.innerHTML = '<span class="note">Tap a node for its place. Drag one to move it: the layout carries on from there.</span>'; return; }
     const b = buttons.get(sel), q = pl.get(sel) || { mode: PLACE_FREE, flags: 0 };
-    const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.t - a.t).slice(0, 8)
-      .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m"}`; });
+    const rs = [...ranges.values()].filter(r => r.a === sel || r.b === sel).sort((a, c) => c.tried - a.tried).slice(0, 8)
+      .map(r => { const o = r.a === sel ? r.b : r.a, ob = buttons.get(o); return `${escHtml(ob ? ob.label() : hex4(o))} ${r.cm === null ? "no answer" : (r.cm / 100).toFixed(1) + " m" + (r.fails ? ` (${r.fails} missed since)` : "")}`; });
     const key = `${q.mode}|${ftmOff(sel)}|${sel}|${rs.join()}`;
     if (box.dataset.key === key) return;
     box.dataset.key = key;
