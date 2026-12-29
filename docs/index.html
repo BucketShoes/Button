@@ -1711,12 +1711,15 @@ const TL = (() => {
 })();
 
 // ---- which buttons are there now --------------------------------------------------------
-// The buttons this page links to directly, and from there every button in a reachable one's latest neighbour
-// list (each logs its links whenever they change). The others are shown as not heard from.
+// The node on the active link, and from there every node in a reachable one's latest neighbour list (each logs its
+// links whenever they change): the network the page's events come from. The others are shown as not heard from,
+// a node this page has a direct link to as well (its link is passive: the node sends no events on it, so what the
+// page shows of it is only as new as the network's last word, while it's out of the network).
 const reach = {
   set: new Set(),
   update() {
-    const s = new Set(net.up().map(l => l.nodeId).filter(id => id !== null)), todo = [...s];
+    const a = net.active && net.active.up ? net.active.nodeId : null;
+    const s = new Set(a !== null ? [a] : []), todo = [...s];
     while (todo.length) {
       const r = timeline.replays.get(todo.pop());
       for (const nb of (r && r.status ? r.status.neighbours : [])) if (!s.has(nb.id)) { s.add(nb.id); todo.push(nb.id); }
@@ -2386,7 +2389,7 @@ class Btn {
     const r = this.row, s = this.state, c = this.cfg, live = !!(this.live() && c);
     $(r, ".n").textContent = this.label();
     const b = $(r, ".b");
-    b.textContent = !net.up().length ? "not connected" : !s || !c ? "waiting…" : !live ? "not heard from"
+    b.textContent = !net.up().length ? "not connected" : !s || !c ? "waiting…" : !live ? (this.link() ? "direct link, not in the network" : "not heard from")
       : s.power === 2 ? "off" + (s.usb ? " ⚡" : "") + (s.battMv ? ` ${s.batt}%` : "")
       : s.power === 3 ? "auto-off" + (s.usb ? " ⚡" : "") + (s.battMv ? ` ${s.batt}%` : "") + (s.gamePaused ? " ⏸" : "")
       : (s.usb ? "⚡" : "") + battIcon(s) + `${s.batt}%` + (s.power === 1 ? " peek" : "") + (s.gamePaused ? " ⏸" : "");
