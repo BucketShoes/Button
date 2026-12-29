@@ -31,7 +31,7 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
   failover. It replaced the advert-only mesh first planned here, and 802.15.4 wasn't needed.
 - **Sounds:** an FM synth with a medieval set (the default) and a sci-fi set; a PC renderer
   (`tools/render_sounds.c`) to listen to them. See `design/audio.md`.
-- **Power lifecycle** (see `design/power-lifecycle.md` and the "Power" section of `design/user-guide.md`):
+- **Power lifecycle** (see `design/power-lifecycle.md`):
   - states: on, auto-off (dark, still in the game and network), peek, off (legacy adverts every 2–2.5 s, phones
     only), and deep sleeps for shipping, low, dead and overdischarge; the game state kept across all of them;
   - battery levels from an open-circuit-voltage estimate (not instantaneous readings): low < 3.5 V, dead
@@ -352,7 +352,7 @@ more persistent battery level behaviours - like a hysteresis, but use modes, mor
 add usb voltage optional to battery graph (light/dark in each color; and also make colors more consistent/persistent)
 legacy connections for network - able to spread a connection and an awaken through each other, and establish through legacy (allowing much less frequent coded adverts, and rarely needing a scan. only lonely buttons coded scan often, everyone else very rare - on startup, and once a minute. but still advertise, other buttons can connect in)
 
-voices for more actions, not just music/sounds. clearer menu navigation (maybe 4 taps to menu, and everything else 4tap-and-hold. e.g. need a way for simultaneous hold at 2 buttons to avoid resetting the nodes)
+voices for more actions, not just music/sounds. maybe a "let go" / warning / "pausing" while a press that can't capture is held on: nothing sounds or fills then on purpose, but players think it didn't work and keep re-pressing (pausing a line may not make sense anyway). clearer menu navigation (maybe 4 taps to menu, and everything else 4tap-and-hold. e.g. need a way for simultaneous hold at 2 buttons to avoid resetting the nodes)
 
 rssi and distances on the map
 an option to display distance to the nearest mobile node onscreen

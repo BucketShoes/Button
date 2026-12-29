@@ -10,6 +10,11 @@ static const char *TAG = "tlog";
 // bytes) up to the first 0xFF length (erased flash). The sector with the highest sequence is the one
 // being written; sequence s is always in sector (s - 1) % n, so an address (sequence * SECTOR +
 // offset) finds its sector, and the oldest is erased and reused when the newest fills.
+//
+// Each sector starts with an index (from 2026-12-29): records of origin 0 (never a node's: readers before it skip
+// them), type INDEX, with every origin known as the sector was opened and the time of its newest record then. So a
+// reader starting at a sector can place every origin's records from there, and where to start giving an origin's
+// records after a time is a binary search over the sectors (tlog_seek), whatever snapshots are remembered.
 #define SECTOR 4096
 #define MAGIC 0x31474C54u  // "TLG1"
 #define SECT_HDR 16
@@ -18,7 +23,11 @@ static const char *TAG = "tlog";
 #define SNAP_T 5           // a snapshot's high 40 bits of time
 #define REC_MAX (REC_HDR + SNAP_T + TLOG_PL_MAX)
 #define LOW 0xFFFFFFLL     // the low 24 bits
-#define SNAPS 8            // snapshots remembered per origin (to start a catch-up from)
+#define SNAPS 8            // snapshots remembered per origin
+#define INDEX 0xFE         // type of an index record: entries of u16 origin, u48 network ms
+#define INDEX_ENT 8
+#define INDEX_PER_REC (TLOG_PL_MAX / INDEX_ENT)
+#define INDEX_MAX ((TLOG_ORIGINS + INDEX_PER_REC - 1) / INDEX_PER_REC * (1 + REC_HDR) + TLOG_ORIGINS * INDEX_ENT)  // bytes
 
 typedef struct {
     uint16_t id;  // 0: empty slot
@@ -50,6 +59,29 @@ static bool sector_hdr(int i, uint32_t *seq)
     return true;
 }
 
+// The index, at the start of a sector just opened.
+static void index_write(void)
+{
+    static uint8_t b[INDEX_MAX];  // (static: the game loop is the only caller, its stack is small)
+    int n = 0, len_at = 0, ents = INDEX_PER_REC;
+    for (int i = 0; i < TLOG_ORIGINS; i++) {
+        if (!s_o[i].id || !s_o[i].newest) continue;
+        if (ents == INDEX_PER_REC) {
+            len_at = n;
+            b[n++] = REC_HDR;
+            memset(b + n, 0, REC_HDR - 1);
+            b[n + REC_HDR - 1] = INDEX;
+            n += REC_HDR;
+            ents = 0;
+        }
+        b[n++] = (uint8_t)s_o[i].id, b[n++] = (uint8_t)(s_o[i].id >> 8);
+        for (int k = 0; k < 6; k++) b[n++] = (uint8_t)(s_o[i].newest >> (8 * k));
+        b[len_at] += INDEX_ENT;
+        ents++;
+    }
+    if (n && esp_partition_write(s_part, (size_t)sector_of(s_seq) * SECTOR + s_off, b, (size_t)n) == ESP_OK) s_off += (uint32_t)n;
+}
+
 static bool sector_open(uint32_t seq)
 {
     int i = sector_of(seq);
@@ -64,6 +96,7 @@ static bool sector_open(uint32_t seq)
     s_seq = seq;
     s_off = SECT_HDR;
     if (seq >= s_first + (uint32_t)s_n) s_first = seq - (uint32_t)s_n + 1;  // (it reused the oldest sector)
+    index_write();
     return true;
 }
 
@@ -132,40 +165,63 @@ uint32_t tlog_latest_snap(int slot, int64_t *t)
     return best;
 }
 
-uint32_t tlog_start(int slot, int64_t after, bool latest)
+// Sector seq's index says every origin's newest record as it was opened is at or before what's asked for (pos, by
+// slot; -1: that origin doesn't matter): so everything asked for is in it or after it. 1 yes, 0 no, -1 it has no index
+// (written before 2026-12-29).
+static int covers(uint32_t seq, const int64_t *pos)
 {
-    if (slot < 0 || slot >= TLOG_ORIGINS || !s_o[slot].id) return 0;
-    const origin_t *o = &s_o[slot];
-    int n = o->n_snap;
-    uint32_t oldest = tlog_oldest(), best = 0, first = 0;
-    int64_t best_t = -1, first_t = 0;
-    for (int k = 0; k < n; k++) {
-        uint32_t a = o->snap[k].addr;
-        int64_t t = o->snap[k].t;
-        if (a < oldest) continue;  // erased since
-        if (!first || t < first_t) first = a, first_t = t;
-        bool fits = after ? t <= after : latest;
-        if (fits && t > best_t) best = a, best_t = t;
+    static uint8_t b[INDEX_MAX + 1];
+    if (esp_partition_read(s_part, (size_t)sector_of(seq) * SECTOR + SECT_HDR, b, sizeof b) != ESP_OK) return -1;
+    if (b[0] == ERASED && seq == s_seq) return 1;  // (nothing in it yet, nor any origin known)
+    bool any = false;
+    for (size_t o = 0; o + 1 + REC_HDR <= sizeof b;) {
+        const uint8_t *r = b + o + 1;
+        uint8_t n = b[o];
+        if (n < REC_HDR || o + 1 + n > sizeof b || r[0] || r[1] || r[5] != INDEX) break;
+        any = true;
+        for (int k = REC_HDR; k + INDEX_ENT <= n; k += INDEX_ENT) {
+            int s = tlog_slot((uint16_t)(r[k] | r[k + 1] << 8));
+            int64_t t = 0;
+            for (int j = 5; j >= 0; j--) t = t << 8 | r[k + 2 + j];
+            if (s >= 0 && pos[s] >= 0 && t > pos[s]) return 0;
+        }
+        o += 1u + n;
     }
-    return best ? best : first;
+    return any ? 1 : -1;
+}
+
+uint32_t tlog_seek(const int64_t *pos)
+{
+    if (!s_part) return 0;
+    // The newest sector that covers it: those before it do too, those after it don't. One with no index counts as
+    // not covering, so a log from before the index is read from its start.
+    uint32_t lo = s_first, hi = s_seq + 1;  // (lo: taken as covering, being all there is; hi: not)
+    while (hi - lo > 1) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int c = covers(mid, pos);
+        if (c < 0) {
+            // No index: older ones have none either, so the answer is this side of it if anything newer covers it.
+            lo = mid;
+            continue;
+        }
+        if (c) lo = mid;
+        else hi = mid;
+    }
+    if (lo > s_first && covers(lo, pos) != 1) lo = s_first;
+    return lo * SECTOR + SECT_HDR;
 }
 
 uint32_t tlog_from(int64_t t)
 {
-    uint32_t oldest = tlog_oldest(), start = UINT32_MAX;
-    if (t <= 0) return oldest;
+    if (t <= 0) return tlog_oldest();
+    static int64_t pos[TLOG_ORIGINS];
+    bool any = false;
     for (int i = 0; i < TLOG_ORIGINS; i++) {
-        const origin_t *o = &s_o[i];
-        if (!o->id || o->newest <= t) continue;  // (nothing of it after t)
-        uint32_t best = 0;
-        int64_t best_t = -1;
-        for (int k = 0; k < o->n_snap; k++)
-            if (o->snap[k].addr >= oldest && o->snap[k].t <= t && o->snap[k].t > best_t)
-                best = o->snap[k].addr, best_t = o->snap[k].t;
-        if (!best) return oldest;  // (its snapshot at or before t isn't among those remembered: from the start)
-        if (best < start) start = best;
+        bool after = s_o[i].id && s_o[i].newest > t;
+        pos[i] = after ? t : -1;
+        any |= after;
     }
-    return start == UINT32_MAX ? tlog_tail() : start;
+    return any ? tlog_seek(pos) : tlog_tail();
 }
 
 // ---- reading ----------------------------------------------------------------------
@@ -230,6 +286,19 @@ static bool read_raw(uint32_t *addr, uint8_t *b, uint8_t *len)
     }
 }
 
+// An index record: where each origin's times had got to, for the records after it.
+static bool take_index(tlog_cur_t *c, const uint8_t *b, uint8_t n)
+{
+    if (b[0] || b[1] || b[5] != INDEX) return false;
+    for (int k = REC_HDR; k + INDEX_ENT <= n; k += INDEX_ENT) {
+        int64_t t = 0;
+        for (int j = 5; j >= 0; j--) t = t << 8 | b[k + 2 + j];
+        int64_t *ctx = cur_ctx(c, (uint16_t)(b[k] | b[k + 1] << 8));
+        if (ctx && t > *ctx) *ctx = t;
+    }
+    return true;
+}
+
 static void decode(const uint8_t *b, uint8_t n, int64_t *ctx, tlog_rec_t *r)
 {
     r->origin = (uint16_t)(b[0] | b[1] << 8);
@@ -238,6 +307,7 @@ static void decode(const uint8_t *b, uint8_t n, int64_t *ctx, tlog_rec_t *r)
     const uint8_t *p = b + REC_HDR;
     int pn = n - REC_HDR;
     r->t = 0;
+    r->prev = ctx ? *ctx : 0;
     if (r->type == TLOG_SNAP && pn >= SNAP_T) {
         int64_t hi = 0;
         for (int k = SNAP_T - 1; k >= 0; k--) hi = hi << 8 | p[k];
@@ -256,7 +326,9 @@ bool tlog_read(tlog_cur_t *c, tlog_rec_t *r)
 {
     if (!s_part) return false;
     uint8_t b[REC_MAX], n;
-    if (!read_raw(&c->addr, b, &n)) return false;
+    do {
+        if (!read_raw(&c->addr, b, &n)) return false;
+    } while (take_index(c, b, n));
     uint16_t origin = (uint16_t)(b[0] | b[1] << 8);
     decode(b, n, cur_ctx(c, origin), r);
     return true;
@@ -286,6 +358,7 @@ bool tlog_add(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8
     memcpy(b + 1 + len, pl, n);
     len += n;
     b[0] = len;
+    if (i < 0) i = slot_add(origin);  // (before a sector's opened: its index is by slot)
     if (s_off + 1 + len > SECTOR && !sector_open(s_seq + 1)) {
         ESP_LOGE(TAG, "can't open the next sector");
         return false;
@@ -294,7 +367,6 @@ bool tlog_add(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8
     // Length and body in one write; a power loss part way is caught by the length checks (mostly).
     if (esp_partition_write(s_part, (size_t)sector_of(s_seq) * SECTOR + s_off, b, 1 + len) != ESP_OK) return false;
     s_off += 1 + len;
-    if (i < 0) i = slot_add(origin);
     note(i, t, type == TLOG_SNAP, addr);
     return true;
 }
@@ -347,9 +419,16 @@ int64_t tlog_init(void)
     int64_t latest = 0;
     uint8_t b[REC_MAX], n;
     uint32_t end = tlog_oldest();
+    bool indexed = false;  // the newest sector has one
     for (;;) {
         if (!read_raw(&c.addr, b, &n)) break;
         if (c.addr / SECTOR == s_seq) end = c.addr;  // (in the newest sector: the tail so far)
+        // (An index places the times of the origins met so far. It adds none: one with no record left here has
+        // nothing to give, and is asked for from the others.)
+        if (take_index(&c, b, n)) {
+            if (c.addr / SECTOR == s_seq) indexed = true;
+            continue;
+        }
         uint16_t origin = (uint16_t)(b[0] | b[1] << 8);
         if (!origin) continue;
         int i = slot_add(origin);
@@ -369,6 +448,7 @@ int64_t tlog_init(void)
     if (s_off < SECTOR &&
         (esp_partition_read(s_part, (size_t)sector_of(s_seq) * SECTOR + s_off, &next, 1) != ESP_OK || next != ERASED))
         s_off = SECTOR;
+    if (!indexed && count) s_off = SECTOR;  // (from a firmware before the index: the next record opens a sector with one)
     ESP_LOGI(TAG, "%d sectors, %lu in use (seq %lu..%lu), %lu records (%lu placed), writing at %lu", s_n,
              (unsigned long)(s_seq - s_first + 1), (unsigned long)s_first, (unsigned long)s_seq, (unsigned long)count,
              (unsigned long)placed, (unsigned long)s_off);

@@ -52,7 +52,7 @@
     };
     const sim = { id: d.id, d, cfg, s, place: { mode: d.mobile ? 2 : 0, flags: 0, x: 0, y: 0 } };
     // Its line (the demo shows it; its holds don't follow the line's rule).
-    const line = { id: 0, type: 0, ends: 0x21, retake: 0, advance: 20, start: 0, members: [], prevMode: cfg.mode };
+    const line = { id: 0, type: 0, ends: 0x21, retake: LINE_RETAKE_S, advance: LINE_ADVANCE_S, start: 0, members: [], prevMode: cfg.mode };
     const gm = () => line.id ? MODE_TEAMS : modeGame(cfg.mode);  // the mode the game runs in (a line: teams-only; the setting stays)
     const timed = () => gm() !== MODE_TEAMS;
     const share = t => { if (gm() === MODE_ONE) s.time[1 - t] = s.time[t]; };  // one timer: one shared clock
@@ -452,7 +452,9 @@
     if (mobile) lastMob = now;
     const out = new Map();
     const pair = (a, b) => {
-      const cm = Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
+      // (The longest pair, Bridge and Catapult, often gets no answer.)
+      const miss = Math.min(a, b) === 0xB001 && Math.max(a, b) === 0xB005 && Math.random() < 0.4;
+      const cm = miss ? 0xffff : Math.round(Math.hypot(POS[a][0] - POS[b][0], POS[a][1] - POS[b][1]) * 100 + (Math.random() - 0.5) * 100);
       if (!out.has(a)) out.set(a, []);
       out.get(a).push(...u16(b), ...u16(cm), 6);
       rangesKept.set(`${a}>${b}`, { a, b, cm, at: now });

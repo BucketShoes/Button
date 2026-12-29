@@ -242,6 +242,15 @@ void synth_play(int slot, const note_t *notes, int n)
     c->active = true;
 }
 
+void synth_play_from(int slot, const note_t *notes, int n, uint32_t ms)
+{
+    int i = 0;
+    while (notes && i < n && ms >= notes[i].ms) ms -= notes[i++].ms;
+    synth_play(slot, notes ? notes + i : NULL, n - i);
+    if (slot < 0 || slot >= SLOT_COUNT || !s_ch[slot].active) return;
+    s_ch[slot].pos = ms * SR / 1000;
+}
+
 void synth_stop_all(void)
 {
     for (int s = 0; s < SLOT_COUNT; s++) s_ch[s].active = false;

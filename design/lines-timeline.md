@@ -32,11 +32,16 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 
 - **Membership:** each button has a line id (0 = independent) and an index. Several lines and independent buttons
   can share a network. A line of one is independent.
+- **Leaving:** a button that goes into another line, or out of any, is taken out of its old one by each button left
+  there, from the leaver's own line event (5 s after, so forming doesn't trip it); the last one left is in no line.
+  Until 2026-12-29 it stayed in their lists: the page showed it in both, and its owner still counted as a neighbour's.
+  The page also shows each button in one line only by itself, whatever the lists say meanwhile (`lines.where`).
 - **Line id:** random (16-bit), so two parts of a split network that join don't collide. Its colour (identity only,
   for the forming flash, "LinE", and the page) is the id mod a palette of 8–16 hues, picked to avoid the team
   colours. Team colours stay as each button has them ("team 1 is team 1").
 - **Per line:** type (tug-of-war or forge-a-path); each end's team (1, 2 or none: none at an end means a finished
-  line can't be taken back from that side); retake time and advance time (both default 30 s).
+  line can't be taken back from that side); retake time and advance time (3 s and 5 s by default, from the page and
+  from forming alike; the page used 0 and 20 s until 2026-12-29).
 - **Rule:** team T can capture node i if T owns a neighbour (an end's team counts as a virtual neighbour beyond it)
   and T doesn't own node i. Forge-a-path: a node once owned isn't captured again (as an infinite retake time).
 - **Lockout:** a node just captured can't be taken back for the retake time; a node that just became the next one
@@ -57,11 +62,21 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 
 - **Hold them together** (a stack pressed at once, or everyone holding): each button sees the others holding in
   their hot items. While two or more hold at once, they flash a shared random colour on a shared beat (network
-  time). The ones whose hold-resets land within ±1 s of each other form a new line, numbered in node-id order;
-  the admins put them on the field by the number each shows.
+  time). The ones whose hold-resets land within ±1 s of each other form a new line (since then by when they were
+  pressed: `event-sync.md`, "Lines"), numbered in node-id order;
+  the admins put them on the field by the number each shows. (Every button has the same events, so any fixed order lets
+  each work out the same numbers by itself. In the order pressed was built and put back the same day, 2026-12-29, by the
+  user's decision: the same buttons keep the same places.)
 - **A hold-reset alone** leaves its line.
-- **On joining:** "LinE" / "1  3" (line 1, 3rd) for 20 s, in the line's colour. A quadruple tap shows it again.
-- **A check of the order:** a sweep down the line, repeated for 20 s.
+- **On joining:** "LinE" / "A  3" (line A, 3rd) for 15 s, in the line's colours. Taps don't end it: the usual way is to
+  stack the buttons and push, so they get tapped by accident. A quadruple tap shows it again, for 2 s.
+- **A check of the order:** a sweep down the line, for the same 15 s.
+- **The line's colours** are split top and bottom: LED1 and the top half of the ring, LED2 and the bottom half, and the
+  page's dots the same way up. While a button is in a line the two centre LEDs are in them instead of the team colours,
+  at the usual centre brightness; at full while "LinE" shows, the ring then a bit brighter than its setting so it can
+  still be seen beside them.
+- **The letters** are in the case that reads best on 7 segments (A b c d E F G h i J L n o P Q r t U Y), on the page
+  too. (The page was first asked to have them always upper case; seen like this, the user liked it better, 2026-12-29.)
 
 ### Page
 
@@ -93,7 +108,8 @@ items replaced.
   when its last one is 30 min old, so its records are never far apart. Snapshots are also written at every start,
   reset, settings change, line change and hold-to-pause, so the page never rebuilds across a mode change.
 - **Catch-up has no time limit:** a sender looks through its own log and sends what's missing, for each origin
-  starting at one of its snapshots. A button's catch-up goes back 64 KB of log at most (size, not time).
+  starting at one of its snapshots. A button's catch-up goes back as far as the other's log does (64 KB at most until
+  2026-12-29).
 - **Hot items were replaced** by snapshots and events (built 2026-12-05), with status, settings, lines and admin
   actions as events too (`design/event-sync.md`).
 - **Events, game state first:** capture, owner set (by an admin), clock set, start, pause, game pause, game
@@ -118,11 +134,14 @@ items replaced.
   records; the audio partition may be cut later for more). A ring of 4 KB sectors; each header has its sequence
   number and the network time it was opened. Record: u8 length, u16 origin, u24 time, u8 type, payload (a
   snapshot: the high 40 bits of its time first). At a start, a scan finds each origin's newest event and its last
-  8 snapshots.
+  8 snapshots. From 2026-12-29 each sector starts with an index (records of origin 0): every origin's newest event time
+  as the sector was opened. So where to start reading for "everything after time T" is a binary search over the 32
+  sectors, at most 6 reads of about 400 bytes (`tlog_seek`), and records can be placed in time from any sector's start.
 - **Event stream** (`src/mesh.c`, "events"): stream 4, ordered per origin. Each link has a cursor in the log and
   sends what it reads that the peer hasn't got; live events are the cursor reaching the end of the log. A new
   event summary frame says what each side has (per origin, the newest event time). For each origin a cursor sends
-  only in sequence: after reading one the peer already has, or from a snapshot. As for state, an origin's events
+  only in sequence: after reading one the peer already has, or from a snapshot, and from 2026-12-29 says which event
+  came before (`event-sync.md`, "Holes"). As for state, an origin's events
   aren't relayed to a button that hears it directly; a button's summary after its links change puts the cursor
   back if it turns out to be missing some.
 - **Events** (`src/main.c`, "timeline"): most come from comparing the game state with what was last logged, so
@@ -153,7 +172,9 @@ items replaced.
   logs it as a snapshot with the cause "rewind", so the timeline shows what really happened and then the rewind.
   It goes anywhere in the log: across a reset it just sets the state back; across a settings change it also puts
   back the mode and the count direction (in the snapshots), keeping the button's other settings as they are now
-  (the log has no settings detail). Refused across a line change (line membership isn't in the log). A button
-  whose state isn't known at that moment is left as it is.
+  (the log has no settings detail); across a line change it puts the lines back as they were. A button
+  whose state isn't known at that moment is left as it is. One not heard for over 2 hours is left out (gone home, or
+  no longer one of these); one heard since then whose settings the page hasn't got is asked about, then put back but for
+  its mode.
 - **Line lockouts are game time:** they count the time the button has been owned by its owner while running, like a
   clock, so they hold while it's stopped or game-paused, and a rewind sets them as it sets the clocks.

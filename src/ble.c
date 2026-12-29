@@ -238,6 +238,16 @@ static conn_t *conn_get(uint16_t h)
     return NULL;
 }
 
+// The connections there are, from their slots. (Until 2026-12-29 counted up and down with the events, but one that fails
+// to establish (0x3E) sends a disconnect with no connect before it: the count fell short, and a button switched off
+// with a page linked took it for alone, and slept through the page's commands for up to an hour.)
+static int conns_used(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_CONN; i++) n += s_conn[i].used;
+    return n;
+}
+
 // Links known to be phones (the stats' phone-free window follows them).
 static int phone_links(void)
 {
@@ -363,6 +373,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         if (ble_hs_mbuf_to_flat(ctxt->om, m.data, sizeof m.data, &len) != 0) return BLE_ATT_ERR_UNLIKELY;
         m.len = (uint8_t)len;
         if (xQueueSend(s_q, &m, 0) != pdTRUE) return BLE_ATT_ERR_INSUFFICIENT_RES;
+        if (s_notify_task) xTaskNotifyGive(s_notify_task);  // (the game loop may be in a long sleep: off)
         return 0;
     }
     return BLE_ATT_ERR_UNLIKELY;
@@ -1149,9 +1160,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             break;
         }
         uint16_t h = ev->connect.conn_handle;
-        s_conns++;
         log_conn(h, "connected");
-        ESP_LOGI(TAG, "%d connected", s_conns);
         struct ble_gap_conn_desc d;
         if (ble_gap_conn_find(h, &d) == 0 && d.role == BLE_GAP_ROLE_MASTER) {
             if (s_connecting) stats_connect(true);
@@ -1164,20 +1173,22 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (s_connecting) ESP_LOGI(TAG, "conn %d: incoming link while our connect is pending", h);
         }
         on_connect(h);
+        s_conns = conns_used();
+        ESP_LOGI(TAG, "%d connected", s_conns);
         advertise();  // stay visible for more centrals while there are free slots
         track_start();
         break;
     }
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t h = ev->disconnect.conn.conn_handle;
-        if (s_conns > 0) s_conns--;
-        ESP_LOGI(TAG, "conn %d disconnected (reason 0x%x, %d left)", h, ev->disconnect.reason, s_conns);
         conn_t *c = conn_get(h);
         if (c) {
             post_ev(BLE_EV_DOWN, h, c->central, NULL);
             c->used = false;
             stats_phones(phone_links());
         }
+        s_conns = conns_used();
+        ESP_LOGI(TAG, "conn %d disconnected (reason 0x%x, %d left)%s", h, ev->disconnect.reason, s_conns, c ? "" : ": it was never up");
         advertise();
         break;
     }

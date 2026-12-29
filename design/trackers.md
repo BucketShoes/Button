@@ -99,7 +99,7 @@ Per button (config version 6, bytes 46–47): scan for devices (on), send them t
 
 ## The page
 
-"Devices heard" in the game panel: one row per address, with each button that hears it, strongest first: its value
+"Devices heard", inside the page's Map section: one row per address, with each button that hears it, strongest first: its value
 in dBm, × for more than one advert a period, and how long ago when that's more than a few seconds. Filter by kind,
 and "Show gone" for devices no button has heard for a minute. Rows come from the reports on the active link; a slot
 the page has no name for shows as `origin#slot` until the names arrive. The demo has iTags, phones (whose addresses

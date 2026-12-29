@@ -34,14 +34,14 @@ network time and a list of nodes every node works out the same way.
   status says it doesn't range keeps its place in the list while it's in it, but nobody calls it. Calling needs its
   SoftAP MAC, from its place event (one per node). In node-id order, this node by its own statuses too. (2026-12-23
   only: place, power and status links, as of 15 s before.)
-- **Radio schedule** (from 2026-12-24; the page's Radio schedule section, `config_t` version 11, 9 and 10 being
+- **Radio schedule** (from 2026-12-24; the page's Radio schedule section, inside Map, `config_t` version 11, 9 and 10 being
   trials of it): one for the whole network. Every node keeps the newest change any node has made (by its network
   time in ms, then node id), adopts it into its own settings when another node's settings event brings it (logged as
   a settings event), and follows it at once. Settings:
   - **FTM ranging:** auto (both ways if the both-ways window is 1600 ms or less, so up to 8 nodes; one way beyond),
     one way, or both ways. One way, windows 2i and 2i + 1 share an order and take the two ways in turn.
-  - **Period:** the network's period, any number of ms (100-60000; default 1000). The tracker scan is made of these,
-    and each is one scan report and one scan-log record on every node, the same stretch of network time on all of
+  - **Tracker period length:** the network's period (how long each lasts, not a spacing), any number of ms
+    (100-60000; default 1000). The tracker scan is made of these, and each is one scan report and one scan-log record on every node, the same stretch of network time on all of
     them, so their RSSIs compare. 3550 ms covers a whole advert interval of a tracker advertising every 3.5 s.
   - **Tracker periods per window:** the tracker scan (BLE, Wi-Fi stopped) before each FTM window, in periods (1-60;
     default 1): e.g. 1 x 3550 ms for a low rate, 8 x 1000 ms for trackers heard in finer steps.
@@ -97,12 +97,14 @@ network time and a list of nodes every node works out the same way.
   ranges only while it has at least one working button link, and after starting (or coming back on) it waits until
   it has 3 links and isn't still searching for more (the Coded scan or a connect attempt), or 60 s.
 - **No Wi-Fi at all before the mesh forms:** the Wi-Fi driver isn't even initialised (`esp_wifi_init`, which ties
-  it into light sleep) until the mesh has 3 links and 1 s more, or 30 s after boot, and not at all while ranging
+  it into light sleep) until the mesh has 3 links and 1 s more, or a link and 30 s after boot, and not at all while ranging
   is switched off in the settings (`wifi_gate` in `mesh.c`; once set up it stays so if ranging is switched off). It
   used to be initialised at radio start and left stopped; both core dumps of 2026-12-10 (059a, 1052) were IDF's
   `vTaskStepTick` assert after an automatic light sleep ran past its wake time, every few seconds after a start, in
   that state (Espressif's advisory AR2024-006 describes resets from Wi-Fi initialised but not started with auto
-  light sleep on the C6, in older IDF versions). Whether this stops them is to be seen on the buttons.
+  light sleep on the C6, in older IDF versions). The same assert was back on 2026-12-27 on 059A, 1052 and 5DFE, 30.5
+  to 31 s after a start, as the driver was set up, so light sleep is now blocked from there until the first window is
+  over.
 - **Each session:** the result (distance, and the spread of the round trips as a guide to trust) goes out at once
   as a range item (`design/ble-protocol.md`, "Frames": scan reports, kind 1), through the same spreading as the
   device reports; a failure goes out too ("no answer"). Every node keeps the latest range per pair, for a page that
@@ -172,6 +174,11 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
 - **Nodes are drawn** in their owner's colour (light grey uncaptured, dark not heard from), with a ring filling
   round one being taken (the target team's colour, as the overview's timers), and Identify in a selected node's
   buttons, to tell which is which on the ground.
+- **Between nodes** (`links` in `docs/map.js`; kept in the browser): what the lines show. Ranges (red when the map has
+  the pair more than 3 m off its measured range), the distance (and, 1 m or more off it, the distance that fits), how many of the last 20
+  ranging tries each way got an answer (only those heard live by this page), the BLE links (signal at each end and
+  PHY, as of each node's latest status), or nothing. Free nodes are laid out from the same ranges, so a range
+  that doesn't fit is one the others contradict; with the nodes locked where they really are, it's the ranging error.
 - **This phone:** a dot, its accuracy and the way it faces (Chrome on Android's absolute orientation, or Safari's
   compass heading after a tap; the GPS course when moving otherwise), whenever the browser already allows the
   location: checked without asking (Permissions API), and followed only while the map is open. Asked for only by
