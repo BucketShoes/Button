@@ -143,9 +143,9 @@ static int info_text(uint16_t conn, char *b, size_t max)
     lock();
     bool ok = s_st.app_ok;
     unlock();
-    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u", BOARD_ENV, s_node, esp_app_get_description()->version,
+    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d", BOARD_ENV, s_node, esp_app_get_description()->version,
                      have && ok ? d.version : "-", !ok ? "none" : s_crashed ? "crashed" : "ok", (unsigned long)s_app->size,
-                     ble_att_mtu(conn));
+                     ble_att_mtu(conn), (int)esp_reset_reason());
     return n < (int)max ? n : (int)max - 1;
 }
 
@@ -686,6 +686,7 @@ void app_main(void)
     bool low = mv != SENSE_ERR && mv < BATT_LOW_MV;
     ESP_LOGI(TAG, "update loader %s, board " BOARD_ENV "; app %s%s, battery %d mV%s", esp_app_get_description()->version,
              ok ? "whole" : "missing or broken", s_crashed ? ", reset during its trial" : "", mv, usb ? ", USB" : "");
+    ESP_LOGI(TAG, "this start's reset reason: %d", (int)esp_reset_reason());
     if (dead || (low && !usb)) {
         // Too low to update, or to wait: the app looks after a low battery. Not one that was reset during its trial:
         // that could go round and round, and flatten the cell.

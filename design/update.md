@@ -97,7 +97,7 @@ network). Characteristic 9's text has the board, the loader's version (`-`: none
 
 | Characteristic | | |
 |---|---|---|
-| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU |
+| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29) |
 | 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app. Read or notified: the status |
 | 0x23 data | write without response | u32 offset, then the bytes there |
 

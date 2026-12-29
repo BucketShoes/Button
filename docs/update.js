@@ -20,6 +20,8 @@ const ERR = {
 };
 const WINDOW = 24 * 1024;  // bytes sent past what the loader has written (its buffer is 40 KB)
 const STALL_MS = 2000;     // nothing taken for this long: ask where it is and go on from there
+// Why the loader started (esp_reset_reason), where that says what ended an app's trial.
+const RESET = { 1: "it lost power", 3: "it restarted itself", 4: "it crashed", 5: "it hung", 6: "it hung", 7: "it hung", 9: "its supply dipped (brown-out)", 11: "USB reset it" };
 const RECONNECT_MS = 60000;  // the link lost while writing: tried again for this long (the loader waits 2 min)
 const CHIP_C6 = 13;
 
@@ -133,6 +135,7 @@ async function readLoader(l) {
   [l.board, l.id, l.loader, l.version, l.app] = t;
   l.room = +t[5];
   l.mtu = +t[6];
+  l.why = RESET[+t[7]];
   l.status = parseStatus(await l.ctl.readValue());
 }
 
@@ -385,7 +388,7 @@ function render() {
   if (!l) facts("dev-info", []);
   else if (loader) {
     facts("dev-info", [["Button", `${l.id}, in its update loader`], ["Board", l.board], ["Loader", l.loader],
-      ["App", !l.status.appOk ? "none: it needs one written" : l.app === "crashed" ? `${l.version}, which restarted before it had run for 10 s` : l.version]]);
+      ["App", !l.status.appOk ? "none: it needs one written" : l.app === "crashed" ? `${l.version}, which reset before it had run for 10 s${l.why ? `: ${l.why}` : ""}` : l.version]]);
   } else {
     facts("dev-info", [["Button", l.device.name || "?"], ["Board", l.board || "not said"], ["Firmware", l.version],
       ["Built", `${l.date} ${l.time}`], ["Loader", canLoad ? l.loader : "none"]]);
