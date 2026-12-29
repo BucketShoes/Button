@@ -2,8 +2,10 @@
 // Each device has a grid of cells over the nodes' area, holding how likely it is to be in each. Each second the
 // grid is spread by how far the device could have moved, then multiplied by every node's evidence for that second:
 //  - heard: its loudest reading (lopsided: a body can take 20 dB away, but nothing makes it much louder) and how
-//    many adverts of those expected (a near node hears most of them);
-//  - not heard while listening: the adverts it should have heard, if it were near, and didn't.
+//    many were heard;
+//  - missed: only what a node reports as missed. A node that says nothing about a device is no news, never a miss: how
+//    often a device advertises changes, and what this page has been told of it can be old, so nothing is worked out
+//    from it here.
 // The same code runs in a worker for the live map and for replaying logs (op "step", op "replay"), or in the page
 // itself where there are no workers.
 "use strict";
@@ -35,7 +37,7 @@ const Locate = (() => {
   function create() {
     let set = { ...DEF };
     let grid = null;  // {x0, y0, nx, ny, cell}
-    const devs = new Map();  // key -> {key, kind, p: Float32Array, t, iv, off, base, heardAt, seen: Map(node -> {t, dbm}), missed: Map(node -> t)}
+    const devs = new Map();  // key -> {key, kind, p: Float32Array, t, off, base, heardAt, seen: Map(node -> {t, dbm}), missed: Map(node -> t)}
     let nodeKey = "", dIdx = new Map(), dN = 0;  // node id -> Uint16Array of distance-table indexes per cell
 
     function setGrid(nodes) {
@@ -117,8 +119,8 @@ const Locate = (() => {
     const mu = (L, d) => L - 10 * set.exp * Math.log10(Math.sqrt(d * d + set.h * set.h));
     const pHit = m => Math.min(1 - 1e-6, Math.max(1e-6, set.p0 / (1 + Math.exp(-(m - set.sens) / set.sensDb))));
     const tab = { a: null };
-    // Multiplies the grid by one node's evidence: heard (dbm, the count code) or not (dbm null), m adverts expected.
-    function apply(dv, node, dbm, k, m, w) {
+    // Multiplies the grid by one node's evidence: heard (dbm; k: the count code), or missed (dbm null; k: how many).
+    function apply(dv, node, dbm, k, w) {
       const idx = dIdx.get(node);
       if (!idx) return;
       if (!tab.a || tab.a.length !== dN) tab.a = new Float32Array(dN);
@@ -128,12 +130,12 @@ const Locate = (() => {
       for (let i = 0; i < dN; i++) {
         const u = mu(L, i * DSTEP), p = pHit(u);
         let v;
-        if (dbm === null) v = m * Math.log(1 - p);
+        if (dbm === null) v = k * Math.log(1 - p);
         else {
-          // How many were heard of those expected, and the loudest given that it was heard at all (its density over
+          // How many were heard, and the loudest given that it was heard at all (its density over
           // the chance of being above the receiver's limit: otherwise being heard would count twice).
-          const kh = COUNT[k] || 1, mm = m === null ? kh : Math.max(m, kh);
-          v = logRssi(dbm - u - set.sigma * (PEAK[k] || 0)) - Math.log(p / set.p0) + kh * Math.log(p) + (mm - kh) * Math.log(1 - p);
+          const kh = COUNT[k] || 1;
+          v = logRssi(dbm - u - set.sigma * (PEAK[k] || 0)) - Math.log(p / set.p0) + kh * Math.log(p);
         }
         lr[i] = v * w;
         if (lr[i] > top) top = lr[i];
@@ -172,7 +174,7 @@ const Locate = (() => {
       }
       const out = {
         key: dv.key, kind: dv.kind, x: lx / lw, y: ly / lw,
-        mx, my, xx, xy, yy, r50: Math.sqrt(n50 * cell * cell / Math.PI), sd: Math.sqrt(xx + yy), off: dv.base + dv.off, iv: dv.iv,
+        mx, my, xx, xy, yy, r50: Math.sqrt(n50 * cell * cell / Math.PI), sd: Math.sqrt(xx + yy), off: dv.base + dv.off,
       };
       out.comps = comps(p, t50);
       // Shown at the middle of its main patch (steadier than the single likeliest cell, which can hop about inside
@@ -226,13 +228,14 @@ const Locate = (() => {
     }
 
     // One second (or dt): nodes [{id, x, y, mobile}], obs [{node, cov (0-1, null: not known), period (s), heard:
-    // [[key, dbm, count code, interval ms (0: not known), kind]]}], track [{key, kind, level}] (devices to keep,
+    // [[key, dbm, count code, interval ms (not used), kind]], miss: [[key, adverts missed]]}], track [{key, kind, level}] (devices to keep,
     // with their sack level; others heard are added), sel (a key: its grid comes back too), truth (key -> {x, y}).
     function step(m) {
       if (m.set) set = { ...DEF, ...m.set };
       if (!setGrid(m.nodes || [])) return { devs: [], grid: null };
       const t = m.t, dt = Math.max(0.1, Math.min(10, m.dt || 1));
-      const byNode = new Map(), mob = new Set((m.nodes || []).filter(n => n.mobile).map(n => n.id));
+      // Every report, in the order it came: a node often has more than one in a step (they bunch up on a slow link).
+      const reps = [], mob = new Set((m.nodes || []).filter(n => n.mobile).map(n => n.id));
       const want = new Map((m.track || []).map(d => [d.key, d]));
       for (const o of m.obs || []) {
         const h = new Map(), mm = new Map((o.miss || []).map(e => [e[0], e]));
@@ -243,71 +246,53 @@ const Locate = (() => {
           if (!dv) {
             // (A button's own advert: its node id is the address's last two bytes, and it never hears itself.)
             const self = e[4] === 2 ? parseInt(e[0].slice(12, 14) + e[0].slice(15), 16) : null;
-            devs.set(e[0], dv = { key: e[0], kind: e[4] || 0, self, p: resample(null, null, grid), t, iv: 0, off: 0, base: 0, heardAt: t, seen: new Map(), missed: new Map(), quiet: new Map(), ivBy: new Map(), lastBy: new Map() });
+            devs.set(e[0], dv = { key: e[0], kind: e[4] || 0, self, p: resample(null, null, grid), t, off: 0, base: 0, heardAt: t, seen: new Map(), missed: new Map(), quiet: new Map() });
           }
           dv.heardAt = t;
-          if (e[3]) dv.ivBy.set(o.node, e[3]);
         }
-        byNode.set(o.node, { o, h, mm });
+        reps.push([o.node, h, mm]);
       }
       for (const [k, d] of want) { const dv = devs.get(k); if (dv) dv.base = d.level || 0; }
       const out = [];
       for (const dv of devs.values()) {
         if (t - dv.heardAt > 120000 || (m.only && !want.has(dv.key))) { devs.delete(dv.key); continue; }
-        // The interval: the shortest any node has (a node that misses many adverts sees longer gaps).
-        dv.iv = dv.ivBy.size ? Math.min(...dv.ivBy.values()) : 0;
         blur(dv.p, (dv.kind === 2 ? set.slow : set.speed) * dt);
-        let heardBy = 0;
-        for (const [node, { o, h, mm }] of byNode) {
+        const heard = new Set();
+        for (const [node, h, mm] of reps) {
           if (!dIdx.has(node) || node === dv.self) continue;
           const w = mob.has(node) ? set.mobileW : 1, e = h.get(dv.key);
-          // A node that says hits and misses (o.explicit) and has heard this device lately has its timing: its
-          // misses are the adverts that were due while it was listening, and no entry is no news (nothing due, or it
-          // wasn't listening). Otherwise (an older node, or one that hasn't heard it), not hearing it is a share of
-          // the adverts expected in the time it was listening.
-          const timed = o.explicit && dv.lastBy.has(node) && t - dv.lastBy.get(node) < 60000;
-          const exp = o.cov === null || !dv.iv ? null : o.cov * o.period * 1000 / dv.iv;
-          // Misses are common for reasons other than distance: none count until there have been missN of them (reported,
-          // or expected) and missS seconds since this node last heard it (or was first asked).
-          const missed = m => {
+          if (e) {
+            dv.quiet.set(node, { n: 0, t });
+            apply(dv, node, e[1], e[2], w);
+            dv.seen.set(node, { t, dbm: e[1] }); heard.add(node);
+          } else if (mm.has(dv.key)) {
+            // Misses are common for reasons other than distance: none count until this node has reported missN of them
+            // and missS seconds have passed, both since it last heard it (or first said it missed it).
+            const m = mm.get(dv.key)[1];
             let q = dv.quiet.get(node);
             if (!q) dv.quiet.set(node, q = { n: 0, t });
             q.n += m;
-            if (q.n >= set.missN && t - q.t >= set.missS * 1000) apply(dv, node, null, 0, m, w);
-          };
-          if (e) {
-            dv.quiet.set(node, { n: 0, t });
-            apply(dv, node, e[1], e[2], o.explicit ? null : exp, w);
-            dv.seen.set(node, { t, dbm: e[1] }); dv.lastBy.set(node, t); heardBy++;
-          } else if (o.explicit && mm.has(dv.key)) {
-            missed(mm.get(dv.key)[1]);
-            dv.missed.set(node, { t, sure: true });
-          } else if (!timed && exp !== null && exp > 0.05) {
-            missed(exp);
-            if (exp >= 0.8) dv.missed.set(node, { t, sure: false });
+            if (q.n >= set.missN && t - q.t >= set.missS * 1000) apply(dv, node, null, m, w);
+            dv.missed.set(node, t);
           }
         }
         norm(dv.p);
         const s = summary(dv, m.truth && m.truth[dv.key]);
         // The tracker's level follows its readings slowly, where enough nodes hear it to tell level from distance.
-        if (heardBy >= 3 && !m.noAdapt) {
+        if (heard.size >= 3 && !m.noAdapt) {
           const tau = dv.kind === 1 ? set.adaptTag : set.adaptOther;
-          for (const [node, { h }] of byNode) {
+          for (const [node, h] of reps) {
             const e = h.get(dv.key), n = (m.nodes || []).find(q => q.id === node);
             if (!e || !n) continue;
             const r = Math.max(-6, Math.min(6, e[1] - mu(levelOf(dv, node), Math.hypot(s.x - n.x, s.y - n.y))));
-            dv.off = Math.max(-10, Math.min(10, dv.off + r * dt / tau / heardBy));
+            dv.off = Math.max(-10, Math.min(10, dv.off + r * dt / tau / heard.size));
           }
         }
         for (const [n, x] of dv.seen) if (t - x.t > 20000) dv.seen.delete(n);
-        for (const [n, x] of dv.missed) if (t - x.t > 10000 || (dv.seen.get(n) && dv.seen.get(n).t >= x.t)) dv.missed.delete(n);
+        // Nodes whose latest word on it is a miss, in the last 10 s.
+        for (const [n, x] of dv.missed) if (t - x > 10000 || (dv.seen.get(n) && dv.seen.get(n).t >= x)) dv.missed.delete(n);
         s.seen = [...dv.seen].map(([n, x]) => [n, x.dbm, t - x.t]);
-        // Missed lately, not heard lately, and it would probably have heard it where it's placed: a miss that matters.
-        // (A node's own reported miss always; one only inferred from its listening time, if it would probably have heard it there.)
-        s.missed = [...dv.missed].filter(([n, x]) => {
-          const q = (m.nodes || []).find(y => y.id === n);
-          return q && (x.sure || ((!dv.seen.has(n) || t - dv.seen.get(n).t > 6000) && pHit(mu(levelOf(dv, n), Math.hypot(s.x - q.x, s.y - q.y))) >= 0.3));
-        }).map(([n]) => n);
+        s.missed = [...dv.missed.keys()];
         s.heardAgo = t - dv.heardAt;
         out.push(s);
       }

@@ -64,7 +64,8 @@ smaller playback log (for GMs: scoring, replays) can come later, from what these
 Every frame the page receives, from any link, with the wall-clock time and the link's button, kept in IndexedDB
 until cleared (on by default; Logs section). "Save recording" makes one file: `PAGEREC1`, then per frame f64 ms,
 u16 node, u16 length, the frame. It covers only what reaches the page while it's connected, but includes the
-timeline as it arrived.
+timeline as it arrived. `recent.html` saves only the last few hours of it (compressed), with the events, the nodes'
+latest settings and places and the browser's map settings added at the end as JSON in frames of type 255.
 
 ## Later
 

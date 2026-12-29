@@ -11,7 +11,7 @@
 //  - each node's own FTM offset (its radio's delays, often tens of metres), in its settings (kept in its NVS), taken
 //    off every range it's in; worked out by Calibrate, with the nodes in a pile;
 //  - devices: a grid filter each (locate.js, in a worker; design/locating.md), from every node's readings and the
-//    adverts it expected and missed; drawn as dots or blobs, with the selected one's readings as lines.
+//    misses it reports; drawn as dots or blobs, with the selected one's readings as lines.
 // The phone's location: shown (with which way it faces) whenever the browser already allows it, checked without
 // asking; asked for only when a control that needs it is used (Satellite with nothing placed yet, Lock at my position).
 "use strict";
@@ -445,7 +445,7 @@ const map = (() => {
           const p = pos.get(node), o = strength(dbm, age);
           if (p && o >= 0.04) out += line(a.x, a.y, p, o, 50, "mhair");
         }
-        // A node that should have heard it and didn't: a short broken piece of line towards it, 20 to 30 px out.
+        // A node that reports it missed it: a short broken piece of line towards it, 20 to 30 px out.
         for (const node of d.missed) {
           const p = pos.get(node);
           if (!p) continue;
@@ -455,14 +455,14 @@ const map = (() => {
       }
     }
     // Locators: the selected device's readings as lines all the way to the nodes, thicker for louder; a hollow ring
-    // on each node that should have heard it and didn't.
+    // on each node that reports it missed it.
     if (locators && sd && at.has(sd.key)) {
       const a = at.get(sd.key);
       for (const [node, dbm, age] of sd.seen) {
         const p = pos.get(node), o = strength(dbm, age);
         if (p && o >= 0.04) out += line(a.x, a.y, p, Math.min(1, o * 1.2), 100000, "mline", (1 + 4 * Math.max(0, Math.min(1, (dbm + 100) / 50))).toFixed(1));
       }
-      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} expected it and didn't hear it</title></circle>`; }
+      for (const node of sd.missed) { const p = pos.get(node); if (p) out += `<circle class="mmiss" cx="${sx(p.x)}" cy="${sy(p.y)}" r="13"><title>${escHtml(name(node))} missed it</title></circle>`; }
     }
     // Every device as a solid, dot-sized symbol (so they can be counted), under the nodes (so a tap near a node is the node's).
     for (const d of loc.res.values()) {
@@ -833,8 +833,8 @@ const map = (() => {
       const d = loc.res.get(selDev), name = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
       const rd = d ? d.seen.filter(x => x[2] < 10000).sort((a, b) => b[1] - a[1]).map(([n, dbm, age]) => `${escHtml(name(n))} ${dbm} dBm${age > 2500 ? ` (${Math.round(age / 1000)} s)` : ""}`) : [];
       const html = `<b>${DEV_KIND[d ? d.kind : 0] || "Device"}</b> <code>${escHtml(selDev)}</code>` + (d ? `: give or take ${d.sd.toFixed(0)} m` +
-        `${d.iv ? `, an advert every ${(d.iv / 1000).toFixed(d.iv < 1000 ? 2 : 1)} s` : ""}${Math.abs(d.off) >= 0.05 ? `, its level ${d.off > 0 ? "+" : ""}${d.off.toFixed(1)} dB` : ""}` : " (not heard lately)") +
-        `<div class="note">${rd.join(" · ") || "No readings in the last 10 s."}${d && d.missed.length ? ` Expected and not heard: ${d.missed.map(n => escHtml(name(n))).join(", ")}.` : ""}</div>`;
+        `${Math.abs(d.off) >= 0.05 ? `, its level ${d.off > 0 ? "+" : ""}${d.off.toFixed(1)} dB` : ""}` : " (not heard lately)") +
+        `<div class="note">${rd.join(" · ") || "No readings in the last 10 s."}${d && d.missed.length ? ` Missed by: ${d.missed.map(n => escHtml(name(n))).join(", ")}.` : ""}</div>`;
       if (box.dataset.key !== html) { box.dataset.key = html; box.innerHTML = html; }
       return;
     }

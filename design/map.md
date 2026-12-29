@@ -156,8 +156,8 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
 - **Frame:** metres east and north of the origin (above); the place events keep positions in cm in that frame.
 - **Distances:** per pair, the latest answered range each way, averaged by weight, less both nodes' own offsets (below) and the
   offset set in the page (one for every pair, a last adjustment by hand). Ranges older than
-  20 minutes are dropped (a minute for a pair with a mobile node). A try with no answer (30-40 % of them, even side
-  by side) doesn't drop the last distance: its weight falls by 30 % for each one since, down to 5 % (`rangeW`).
+  20 minutes are dropped (a minute for a pair with a mobile node). A try with no answer (16-20 % of them in the buttons'
+  logs to 2026-12-29, more in the field) doesn't drop the last distance: its weight falls by 30 % for each one since, down to 5 % (`rangeW`).
 - **Solving:** each node in turn moves to where its neighbours, at their measured distances, put it on average
   (stress majorization one node at a time, which only ever lowers the total error), many times a second. Locked
   nodes don't move. A new node, or a layout more than 3 m off on average, starts again from classical MDS (the shape

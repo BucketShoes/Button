@@ -166,30 +166,22 @@ node that had just heard it, second by second, until its next advert pulled it b
   it jump less there; what does is the spread allowed between readings (the "Spread" setting: at 2 m/s it stepped
   over 5 m in a second 6–17 times in two minutes, at 1 m/s 0–2 times) and showing the patch's middle.
 
-## How long readings count (2026-12-29)
+## What the page may conclude (2026-12-29; replaces what the sections around it say of the page)
 
-- **What was wrong:** nodes hear 60-70 % of adverts even at 2 feet, for reasons other than signal strength, but the
-  model took 85 % as heard close by, so ordinary misses pushed a device away from nodes it was near. And a spread of
-  2 m/s made a reading a few seconds old count for little.
-- **Now:** 65 % ("Heard close by") and 1 m/s ("Spread"). Both are in the map's "Placing devices"; one changed there
-  earlier stays as it was set.
-- **From a simulation** (iTags every 3.5 s, 6 nodes 20 m apart, median error in m, and steps over 5 m per 1000 s):
-
-  | adverts heard close by | device | 85 %, 2 m/s | 65 %, 1 m/s |
-  |---|---|---|---|
-  | 65 % | still | 13.1, 110 | 7.6, 30 |
-  | 65 % | walking (1.3 m/s) | 9.8, 141 | 7.9, 51 |
-  | 65 % | running (3 m/s) | 12.6, 170 | 9.2, 69 |
-  | 90 % | still | 7.2, 101 | 3.5, 17 |
-  | 90 % | walking | 6.5, 122 | 6.6, 44 |
-
-- **Misses wait:** a node's misses push a device away only once there have been 5 in a row and 10 s since that node last
-  heard it ("Misses push from"); one hit starts both again. The same for a node that has never heard it, by the
-  adverts it would have expected. An iTag's 5 misses take about 17 s, so for those it's the count that decides; for
-  fast advertisers, the time. In the same simulation (65 % heard, 65 %, 1 m/s), pushing at every miss against this:
-  still 7.6 to 3.3 m, walking 7.9 to 7.4, running 9.2 to 8.5; steps over 5 m halved for still ones, a quarter fewer for
-  the others.
-- **Failed FTM tries never push:** they only lower the last distance's weight (`design/map.md`).
+- **Only what nodes report:** a hit, a miss, or nothing. Nothing is no news, never a miss. The page doesn't know how
+  often a device advertises: it changes, and the interval in a name record can be old or lost. It used to work out
+  "expected adverts" from it for nodes that hadn't heard a device in the last minute, and pushed the device away from
+  them; that's gone, with the interval shown for a selected device.
+- **Misses wait:** a node's reported misses push a device away only once there have been 5 of them and 10 s have
+  passed, two separate measures, both since that node last heard it ("Misses push from"). A hit starts both again. (A
+  fast advertiser's silent period is reported as several misses at once, so for those it's the time that decides.)
+- **A node's misses are themselves worked out** from the interval it measures (src/scan.c), so after a change of rate
+  some are wrong until it has measured the new one.
+- **Every report counts:** two from one node in one step (they bunch up on slow links) used to leave only the last.
+- **65 %** of adverts heard close by ("Heard close by", was 85 %: 60-70 % at 2 feet, as measured by hand) and a spread of 1 m/s
+  ("Spread", was 2, which made a reading a few seconds old count for little).
+- **Checked only in the demo and a simulation,** which placed devices far better than the first field test
+  (2026-12-29, an earlier version: bad). Neither is evidence of how it does with real readings.
 
 ## As built (2026-12-09)
 
