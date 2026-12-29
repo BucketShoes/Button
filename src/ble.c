@@ -2077,7 +2077,9 @@ void ble_set_mesh(bool on)
 {
     if (on == s_mesh) return;
     s_mesh = on;
-    advertise();  // (the flag)
+    // The adverts again, for the flag (want_mesh): advertise() alone only starts sets that aren't going, so until
+    // 2026-12-30 the flag stayed as it was at the last restart of the adverts (power on or off, a restart).
+    restart_adverts();
 }
 uint16_t ble_link_node_id(uint16_t conn)
 {
