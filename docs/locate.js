@@ -17,6 +17,7 @@ const Locate = (() => {
     sens: -95,     // dBm: where an advert is heard half the time
     sensDb: 4,     // dB: how sharply that falls
     p0: 0.65,      // an advert's chance of being heard close by (60-70 % measured at 2 feet: the radio's other work, collisions)
+    missN: 5, missS: 10,  // a node's misses push a device away only from this many since it last heard it, and this many seconds
     speed: 1,      // m/s: the spread each second for carried things: how fast older readings stop counting (design/locating.md)
     slow: 0.2,     // m/s: buttons' own adverts
     cell: 2, margin: 30, maxCells: 100, h: 1,  // grid: cell metres, margin round the nodes, most cells a side; heights
@@ -242,7 +243,7 @@ const Locate = (() => {
           if (!dv) {
             // (A button's own advert: its node id is the address's last two bytes, and it never hears itself.)
             const self = e[4] === 2 ? parseInt(e[0].slice(12, 14) + e[0].slice(15), 16) : null;
-            devs.set(e[0], dv = { key: e[0], kind: e[4] || 0, self, p: resample(null, null, grid), t, iv: 0, off: 0, base: 0, heardAt: t, seen: new Map(), missed: new Map(), ivBy: new Map(), lastBy: new Map() });
+            devs.set(e[0], dv = { key: e[0], kind: e[4] || 0, self, p: resample(null, null, grid), t, iv: 0, off: 0, base: 0, heardAt: t, seen: new Map(), missed: new Map(), quiet: new Map(), ivBy: new Map(), lastBy: new Map() });
           }
           dv.heardAt = t;
           if (e[3]) dv.ivBy.set(o.node, e[3]);
@@ -266,14 +267,23 @@ const Locate = (() => {
           // the adverts expected in the time it was listening.
           const timed = o.explicit && dv.lastBy.has(node) && t - dv.lastBy.get(node) < 60000;
           const exp = o.cov === null || !dv.iv ? null : o.cov * o.period * 1000 / dv.iv;
+          // Misses are common for reasons other than distance: none count until there have been missN of them (reported,
+          // or expected) and missS seconds since this node last heard it (or was first asked).
+          const missed = m => {
+            let q = dv.quiet.get(node);
+            if (!q) dv.quiet.set(node, q = { n: 0, t });
+            q.n += m;
+            if (q.n >= set.missN && t - q.t >= set.missS * 1000) apply(dv, node, null, 0, m, w);
+          };
           if (e) {
+            dv.quiet.set(node, { n: 0, t });
             apply(dv, node, e[1], e[2], o.explicit ? null : exp, w);
             dv.seen.set(node, { t, dbm: e[1] }); dv.lastBy.set(node, t); heardBy++;
           } else if (o.explicit && mm.has(dv.key)) {
-            apply(dv, node, null, 0, mm.get(dv.key)[1], w);
+            missed(mm.get(dv.key)[1]);
             dv.missed.set(node, { t, sure: true });
           } else if (!timed && exp !== null && exp > 0.05) {
-            apply(dv, node, null, 0, exp, w);
+            missed(exp);
             if (exp >= 0.8) dv.missed.set(node, { t, sure: false });
           }
         }

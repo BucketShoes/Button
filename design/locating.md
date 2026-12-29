@@ -183,6 +183,14 @@ node that had just heard it, second by second, until its next advert pulled it b
   | 90 % | still | 7.2, 101 | 3.5, 17 |
   | 90 % | walking | 6.5, 122 | 6.6, 44 |
 
+- **Misses wait:** a node's misses push a device away only once there have been 5 in a row and 10 s since that node last
+  heard it ("Misses push from"); one hit starts both again. The same for a node that has never heard it, by the
+  adverts it would have expected. An iTag's 5 misses take about 17 s, so for those it's the count that decides; for
+  fast advertisers, the time. In the same simulation (65 % heard, 65 %, 1 m/s), pushing at every miss against this:
+  still 7.6 to 3.3 m, walking 7.9 to 7.4, running 9.2 to 8.5; steps over 5 m halved for still ones, a quarter fewer for
+  the others.
+- **Failed FTM tries never push:** they only lower the last distance's weight (`design/map.md`).
+
 ## As built (2026-12-09)
 
 All built at once, before any game's logs, so the report size (§1) hasn't been counted against a real game yet.

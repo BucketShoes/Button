@@ -519,6 +519,7 @@ const map = (() => {
     ["level", "1 m level", "dBm"], ["btnLevel", "Buttons' 1 m level", "dBm (blank: as above)"], ["exp", "Exponent", ""],
     ["sigma", "Scatter", "dB"], ["tail", "Weak side's weight", ""], ["tailDb", "Weak side down to", "dB"],
     ["sens", "Heard half the time at", "dBm"], ["p0", "Heard close by", "of adverts"], ["speed", "Spread", "m/s"],
+    ["missN", "Misses push from", "in a row"], ["missS", "and", "s unheard"],
   ];
   function setUi() {
     const box = el("loc-set"), cur = { ...Locate.DEF, ...locSet() };
