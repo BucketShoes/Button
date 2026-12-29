@@ -5,7 +5,7 @@
 const uuid = n => `5c0b00${n.toString(16).padStart(2, "0")}-7a1e-4d2b-9f3a-6b1e2d3c4f50`;
 const APP = { svc: uuid(1), cmd: uuid(4), fw: uuid(9) };
 const LDR = { svc: uuid(0x20), info: uuid(0x21), ctl: uuid(0x22), data: uuid(0x23) };
-const OP_LOADER = 27;                              // to the app (src/main.c)
+const OP_LOADER = 29;                              // to the app (src/main.c)
 const CTL = { BEGIN: 1, STOP: 2, START_APP: 3 };   // to the loader (loader/src/main.c)
 const ST = { IDLE: 0, STARTING: 1, RECEIVING: 2, CHECKING: 3, DONE: 4, FAILED: 5 };
 const ERR = {

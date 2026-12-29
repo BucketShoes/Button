@@ -187,7 +187,7 @@ The first byte is the opcode.
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
 | 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`, and off the bus). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
-| 27 | `LOAD` (4 bytes) | restart into the update loader (`design/update.md`): this button only, a direct write only. Refused on a low battery without USB, or a dead one |
+| 29 | `LOAD` (4 bytes) | restart into the update loader (`design/update.md`): this button only, a direct write only. Refused on a low battery without USB, or a dead one |
 
 Sound ids:
 

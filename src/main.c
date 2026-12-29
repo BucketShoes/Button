@@ -1503,7 +1503,7 @@ enum {
     OP_FTM_OFFSET = 24,  // i16 cm: sets only config_t.ftm_offset_cm (Calibrate), as a settings change
     OP_LOG_ERASE = 25,
     OP_USB_DEBUG = 26,   // u8 sub, args: USB serial/JTAG debugging (usb_debug; design/ble-protocol.md); this button only   // the scan log starts again (slog.h: a new epoch; the old is overwritten as it goes round)
-    OP_LOADER = 27,      // "LOAD": restart into the update loader (design/update.md); a direct write only, never through the network
+    OP_LOADER = 29,      // "LOAD": restart into the update loader (design/update.md); a direct write only, never through the network
 };
 
 // Restarts since power-on (they survive resets, not power loss), to spot brown-outs. Wakes from deep

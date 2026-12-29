@@ -77,7 +77,7 @@ An image says which board it's for in `update_desc_t` (`src/update_desc.h`), at 
 
 ## Protocol
 
-**Into the loader:** command 27 with the bytes `LOAD` to characteristic 4 of the button itself (never through the
+**Into the loader:** command 29 with the bytes `LOAD` to characteristic 4 of the button itself (never through the
 network). Characteristic 9's text has the board, the loader's version (`-`: none) and the node id as its lines 4 to 6.
 
 **The loader's service** is `5c0b0020-7a1e-4d2b-9f3a-6b1e2d3c4f50`, advertised on 1M. Integers are little-endian.
