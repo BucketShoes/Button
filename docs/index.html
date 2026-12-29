@@ -17,8 +17,22 @@
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
   header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;
            padding: 10px 16px; background: #120f17ee; border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 17px; margin: 0; flex: 1; }
-  #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; }
+  /* The section links: on a phone they take two rows, so each is still big enough to tap and the clock keeps its size. */
+  #nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+  #nav[hidden] { display: none; }
+  #nav button { padding: 5px; line-height: 0; }
+  #nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  /* One per node: a short name over the count that's ticking, in its owner's colour, faint when it isn't heard; being
+     taken, that team's colour fills it clockwise. */
+  #nav-nodes { display: contents; }
+  #nav button.nn { min-width: 46px; height: 36px; padding: 0 2px; font: 700 12px/1.15 system-ui, sans-serif; border-width: 2px; }
+  #nav button.nn span { display: block; }
+  #nav button.nn .nt { font: 700 11px/1.15 ui-monospace, Consolas, monospace; }
+  #nav button.nn .nt:empty { display: none; }
+  #nav button.nn.held { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
+  #nav button.nn.own { color: #111; }
+  #nav button.nn.off { opacity: .45; }
+  #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; margin-left: auto; }
   main { max-width: 760px; margin: 0 auto; padding: 12px 16px 24px; }
   button, select, input { font: inherit; color: var(--text); background: #2d2738; border: 1px solid var(--line);
            border-radius: 8px; padding: 8px 10px; }
@@ -39,10 +53,18 @@
   #unsupported { display: none; padding: 12px; border: 1px solid var(--bad); border-radius: 10px; margin-bottom: 12px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 12px 0; }
   .card.off { opacity: .6; }
+  .card.linked { border-left: 4px solid var(--ok); }
+  /* Connected to this page: a Bluetooth mark, filled for the active link, an outline for a passive one, amber while reconnecting. */
+  .lkb { flex: none; width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--ok); color: var(--ok); }
+  .lkb.act { background: var(--ok); color: #111; }
+  .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
+  .lkb[hidden] { display: none; }
+  .lkb svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linejoin: round; }
   .card h2 { font-size: 17px; margin: 0; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); display: inline-block; }
   .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
+  .swatch.ln-c { width: 22px; height: 22px; vertical-align: -5px; }  /* a line's colours: big enough to see both */
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
   .map-svg { width: 100%; height: 60vh; display: block; background: #1a2a1a; touch-action: none; border-radius: 6px; }
   .map-svg .mnode circle, .map-svg .mnode rect, .map-svg .mnode path { fill: #fd4; stroke: #000; stroke-width: 1.5; }
@@ -52,6 +74,8 @@
   .map-svg .mnode { cursor: grab; }
   .map-svg .mrange { stroke: rgba(255, 255, 255, .45); stroke-width: 1.5; }
   .map-svg .mrange.bad { stroke: #f55; }
+  .map-svg .mlink { stroke-width: 2; }
+  .map-svg .mlinkl { font-size: 11px; text-anchor: middle; pointer-events: none; }
   .map-svg .mdev { stroke: #000; stroke-width: 1; opacity: .85; }
   .map-svg .mdevl { font-size: 10px; pointer-events: none; }
   .map-svg .mdevg { cursor: pointer; }
@@ -126,9 +150,10 @@
   .unit { white-space: nowrap; }
   .grid .span { grid-column: 1 / -1; }
   .lines ol { list-style: none; margin-left: 0; }
-  .lines .handle { cursor: grab; touch-action: none; user-select: none; padding: 2px 8px; font-size: 18px; }
-  .lines li.drag { opacity: .6; }
+  .lines .handle { cursor: grab; user-select: none; padding: 2px 8px; font-size: 18px; }
+  .lines li.pick .handle { touch-action: none; background: var(--accent, #b48cff); color: #111; border-radius: 6px; }
   .lines li { display: flex; align-items: center; gap: 6px; }
+  .lines li.pick, .lines li.drag { outline: 2px solid var(--accent, #b48cff); outline-offset: 1px; border-radius: 8px; background: #2d2738; }  /* the whole row: a finger hides the handle */
   .lines .l-name { flex: 1 1 6em; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .grid .lines li select, .lines li select:not(.x) { width: auto; flex: 0 1 auto; }  /* (not the grid's 100 %, or the name has no room) */
   .owner { border-radius: 10px; padding: 12px; font-weight: 700; font-size: 18px; text-align: center;
@@ -199,12 +224,17 @@
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
   footer a, .note a { color: var(--accent); }
-  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
+  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Capture Buttons</h1>
+  <nav id="nav" aria-label="Sections" hidden>
+    <button data-to="game" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4"/><rect x="3" y="10" width="18" height="4"/><rect x="3" y="16" width="18" height="4"/></svg></button>
+    <button data-to="map-d" title="Map" aria-label="Map"><svg viewBox="0 0 24 24"><path d="M12 21c-4-5-6.5-8-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 13 16 16 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></svg></button>
+    <button data-to="tl-d" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></button>
+    <span id="nav-nodes"></span>
+  </nav>
   <div id="wall" title="Wall clock">--:--:--</div>
 </header>
 <main>
@@ -212,10 +242,10 @@
     Your browser can't use Bluetooth. For Android use Chrome; For iPhone/iPad use Bluefy; For macOS or Windows use Chrome or Edge.
   </div>
   <div class="row">
-    <button id="add" class="primary">+ Connect a button</button>
-    <span class="note">One connection shows every button in the network. Connect to the ones you'll walk between
+    <button id="add" class="primary">+ Connect to a node</button>
+    <span class="note">One connection shows every node in the network. Connect to the ones you'll walk between
       while you're near them, so the page can switch when you move out of range of one.
-      <span id="demo-link">No buttons? <a href="?demo">Try the demo</a> (simulated buttons).</span></span>
+      <span id="demo-link">No nodes? <a href="?demo">Try the demo</a> (simulated buttons).</span></span>
   </div>
   <div id="demo-note" class="note" hidden>Demo: these buttons are simulated in this page. Lid presses and captures happen by themselves;
     the controls work too. <a href="./">Leave the demo</a></div>
@@ -229,8 +259,13 @@
     <div class="ov" id="ov">
       <div></div><div class="th" id="th0">Team 1</div><div class="th" id="th1">Team 2</div>
     </div>
-    <details>
+    <details id="all-d">
       <summary>Global actions <span id="all-count"></span></summary>
+      <div class="row">
+        <button data-all="start" title="Every node's own Start: clocks run, for whoever owns each one. Also ends a game pause">Start all</button>
+        <button data-all="pause" title="Every node's own Pause: it stays paused until its Start or the next capture (Pause game, above, puts each one back as it was instead)">Pause all</button>
+        <button data-all="reset" class="danger" title="Every node back to uncaptured, with full clocks">Reset all</button>
+      </div>
       <div class="row">
         <select id="all-sound"></select>
         <button data-all="play">Play</button>
@@ -240,41 +275,21 @@
         <button data-all="identify">Identify all</button>
         <button data-all="on">Power on all</button>
         <button data-all="off" class="danger">Power off all</button>
-        <button data-all="disconnect" title="This page lets go of every button it's connected to (they carry on). Reconnect is in each button's Advanced.">Disconnect all</button>
+        <button data-all="disconnect" title="This page lets go of every node it's connected to (they carry on). Reconnect is in each node's Advanced.">Disconnect all</button>
       </div>
-      <p class="note">Game pause stops every clock; game resume puts each button back as it was, so a
-        button that was paused or uncaptured stays that way. While game-paused a button can't be captured; a 6 s hold on it takes it
-        out of the game pause into a regular pause. Commands go out once and the buttons pass them on to each other, so they
-        reach buttons you aren't connected to as well. To copy settings, use "Copy to all" in a button's settings.</p>
-    </details>
-    <details id="sched-d">
-      <summary>Radio schedule <span class="note">(the whole network)</span></summary>
-      <div class="grid">
-        <label title="Ranging in each FTM window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">FTM ranging</label>
-        <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
-        <label title="The network's period: the tracker scan is made of these, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Period</label>
-        <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
-        <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
-        <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
-        <label title="A 0.6 s Coded scan for other nodes (the mesh scan) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
-        <span class="unit"><input type="number" id="s-mesh" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
-        <label title="Where the mesh scan goes in each cycle. Insert: 0.6 s of its own at the cycle's start. FTM: in place of the cycle's last FTM window. Tracker: during the first tracker scan, which hears less for those 0.6 s.">Mesh scan phase</label>
-        <select id="s-phase"><option value="0">Insert</option><option value="1">FTM</option><option value="2">Tracker</option></select>
-      </div>
-      <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
-      <p class="note">One schedule for every node, on network time: cycles of the mesh scan, then the tracker scan and an
-        FTM window (160 ms and 100 ms a round) in turn. The nodes in it are those whose status said they range in the last
-        30 min (it drops nodes only every 10 min). A change is saved on one node, reaches the others by itself, and each
-        takes it on at once, the newest change made on any of them winning. A node waits at least 1 s after its last FTM
-        window before its next, so a tracker scan under 1 s means every other window.</p>
+      <p class="note">Game pause stops every clock; game resume puts each node back as it was, so one
+        that was paused or uncaptured stays that way. While game-paused a node can't be captured; a 6 s hold on it takes it
+        out of the game pause into a regular pause. Start all and Pause all are each node's own Start and Pause instead.
+        Commands go out once and the nodes pass them on to each other, so they reach the ones you aren't connected to as
+        well. To copy settings, use "Copy to all" in a node's settings.</p>
     </details>
     <details id="lines-d">
       <summary>Lines <span id="lines-count" class="note"></span></summary>
       <div id="lines" class="lines"></div>
       <p class="note">A line is tug-of-war (or forge-a-path, where a button once taken stays taken): a team can take a button
         only next to one it owns, or at its end of the line. Without the page: hold several buttons at once to the reset
-        (about 13 s) and they become a line, numbered in the order shown here; a button held to the reset alone leaves its
-        line. Four taps on a button shows its line and place.</p>
+        (about 13 s) and they become a line, in the order shown here; a button held to the reset alone leaves its
+        line. Four taps on a button shows its line's letter and colours, and its place. To reorder by touch, tap ≡, then drag it.</p>
     </details>
     <details id="map-d">
       <summary>Map <span id="map-count" class="note"></span></summary>
@@ -290,6 +305,7 @@
       <div class="row">
         <select id="map-dev"><option value="all">All devices</option><option value="itag">iTags only</option><option value="none">No devices</option></select>
         <select id="map-look" title="Dots: each device at its likeliest place, shaped like its uncertainty. Hairy dots: with a short fading line towards each node that heard it lately. Blobs: where half the chance is. Locators: the selected device's lines all the way to the nodes, and its chance shaded"><option value="dots">Dots</option><option value="hairy">Hairy dots</option><option value="blobs">Blobs</option><option value="locators">Locators</option></select>
+        <select id="map-link" title="The lines between nodes. Ranges: one per measured pair, red when the map has them more than 3 m off it. Distance: the measured range (both ways averaged, offsets taken off); where the nodes can't be placed that far apart, also the distance that fits. Range success: how many of the last 20 tries each way got an answer, while this page was listening. BLE links: each end's signal (dBm) and the PHY"><option value="plain">Between nodes: ranges</option><option value="dist">Distance</option><option value="ok">Range success</option><option value="ble">BLE links</option><option value="none">No lines</option></select>
       </div>
       <svg id="map-svg" class="map-svg"></svg>
       <div id="map-sel"></div>
@@ -301,6 +317,23 @@
         <button data-o="w" title="Move the origin west (about 185 m here)">◀</button><button data-o="n" title="North (about 220 m)">▲</button><button data-o="s" title="South">▼</button><button data-o="e" title="East">▶</button>
         <button data-o="here" title="Work the origin out from your location (asks for it) and the nodes' places">My location</button>
         <button data-o="field" title="The game field's origin">Field</button></div>
+      <details id="dev-d">
+        <summary>Devices heard <span id="dev-count" class="note"></span></summary>
+        <div class="row">
+          <select id="dev-kind">
+            <option value="">All kinds</option><option value="1">iTags</option><option value="2">Nodes</option>
+            <option value="3,4,5,6">Phones and the like</option><option value="0,7">Others</option>
+          </select>
+          <label><input type="checkbox" id="dev-gone"> Show gone</label>
+        </div>
+        <div id="dev-list" class="dev-list"></div>
+        <p class="note">What each node hears over Bluetooth (trackers, phones, headphones, other nodes), live: each
+          device's strongest signal on each button that hears it, in dBm (closer to 0 is nearer), strongest first, with how
+          long ago where it's more than a few seconds. "×" means it advertised more than once in a period (an iTag does
+          for a while after its button is pressed). A button's last reading of a device it no longer hears is kept, with
+          its age. Phones change their address every 15 minutes or so, so one phone shows up as a new device each time.
+          Scanning is set in each button's settings.</p>
+      </details>
       <details id="loc-d">
         <summary>Placing devices</summary>
         <div class="row" id="loc-set"></div>
@@ -324,6 +357,45 @@
           in this browser. Replay takes scan logs or a page recording, puts the nodes where the map has them now, and
           measures how well the buttons' own adverts are placed. Runs only while the map is open.</p>
       </details>
+      <details id="sched-d">
+        <summary>Radio schedule <span class="note">(the whole network)</span></summary>
+        <div class="grid">
+          <label title="Ranging in each FTM window. Auto: both ways while that window is 1.6 s or shorter (up to 8 nodes), one way beyond. One way takes the two ways in turn, window by window.">FTM ranging</label>
+          <select id="s-dir"><option value="0">Auto</option><option value="1">One way</option><option value="2">Both ways</option></select>
+          <label title="How long one tracker period lasts, not the spacing between scans or FTM windows. The tracker scan is one or more of these back to back, and each is one scan report (Devices heard) and one scan-log record on every node, the same stretch of time on all of them. 3.55 s covers one whole advert interval of a tracker advertising every 3.5 s.">Tracker period length</label>
+          <span class="unit"><input type="number" id="s-period" class="num" min="0.1" max="60" step="0.01"> s</span>
+          <label title="The tracker scan (BLE, Wi-Fi off) before each FTM window, in periods. More: trackers heard for longer, ranges less often.">Tracker periods per window</label>
+          <span class="unit"><input type="number" id="s-periods" class="num" min="1" max="60" step="1"></span>
+          <label title="A 0.6 s Coded scan for other nodes (the mesh scan) once every this many FTM windows. Blank: as many windows as keep a cycle within 15 s.">Mesh scan every</label>
+          <span class="unit"><input type="number" id="s-mesh" class="num" min="1" max="255" step="1" placeholder="auto"> windows</span>
+          <label title="Where the mesh scan goes in each cycle. Insert: 0.6 s of its own at the cycle's start. FTM: in place of the cycle's last FTM window. Tracker: during the first tracker scan, which hears less for those 0.6 s.">Mesh scan phase</label>
+          <select id="s-phase"><option value="0">Insert</option><option value="1">FTM</option><option value="2">Tracker</option></select>
+        </div>
+        <div class="row"><button id="s-save">Save</button><span id="s-info" class="note"></span></div>
+        <p class="note">One schedule for every node, on network time: cycles of the mesh scan, then the tracker scan and an
+          FTM window (160 ms and 100 ms a round) in turn. The tracker period length is how long the nodes listen for
+          trackers per report, not how often; the tracker scan is that times the tracker periods per window. An FTM
+          window's length comes from the number of nodes, and one starts every tracker scan plus window. The nodes in it
+          are those whose status said they range in the last 30 min (it drops nodes only every 10 min). A change is saved
+          on one node, reaches the others by itself, and each takes it on at once, the newest change made on any of them
+          winning. A node waits at least 1 s after its last FTM window before its next, so a tracker scan under 1 s means
+          every other window.</p>
+      </details>
+      <details id="logs-d">
+        <summary>Logs</summary>
+        <div class="row">
+          <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
+          <span id="rec-size" class="note"></span>
+        </div>
+        <div class="row">
+          <button id="rec-save">Save recording</button>
+          <button id="rec-clear" class="danger">Clear recording</button>
+          <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
+        </div>
+        <p class="note">Each button's own scan log (what it heard, second by second, its FTM ranges and links) is
+          downloaded from its Advanced section, over a direct connection. A downloaded file is turned into two CSV files
+          here (readings, and the rest).</p>
+      </details>
       <p class="note">Nodes (squares locked, circles free, diamonds mobile) are placed from the Wi-Fi ranges they measure to
         each other: lines are the ranges, red where the layout is more than 3 m off one. Free nodes settle slowly; mobile
         ones (a chest, a flag) follow quickly. Distances can't tell a layout from its mirror image, or which way is north,
@@ -339,38 +411,6 @@
         elsewhere it's a point on a grid of about 220 m, worked out from your location and the nodes when you first
         connect after 4 hours. If the nodes sit on the wrong ground in the satellite view, step the origin with the
         arrows: each step is obviously right or wrong.</p>
-    </details>
-    <details id="logs-d">
-      <summary>Logs</summary>
-      <div class="row">
-        <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
-        <span id="rec-size" class="note"></span>
-      </div>
-      <div class="row">
-        <button id="rec-save">Save recording</button>
-        <button id="rec-clear" class="danger">Clear recording</button>
-        <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
-      </div>
-      <p class="note">Each button's own scan log (what it heard, second by second, its FTM ranges and links) is
-        downloaded from its Advanced section, over a direct connection. A downloaded file is turned into two CSV files
-        here (readings, and the rest).</p>
-    </details>
-    <details id="dev-d">
-      <summary>Devices heard <span id="dev-count" class="note"></span></summary>
-      <div class="row">
-        <select id="dev-kind">
-          <option value="">All kinds</option><option value="1">iTags</option><option value="2">Buttons</option>
-          <option value="3,4,5,6">Phones and the like</option><option value="0,7">Others</option>
-        </select>
-        <label><input type="checkbox" id="dev-gone"> Show gone</label>
-      </div>
-      <div id="dev-list" class="dev-list"></div>
-      <p class="note">What each button hears over Bluetooth (trackers, phones, headphones, other buttons), live: each
-        device's strongest signal on each button that hears it, in dBm (closer to 0 is nearer), strongest first, with how
-        long ago where it's more than a few seconds. "×" means it advertised more than once in a period (an iTag does
-        for a while after its button is pressed). A button's last reading of a device it no longer hears is kept, with
-        its age. Phones change their address every 15 minutes or so, so one phone shows up as a new device each time.
-        Scanning is set in each button's settings.</p>
     </details>
     <details id="tl-d">
       <summary>Timeline <span id="tl-count" class="note"></span></summary>
@@ -397,7 +437,7 @@
         file's back in. Newest first; the latest 300 are shown.</p>
     </details>
   </section>
-  <h3 class="sect" id="det-title" hidden>Each button</h3>
+  <h3 class="sect" id="det-title" hidden>Each node</h3>
   <div id="cards"></div>
   <div class="pageopts">
     <label id="wake-l" hidden title="Stops the phone locking while this page is open"><input type="checkbox" id="wake"> Keep screen on
@@ -417,6 +457,7 @@
     <div class="row head">
       <span class="dot"></span>
       <h2 class="name grow">Button</h2>
+      <span class="lkb" role="img" hidden><svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg></span>
       <span class="lineb muted"></span>
       <span class="batt muted"></span>
     </div>
@@ -473,7 +514,7 @@
         <label title="Minutes with no press and no page command. 0 = never; 34560 (24 days) at most.">Idle: half the LEDs</label><span class="unit"><input type="number" class="f-idle0 num" min="0" max="34560" step="1"> mins</span>
         <label title="10 % brightness">Idle: dim</label><span class="unit"><input type="number" class="f-idle1 num" min="0" max="34560" step="1"> mins</span>
         <label title="Auto-off: dark, but still in the game (clocks keep running) and in the network. A tap or any command brings it straight back, as if it had stayed on. A countdown brings it back for its last 5 minutes. With a low battery it's 11 min at most.">Idle: auto-off</label><span class="unit"><input type="number" class="f-idle2 num" min="0" max="34560" step="1"> mins</span>
-        <label title="Auto-off becomes off: out of the network and the clocks pause (a lid press peeks; two presses turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
+        <label title="Auto-off becomes off: out of the network, but its clock runs on; one that runs out meanwhile is a win with no alarm, shown when it's next turned on. Switched off by someone, the clocks pause instead (holding the lid 3 s peeks; then another 3 s hold or three taps turn it on). Never while a countdown is running here.">Idle: off</label><span class="unit"><input type="number" class="f-idle3 num" min="0" max="34560" step="1"> mins</span>
         <label title="The red status LED is lit whenever the chip is out of light sleep, so each wake shows as a flash and a chip that never sleeps shows as a steady light.">Awake LED (debug)</label><input type="checkbox" class="f-awake">
         <label title="Keeps the chip out of light sleep while on, peeking or auto-off, on a battery too. Uses more battery. A workaround while the cause of a light-sleep hang (seen only on this firmware) is found; with scanning on it can hardly sleep anyway. A crash with it off turns it back on.">Stay awake while on</label><input type="checkbox" class="f-stay">
         <label title="Keeps the switched power rails (PWR_EN) on while on or auto-off, as USB does, instead of switching them on for each auto-off display flash. Each switch-on is a current step that browned out one button; held on, the dark displays and LEDs draw a little all the time. Off with a dead battery.">Power rails held on</label><input type="checkbox" class="f-pwrhold">
@@ -509,7 +550,7 @@
         <span class="btns">
           <button data-op="on" class="pw-on">On</button>
           <button data-op="off" class="pw-off danger">Off</button>
-          <button data-op="factoryoff" class="danger" title="Shipping mode: deep sleep with Bluetooth off, kept through resets. A lid press, or USB appearing, shows the battery and it sleeps again, unless that peek turned it on.">Shipping</button>
+          <button data-op="factoryoff" class="danger" title="Shipping mode: deep sleep with Bluetooth off, kept through resets. To turn it on: hold the lid 5 s until it says LEt gO, let go, then tap three times as it counts down.">Shipping</button>
           <button data-op="reboot" class="danger">Reboot</button>
         </span>
       </div>
@@ -579,14 +620,24 @@ function setColour(input, hex) {
 // ---- lines (tug-of-war, forge-a-path) -------------------------------------------
 // Each button logs its line (EV.LINE) whenever it changes: u16 id (0 = none), u8 type, u8 ends (low nibble: the
 // team beyond #1, high: beyond #n; 0 none), u16 retake s, u16 advance s, u8 start, u8 n, n x u16 members in order.
-const LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 0, LINE_ADVANCE_S = 20;  // (defaults)
-// As the firmware's LINE_COLOURS (which are set for the LEDs, not the screen): red, orange, green, blue, white, sky.
-const LINE_COLOURS = ["#ff0000", "#ff7000", "#00c000", "#0030ff", "#ffffff", "#00a0ff"];
-const lineNo = id => id % LINE_COLOURS.length + 1, lineCol = id => LINE_COLOURS[id % LINE_COLOURS.length];
+const LINE_TUG = 0, LINE_FORGE = 1, LINE_RETAKE_S = 3, LINE_ADVANCE_S = 5;  // (defaults: the same as src/main.c's)
+// A line's letter and its one or two colours, as the firmware's LINE_KIND (whose colours are set for the LEDs, not the
+// screen), picked by murmur3's finaliser over its id (line_kind).
+const LINE_COLOURS = { r: "#ff0000", o: "#ff7000", g: "#00c000", c: "#00d0d8", b: "#0030ff", w: "#ffffff" };
+const LINE_KINDS = ["Arb", "bbb", "ccc", "drg", "Erc", "Frw", "Ggg", "hob", "iog", "Joc", "Lww", "now", "ooo", "Pbg", "Qbw", "rrr", "tgc", "Ugw", "Ycw"];
+function lineKind(id) {
+  let x = id >>> 0;
+  x = Math.imul(x ^ x >>> 16, 0x85ebca6b);
+  x = Math.imul(x ^ x >>> 13, 0xc2b2ae35);
+  return LINE_KINDS[((x ^ x >>> 16) >>> 0) % LINE_KINDS.length];
+}
+const lineNo = id => lineKind(id)[0];  // its letter, in the case the 7 segments show it in
+const lineCol = id => { const k = lineKind(id); return `linear-gradient(${LINE_COLOURS[k[1]]} 50%, ${LINE_COLOURS[k[2]]} 50%)`; };  // (a CSS background: the first on top, as on the button)
+const lineDot = id => `<span class="swatch ln-c" style="background:${lineCol(id)}"></span>`;
 function parseLine(d, me) {  // d: the event's bytes; me: the button that logged it
   const u16 = k => d[k] | d[k + 1] << 8, n = Math.min(d[9] || 0, (d.length - 10) >> 1), members = [];
   for (let k = 0; k < n; k++) members.push(u16(10 + 2 * k));
-  return { id: u16(0), type: d[2], ends: d[3], retake: u16(4), advance: u16(6), start: d[8], n, members,
+  return { id: u16(0), type: d[2] & 15, pdx: d[2] >> 4 & 3, ends: d[3], retake: u16(4), advance: u16(6), start: d[8], n, members,
            index: members.indexOf(me) + 1 };
 }
 // As the firmware's line_rule: can team take button b now, or after wait ms (enabled), or not at all.
@@ -618,10 +669,39 @@ const lines = {
   key: "",
   drafts: new Map(),  // line id -> unsaved edits: { id, type, ends, retake, advance, members: [{ id, owner }], fresh: Set }
   dragging: false,
-  groups() {
-    const m = new Map();
+  picked: null,       // the member whose handle was tapped
+  // Which line each button is in (0: none), so it's shown in one place only while the buttons' lists catch up with a
+  // change: its own word; except one put in a line since then by the others' lists (Save here, or a forming) that
+  // hasn't said so itself yet (out of reach, say), which is in that one, as "not heard from".
+  where() {
+    // Since when the end of its line history has been like this, and whether the change to it was seen.
+    const since = (r, like) => {
+      let k = r.lineHist.length;
+      while (k > 0 && like(r.lineHist[k - 1].line)) k--;
+      return { p: k < r.lineHist.length ? r.lineHist[k].p : 0, seen: k > 0 };
+    };
+    const at = new Map();
     for (const b of buttons.values()) {
-      if (!b.line || !b.line.id) continue;
+      if (!b.r) continue;
+      const id = b.line ? b.line.id : 0;
+      at.set(b.id, { id, p: since(b.r, l => l.id === id).p });
+    }
+    const put = new Map();
+    for (const b of buttons.values()) {
+      if (!b.r || !b.line || !b.line.id) continue;
+      for (const x of b.line.members) {
+        const own = at.get(x);
+        if (!own || own.id === b.line.id) continue;
+        const s = since(b.r, l => l.id === b.line.id && l.members.includes(x));
+        if (s.seen && s.p > own.p && (!put.has(x) || s.p > put.get(x).p)) put.set(x, { id: b.line.id, p: s.p });
+      }
+    }
+    return new Map([...at].map(([x, own]) => [x, put.has(x) ? put.get(x).id : own.id]));
+  },
+  groups() {
+    const m = new Map(), where = this.in = this.where();
+    for (const b of buttons.values()) {
+      if (!b.line || !b.line.id || where.get(b.id) !== b.line.id) continue;
       if (!m.has(b.line.id)) m.set(b.line.id, []);
       m.get(b.line.id).push(b);
     }
@@ -638,16 +718,19 @@ const lines = {
   // One action for every button: the line's members in order, each with its owner (-1 as it is, 0 / 1 a team, 2
   // uncaptured). A button in this line that isn't listed leaves it.
   send(l, members) {
-    return net.command(ALL, CMD_KIND_OP, cmd(OP.SET_LINE, ["u16", l.id], ["u8", l.type || 0], ["u8", l.ends ?? 0x21],
+    return net.command(ALL, CMD_KIND_OP, cmd(OP.SET_LINE, ["u16", l.id], ["u8", (l.type || 0) | (l.pdx || 0) << 4], ["u8", l.ends ?? 0x21],
       ["u16", l.retake ?? LINE_RETAKE_S], ["u16", l.advance ?? LINE_ADVANCE_S], ["u8", members.length],
       ...members.flatMap(m => [["u16", m.id], ["i8", m.owner]])));
   },
+  // A button's list of its line, without those that are in another one, or none, by now.
+  membersOf(l) { return l.members.filter(x => !this.in.has(x) || this.in.get(x) === l.id); },
   // The line as shown: its unsaved edits, or as the buttons say.
   view(id, g) {
     if (this.drafts.has(id)) return this.drafts.get(id);
-    const l = g[0].line;
-    return { id, type: l.type, ends: l.ends, retake: l.retake, advance: l.advance,
-             members: (l.members.length ? l.members : g.map(b => b.id)).map(id => ({ id, owner: buttons.get(id) && buttons.get(id).state ? buttons.get(id).state.owner : -1 })),
+    const l = g[0].line, list = this.membersOf(l);
+    for (const b of g) if (!list.includes(b.id)) list.push(b.id);
+    return { id, type: l.type, pdx: l.pdx, ends: l.ends, retake: l.retake, advance: l.advance,
+             members: list.map(id => ({ id, owner: buttons.get(id) && buttons.get(id).state ? buttons.get(id).state.owner : -1 })),
              fresh: new Set() };
   },
   draft(id) {
@@ -678,8 +761,8 @@ const lines = {
     nb.onclick = () => {
       const used = new Set([...ids].map(lineNo));
       let id;
-      for (let k = 0; k < 50; k++) { id = 1 + Math.floor(Math.random() * 65535); if (!used.has(lineNo(id))) break; }
-      this.drafts.set(id, { id, type: LINE_TUG, ends: 0x21, retake: LINE_RETAKE_S, advance: LINE_ADVANCE_S, members: [], fresh: new Set(), isNew: true });
+      for (let k = 0; k < 500; k++) { id = 1 + Math.floor(Math.random() * 65535); if (!used.has(lineNo(id))) break; }
+      this.drafts.set(id, { id, type: LINE_TUG, pdx: 0, ends: 0x21, retake: LINE_RETAKE_S, advance: LINE_ADVANCE_S, members: [], fresh: new Set(), isNew: true });
       this.render();
     };
     box.append(nb);
@@ -689,23 +772,29 @@ const lines = {
     el.className = "ln";
     const warn = [];
     if (!dirty) g.forEach(b => {
-      if (b.line.members.join() !== g[0].line.members.join()) warn.push(`${b.label()} has the line differently`);
-      else if (b.line.members.length !== g.length) warn.push(`${b.line.members.length - g.length} member(s) not heard from`);
+      const list = this.membersOf(b.line);
+      if (list.join() !== this.membersOf(g[0].line).join()) warn.push(`${b.label()} has the line differently`);
+      else if (list.length !== g.length) warn.push(`${list.length - g.length} member(s) not heard from`);
     });
     const first = v.members[0] ? v.members[0].id : 0, last = v.members.length ? v.members[v.members.length - 1].id : 0;
     const others = [...buttons.values()].filter(b => !v.members.some(m => m.id === b.id)).sort((a, b) => a.label().localeCompare(b.label()));
     el.innerHTML =
-      `<div class="row"><span class="swatch" style="background:${lineCol(id)}"></span> <b>Line ${lineNo(id)}</b>` +
+      `<div class="row">${lineDot(id)} <b>Line ${lineNo(id)}</b>` +
       ` <select class="l-type"><option value="0"${v.type === LINE_TUG ? " selected" : ""}>Tug-of-war</option>` +
       `<option value="1"${v.type === LINE_FORGE ? " selected" : ""}>Forge a path</option></select></div>` +
       `<div class="grid">` +
       `<label>Retake after</label><span class="unit"><input type="number" class="l-retake num" min="0" max="3600" value="${v.retake}"> sec</span>` +
       `<label>Advance after</label><span class="unit"><input type="number" class="l-advance num" min="0" max="3600" value="${v.advance}"> sec</span>` +
+      `<label title="Two buttons next to each other held at once, each coming from the other">Both held at once</label><select class="l-pdx">` +
+      [["Only the first captures", "Whichever hold finishes first captures. The other one's build-up slows down until it hears how that one ended, then it captures or stops with the let-down. Never both, as long as the news takes less than a hold to arrive"],
+       ["Stop when the other captures", "A hold stops with the let-down when it hears that the other one has captured. Both can capture if they finish closer together than the news takes to arrive"],
+       ["Both can capture", "A hold that could capture when it was pressed always can"]].map(([n, t], k) =>
+        `<option value="${k}" title="${t}"${k === v.pdx ? " selected" : ""}>${n}</option>`).join("") + `</select>` +
       `<label>Beyond #1</label>${this.teamSelect("l-e1", (v.ends & 15) - 1, first, "nobody")}` +
       `<ol class="l-list span">` +
       v.members.map((m, i) => {
         const b = buttons.get(m.id);
-        return `<li data-id="${m.id}"><span class="handle" title="Drag to reorder">≡</span> <span class="l-name">(${i + 1}) ${b ? b.label() : hex4(m.id)}</span>` +
+        return `<li data-id="${m.id}"${this.picked === m.id ? ' class="pick"' : ""}><span class="handle" title="Tap, then drag to reorder (with a mouse, just drag)">≡</span> <span class="l-name">(${i + 1}) ${b ? b.label() : hex4(m.id)}</span>` +
           ` ${this.teamSelect("l-own", m.owner, m.id, "uncaptured")} <button class="l-rm" title="Take it out of the line">✕</button></li>`;
       }).join("") +
       `</ol>` +
@@ -720,6 +809,7 @@ const lines = {
     el.addEventListener("change", ev => {
       const t = ev.target, d = this.draft(id);
       if (t.classList.contains("l-type")) d.type = +t.value;
+      else if (t.classList.contains("l-pdx")) d.pdx = +t.value;
       else if (t.classList.contains("l-e1")) d.ends = (d.ends & 0xf0) | (+t.value + 1);
       else if (t.classList.contains("l-e2")) d.ends = (d.ends & 0x0f) | (+t.value + 1) << 4;
       else if (t.classList.contains("l-retake")) d.retake = Math.max(0, Math.min(3600, +t.value || 0));
@@ -731,7 +821,11 @@ const lines = {
     });
     el.addEventListener("click", ev => {
       const t = ev.target;
-      if (t.classList.contains("l-rm")) {
+      if (t.classList.contains("handle")) {  // picked: now it can be dragged by touch (dragList)
+        const mid = +t.closest("li").dataset.id;
+        this.picked = this.picked === mid ? null : mid;
+        this.render();
+      } else if (t.classList.contains("l-rm")) {
         const d = this.draft(id), mid = +t.closest("li").dataset.id;
         d.members = d.members.filter(m => m.id !== mid);
         d.fresh.delete(mid);
@@ -751,14 +845,17 @@ const lines = {
     this.dragList($(el, ".l-list"), id);
     return el;
   },
-  // Drag the ≡ handle up or down (pointer events, so it works on a phone too). The listeners are on the
+  // Drag the ≡ handle up or down (pointer events, so it works on a phone too). By touch only once it's been tapped:
+  // until then a finger on it scrolls the page like anywhere else. The listeners are on the
   // document: moving the row in the list would drop a pointer capture on the handle.
   dragList(ol, id) {
     ol.addEventListener("pointerdown", ev => {
       const h = ev.target.closest(".handle");
       if (!h) return;
       const li = h.closest("li");
+      if (ev.pointerType !== "mouse" && !li.classList.contains("pick")) return;
       ev.preventDefault();
+      const was = [...ol.children];
       this.dragging = true;
       li.classList.add("drag");
       const move = e => {
@@ -772,6 +869,9 @@ const lines = {
         document.removeEventListener("pointerup", up);
         document.removeEventListener("pointercancel", up);
         this.dragging = false;
+        const same = [...ol.children].every((x, i) => x === was[i]);
+        if (same) { li.classList.remove("drag"); return; }  // (a tap: the click lets go of it)
+        this.picked = null;
         li.classList.remove("drag");
         const order = [...ol.children].map(x => +x.dataset.id), d = this.draft(id);
         d.members.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
@@ -797,7 +897,7 @@ const lines = {
       // (on the wire: -1 leave it as it is, 0 / 1 a team, 2 uncaptured)
       return { id: m.id, owner: owner !== now || v.fresh.has(m.id) ? (owner < 0 ? 2 : owner) : -1 };
     });
-    this.send({ id, type: v.type, ends: v.ends, retake: v.retake, advance: v.advance }, members);
+    this.send({ id, type: v.type, pdx: v.pdx, ends: v.ends, retake: v.retake, advance: v.advance }, members);
     this.drafts.delete(id);
     this.render();
   },
@@ -1398,7 +1498,8 @@ const timeline = {
       case EV.GPAUSE: return `${u8(0) ? "game paused" : "game resumed"} ${this.who(u16(2))}`;
       case EV.WIN: return i8(0) >= 0 ? `${teamName(i8(0))} won` : "win undone";
       case EV.PRESS: return `lid pressed (for ${teamName(i8(0))})${u8(1) & 1 ? ", line says no" : ""}${u8(1) & 2 ? ", game paused" : ""}`;
-      case EV.STAGE: return `lid still pressed at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
+      case EV.STAGE: if (n >= 4 && u8(3) & 1 && !u8(0)) return `locked out at ${(u16(1) / 1000).toFixed(1)} s: a neighbour in the line was captured`;
+        return `lid still pressed at ${(u16(1) / 1000).toFixed(1)} s: ${STAGE_NAME[u8(0)] || u8(0)} (not final until let go)`;
       case EV.RESULT: return `let go after ${(u16(0) / 1000).toFixed(1)} s: ` +
         (n >= 4 ? RESULT_NAME[u8(3)] || u8(3) : ["nothing", "captured", "paused", "reset", "power off"][u8(2)] || "");
       case EV.POWER: return `power: ${POWER[u8(0)] || u8(0)}`;
@@ -1535,8 +1636,8 @@ const TL = (() => {
           if (hold && hold.b === null) { hold.b = p; hold.result = 5; }  // restarted while held: abandoned
           boot = { p, reason: d[0], boots: u32(d, 1) };
           break;
-        case EV.PRESS: hold = { a: p, b: null, team: i8(d, 0), flags: d[1], stage: 0, result: null, ms: 0 }; holds.push(hold); break;
-        case EV.STAGE: if (hold && hold.b === null) hold.stage = d[0]; break;
+        case EV.PRESS: hold = { a: p, b: null, team: i8(d, 0), denied: !!(d[1] & 1), stage: 0, result: null, ms: 0 }; holds.push(hold); break;
+        case EV.STAGE: if (hold && hold.b === null) { hold.stage = d[0]; if (d[3] & 1) hold.denied = true; } break;
         case EV.RESULT:
           if (hold && hold.b === null) {
             hold.b = p; hold.stage = d[2]; hold.ms = u16(d, 0);
@@ -1971,10 +2072,15 @@ class Btn {
     this.row.className = "ovr";
     this.row.innerHTML = `<div class="nm"><div class="n"></div><div class="b"></div></div>` +
       [0, 1].map(t => `<div class="tb" data-team="${t}"><span class="tv"></span><span class="pie"></span></div>`).join("");
-    this.row.addEventListener("click", () => {
+    const show = () => {
       $(this.el, "details").open = false;
-      this.el.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+      this.el.scrollIntoView();  // (at once, as the section links)
+    };
+    this.row.addEventListener("click", show);
+    this.nav = document.createElement("button");
+    this.nav.innerHTML = `<span class="nv"></span><span class="nt"></span>`;
+    this.nav.addEventListener("click", show);
+    document.getElementById("nav-nodes").append(this.nav);
     document.getElementById("ov").append(this.row);
     const sel = $(this.el, ".sound");
     SOUNDS.forEach((n, i) => sel.add(new Option(n, i)));
@@ -2025,7 +2131,7 @@ class Btn {
     const h = r.hold && r.hold.b === null ? r.hold : null;
     this.state = {
       ...st, owner: g.owner, winner: g.winner, won: g.winner >= 0, running: g.run, gamePaused: g.gp, power: g.power,
-      time: g.clk, owned: g.owned, held: !!h, target: h ? h.team : -1, holdStage: h ? h.stage : 0,
+      time: g.clk, owned: g.owned, held: !!h, target: h && !h.denied ? h.team : -1, holdStage: h ? h.stage : 0,
       heldMs: h ? Math.max(0, p - h.a) : 0,
       boots: r.boot ? r.boot.boots : 1, resetReason: r.boot ? r.boot.reason : 0,
       uptime: r.boot ? Math.max(0, (p - r.boot.p) / 1000) : 0,
@@ -2250,7 +2356,7 @@ class Btn {
       box.style.borderColor = col;
       box.style.background = own ? col : "";
       box.classList.toggle("own", own);
-      box.classList.toggle("tick", live && s.running && s.owner === t && !s.won && s.power !== 2);
+      box.classList.toggle("tick", live && s.running && s.owner === t && !s.won && (s.power !== 2 || timed));  // (off after an idle time, it counts on)
       box.classList.toggle("won", live && s.won && s.winner === t);
       let tv = !live ? "--:--" : timed ? fmtMs(this.liveTime(t), !c.countUp) : this.gameMode() === MODE_ONE ? " " : "–";  // (no-break space, keeps the box height)
       if (live && this.line && this.line.id && !s.won) {
@@ -2271,12 +2377,45 @@ class Btn {
     });
   }
 
+  // Its name in a few letters, for the top bar: the id at the end of a default name, else the start of it, with any
+  // number it ends in (Tower 1, Tower 2).
+  shortName() {
+    const n = this.label().trim(), id = n.match(/[-_ ]([0-9A-F]{4})$/i), num = n.match(/\D(\d{1,2})$/);
+    return id ? id[1].toUpperCase() : num ? n.slice(0, 4 - num[1].length).trim() + num[1] : n.slice(0, 4).trim();
+  }
+  renderNav(live) {
+    const s = this.state, c = this.cfg, b = this.nav, known = s && c, who = known ? (s.won ? s.winner : s.owner) : -1;
+    // The count that's ticking: in a line, the sooner of the teams' waits to take it; else its owner's clock.
+    let t = "";
+    if (known && live && !s.won) {
+      const w = this.line && this.line.id ? [0, 1].map(k => lineRule(this, k)).filter(r => r.enabled && r.wait > 0).map(r => r.wait) : [];
+      if (w.length) t = fmtMs(Math.min(...w), true);
+      else if (s.running && s.owner >= 0 && this.gameMode() !== MODE_TEAMS) t = fmtMs(this.liveTime(s.owner), !c.countUp);
+    }
+    const held = known && live && s.held && s.holdStage === 0 && !s.won && !s.gamePaused && s.target >= 0;
+    b.className = "nn" + (held ? " held" : who >= 0 ? " own" : "") + (live ? "" : " off");
+    $(b, ".nv").textContent = this.shortName();
+    $(b, ".nt").textContent = t;
+    b.title = this.label();
+    const base = who >= 0 ? c.colour[who] : "#2d2738";
+    b.style.background = held ? `conic-gradient(${c.colour[s.target]} ${Math.min(360, 360 * s.heldMs / c.holdMs)}deg, ${base} 0)` : who >= 0 ? base : "";
+  }
+
   render() {
     const s = this.state, c = this.cfg, e = this.el;
     this.renderRow();
     const live = this.live();
+    this.renderNav(live);
     $(e, ".dot").classList.toggle("ok", live);
     e.classList.toggle("off", !live);
+    const lk = this.link(), lkb = $(e, ".lkb"), act = lk && lk === net.active;
+    lkb.hidden = !lk;
+    if (lk) {
+      lkb.className = "lkb" + (!lk.up ? " gone" : act ? " act" : "");
+      lkb.title = !lk.up ? "Connected, reconnecting…" : act ? "Connected, active: this page's link to the network, everything comes in through this node" : "Connected, passive: ready to take over (make it the active one at the top)";
+      lkb.setAttribute("aria-label", lkb.title);
+    }
+    e.classList.toggle("linked", !!lk);
     $(e, ".net").textContent = this.netText();
     const l = this.link();
     $(e, '[data-op="disconnect"]').disabled = !l;
@@ -2284,13 +2423,13 @@ class Btn {
     if (!s || !c) return;
     $(e, ".name").textContent = this.label();
     const lb = $(e, ".lineb"), ln = this.line && this.line.id ? this.line : null;
-    lb.innerHTML = ln ? `<span class="swatch" style="background:${lineCol(ln.id)}"></span> Line ${lineNo(ln.id)} #${ln.index}` : "";
+    lb.innerHTML = ln ? `${lineDot(ln.id)} Line ${lineNo(ln.id)} #${ln.index}` : "";
     // Beside the name, one line that never wraps: USB, the battery (the icon is red-crossed when low),
     // how the page reaches it, and how many other buttons it links to.
     const known = s.power !== 2 || s.battMv;  // off: the % is from the last rest reading
     const nb = s.neighbours.length;
     $(e, ".batt").textContent = [(s.usb ? "⚡" : "") + (known ? `${battIcon(s)}${s.batt}%` : ""),
-      this.link() ? "direct" : "indirect", `${nb} link${nb === 1 ? "" : "s"}`].filter(x => x).join(" · ");
+      `${nb} link${nb === 1 ? "" : "s"}`].filter(x => x).join(" · ");
     // Voltages and sleep, in Advanced (always the same fields, so the line doesn't jump about): the battery
     // estimate and the latest VSYS reading (the cell's terminal, charging or not), USB, time awake.
     const V = mv => (mv / 1000).toFixed(2) + "v";
@@ -2306,14 +2445,14 @@ class Btn {
     if (s.won) { text = `${teamName(s.winner)} WON`; col = c.colour[s.winner]; }
     else if (s.owner >= 0) { text = `${teamName(s.owner)} ${s.running ? "owns it" : "owns it – paused"}`; col = c.colour[s.owner]; }
     else text = `Uncaptured${s.running ? "" : " · not started"}`;
-    if (s.power === 2) text = "Powered off · Power on, or press its lid";
-    else if (s.power === 1) text = "Peeking (showing battery) · press its lid twice, or hold 1.5 s, or Power on";
+    if (s.power === 2) text = `Powered off${s.running && s.owner >= 0 && !s.won && this.gameMode() !== MODE_TEAMS ? `, still counting for ${teamName(s.owner)}` : s.won ? `, ${teamName(s.winner)} won` : ""} · Power on, or hold its lid 3 s`;
+    else if (s.power === 1) text = "Peeking (showing battery) · hold its lid 3 s, or tap it three times, or Power on";
     else if (s.power === 3) text += " · auto-off: dark, still in the game · a tap or any command brings it back";
     else if (s.dimmed) text += ` · idle ${c.idle[1]} min+ (dimmed; auto-off at ${c.idle[2]} min)`;
     else if (s.sparse) text += ` · idle ${c.idle[0]} min+ (half the LEDs)`;
     if (s.gamePaused) text += " · game paused";
     // A hold under way: how far it's got (shown as it goes; only final when it's let go).
-    if (s.held) text += ` · lid pressed ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : ` for ${teamName(s.target)}`);
+    if (s.held) text += ` · lid pressed ${(s.heldMs / 1000).toFixed(1)} s` + (s.holdStage ? `, past the ${STAGE_NAME[s.holdStage]} (not final until let go)` : s.target >= 0 ? ` for ${teamName(s.target)}` : ", the line says no");
     o.textContent = text;
     o.style.background = col && (s.running || s.won) ? col : "";
     o.style.color = col && (s.running || s.won) ? "#111" : "";
@@ -2472,6 +2611,18 @@ document.getElementById("links").addEventListener("click", ev => {
 const allSound = document.getElementById("all-sound");
 SOUNDS.forEach((n, i) => allSound.add(new Option(n, i)));
 allSound.value = SOUNDS.indexOf("Whistle");
+// The section links in the top bar: open the section and bring it up to just under the bar.
+{
+  const bar = document.querySelector("header"), pad = () => { document.documentElement.style.scrollPaddingTop = `${bar.offsetHeight + 8}px`; };
+  new ResizeObserver(pad).observe(bar);  // (its height depends on how many rows the links take)
+  document.getElementById("nav").addEventListener("click", ev => {
+    const b = ev.target.closest("button[data-to]");  // (a node's has its own)
+    if (!b) return;
+    const to = document.getElementById(b.dataset.to);
+    if (to.tagName === "DETAILS") to.open = true;
+    to.scrollIntoView();  // (at once: a smooth scroll gets lost when a section above changes size on the way)
+  });
+}
 document.getElementById("game").addEventListener("click", ev => {
   const b = ev.target.closest("button[data-all]");
   if (!b) return;
@@ -2479,6 +2630,9 @@ document.getElementById("game").addEventListener("click", ev => {
   let data;
   switch (b.dataset.all) {
     case "gpause": data = cmd(OP.GAME_PAUSE); break;
+    case "start": data = cmd(OP.START); break;
+    case "pause": data = cmd(OP.PAUSE); break;
+    case "reset": if (!confirm(`Reset all ${live.length} nodes? Owners and clocks go back to the start.`)) return; data = cmd(OP.RESET); break;
     case "gresume": data = cmd(OP.GAME_RESUME); break;
     // A second from now on the network clock, so they all flash together (or show how far apart the clocks are).
     case "identify": data = cmd(OP.IDENTIFY, ["u16", 3000], ["u32", (net.now() + 1000) >>> 0]); break;
@@ -2487,7 +2641,7 @@ document.getElementById("game").addEventListener("click", ev => {
     case "stopsound": data = cmd(OP.STOP_SOUND); break;
     case "on": data = cmd(OP.POWER_ON); break;
     case "off":
-      if (!confirm(`Power off all ${live.length} buttons?`)) return;
+      if (!confirm(`Power off all ${live.length} nodes?`)) return;
       data = cmd(OP.POWER_OFF); closeLinksSoon([...net.links]); break;
     case "disconnect": for (const l of [...net.links]) l.close(); return;
   }
@@ -2523,17 +2677,19 @@ function schedFill() {
     document.getElementById("s-mesh").value = c.meshEvery ? c.meshEvery : "";
     document.getElementById("s-phase").value = String(c.meshPhase ?? 0);
   }
-  const t = schedTimes(c, n), who = c.schedMs ? `changed by ${hex4(c.schedBy)}` : "the defaults";
-  const mesh = ["a 0.6 s mesh scan", "a 0.6 s mesh scan in place of the last window", "a mesh scan in the first tracker scan"][t.ph];
-  info.textContent = `${who}. With ${n} ranging: cycles of ${mesh}, then ${t.k} x (${t.l} ms tracker scan, ` +
-    `${t.w} ms FTM window, ${t.passes === 2 ? "both ways" : "one way"}): ${(t.p / 1000).toFixed(2)} s` +
-    (t.l < 1000 ? "; tracker scan under 1 s: every other window" : "");
+  const t = schedTimes(c, n), who = c.schedMs ? `Last changed on ${hex4(c.schedBy)}` : "Default settings (never changed)";
+  const sec = ms => `${+(ms / 1000).toFixed(3)} s`;
+  const slots = `${t.k} × (${sec(t.l)} tracker scan + ${sec(t.w)} FTM window, ${t.passes === 2 ? "both ways" : "one way"})`;
+  const cycle = [`a 0.6 s mesh scan, then ${slots}`, `${slots}, with a 0.6 s mesh scan in place of the last window`,
+    `${slots}, with a 0.6 s mesh scan during the first tracker scan`][t.ph];
+  info.textContent = `${who}. With ${n} node${n === 1 ? "" : "s"} ranging, each cycle (${sec(t.p)}) is ${cycle}.` +
+    (t.l < 1000 ? " The tracker scan is under 1 s, so each node ranges in every other window." : "");
 }
 document.getElementById("s-save").addEventListener("click", () => {
   const b = schedNewest(), live = b && b.live() ? b : [...buttons.values()].find(x => x.live() && x.cfg);
   if (!live) { alert("No node reachable to save it on."); return; }
   const period = +document.getElementById("s-period").value;
-  if (!(period >= 0.1 && period <= 60)) { alert("Period: 0.1 to 60 s"); return; }
+  if (!(period >= 0.1 && period <= 60)) { alert("Tracker period length: 0.1 to 60 s"); return; }
   live.write("config", encodeConfig({
     ...live.cfg, ftmDir: +document.getElementById("s-dir").value || 0, periodMs: Math.round(period * 1000),
     trackerPeriods: Math.round(Math.min(60, Math.max(1, +document.getElementById("s-periods").value || 1))),
@@ -2570,6 +2726,7 @@ function tick() {
   reach.update();
   const all = [...buttons.values()], live = all.filter(x => x.live());
   document.getElementById("game").hidden = document.getElementById("det-title").hidden = !net.links.size && !all.length;
+  document.getElementById("nav").hidden = document.getElementById("game").hidden;
   document.getElementById("all-count").textContent = `(${live.length} in network)`;
   renderLinks();
   const gp = live.filter(x => x.state.gamePaused).length;

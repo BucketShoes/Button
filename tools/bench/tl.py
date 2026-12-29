@@ -21,6 +21,7 @@ for seq, i in secs:
         n = s[off]
         if n == 0xFF or n < 6 or off + 1 + n > 4096: break
         b = s[off+1:off+1+n]; off += 1 + n
+        if not (b[0] or b[1]): continue  # a sector's index (src/tlog.c), not an event
         o = b[0] | b[1] << 8; low = b[2] | b[3] << 8 | b[4] << 16; ty = b[5]; p = b[6:]
         t = 0
         if ty == 0 and len(p) >= 5:

@@ -1,6 +1,6 @@
 # Power lifecycle and battery levels
 
-Notes on how the button moves between power states, what each state keeps running, and what is still planned. The user-facing summary is the "Power" section of `design/user-guide.md`; the code is the power section of `src/main.c`.
+Notes on how the button moves between power states, what each state keeps running, and what is still planned. The code is the power section of `src/main.c`.
 
 ## The two things it tracks
 
@@ -12,12 +12,12 @@ Notes on how the button moves between power states, what each state keeps runnin
 | State | Peripherals | Radio | Game | Leaves by |
 |---|---|---|---|---|
 | On | powered | full: network, Coded, phones | runs | idle → auto-off; lid 17 s / BOOT 3 s / page → off; dead battery → dead sleep |
-| Auto-off | dark; ring and displays 1.5 s every 20 s (won: the ring blinks on-off-on-off-on; battery read then) | as on | runs | tap or any command → on (no startup test); countdown at 5:05 or a win → on; idle (setting) → off, not while a countdown runs; dead battery → dead sleep |
-| Peek | powered (battery shown 6 s) | as on | as it was | 2 more presses or a 1.5 s hold → on; otherwise back to off / shipping / low sleep |
-| Off | dark | legacy adverts every 2–2.5 s, phones only | clocks paused (teams owner stays) | lid → peek; page → on; low battery or 8 days → low sleep |
-| Shipping (deep) | off | none | saved | lid or USB appearing → peek → shipping again; USB going → sleeps again |
-| Low (deep) | off | none | saved | lid → peek (can turn on); USB → peek → off; timer every 6 h; PWR_EN held while on USB |
-| Dead (deep) | off | none | saved, clocks run on the LP timer | lid → "bAtt Lo" (no sound) → sleeps again; never peeks or turns on (once a wake reading is back above dead, a press peeks as from low); a reading at every wake: hourly, every minute on USB; up to low → low sleep; ten rest readings in a row below 3.15 V (each ≥ 10 s after the last counted, the last ≥ 10 min after the first; any rest reading counts) → overdischarge (one at or above 3.15 V clears the count, nothing else does); PWR_EN held while on USB |
+| Auto-off | dark; ring and displays 1.5 s every 20 s (won: the ring blinks on-off-on-off-on; battery read then) | as on | runs | any press (it counts as a game press: a hold captures) or any command → on (no startup test); countdown at 5:05 or a win → on; idle (setting) → off, not while a countdown runs; dead battery → dead sleep |
+| Peek | powered (battery shown 6 s) | as on | as it was | 3 presses or a new 3 s hold → on; otherwise back to off / shipping / low sleep |
+| Off | dark | legacy adverts every 2–2.5 s, phones only | switched off by someone: clocks paused (teams owner stays); after an idle time: they run on, a win without the alarm | lid held 3 s → peek; page → on; low battery or 8 days → low sleep |
+| Shipping (deep) | off | none | saved | lid held 5 s, let go within 3 s, 3 taps within 2 s each → on (below); USB appearing → peek → shipping again; USB going → sleeps again |
+| Low (deep) | off | none | saved | lid held 3 s → peek (can turn on); USB → peek → off; timer every 6 h; PWR_EN held while on USB |
+| Dead (deep) | off | none | saved, clocks run on the LP timer | lid → "bAtt Lo" (no sound) → sleeps again; never peeks or turns on (once a wake reading is back above dead, a 3 s hold peeks as from low); a reading at every wake: hourly, every minute on USB; up to low → low sleep; ten rest readings in a row below 3.15 V (each ≥ 10 s after the last counted, the last ≥ 10 min after the first; any rest reading counts) → overdischarge (one at or above 3.15 V clears the count, nothing else does); PWR_EN held while on USB |
 | Overdischarge (deep) | off | none | saved, clocks stop | PWR_EN never on, no reading of the cell. No USB: USB appearing only. USB: a timer only (1 or 15 min), then VSYS with PWR_EN off (the charger's output): ≥ 3.9 V → dead, first reading 15 s later; ≥ 3.7 V → again in 1 min; else 15 min. USB gone after a USB wake → 15 min timer only |
 
 Every deep sleep writes the game to RTC RAM and to flash. RTC RAM and the LP timer survive deep sleep and every reset but a power-on, so the clocks advance by the time away. After a power-on (the cell swapped) the flash copy comes back with the clocks paused. The flash copy is cleared whenever it's on or auto-off again, so a later power-on never brings back a stale game.
@@ -56,7 +56,17 @@ Deep sleep with everything off plus the LDO should be well under 30 µA, compara
 
 The brown-out detector stays at the IDF default (2.51 V on the 3.3 V rail). It's only a backstop for sag under load. A brown-out reset doesn't save power over deep sleep (the chip keeps restarting as the rail recovers), so a high level would just turn load dips into reboot loops.
 
-Shipping has no timer, as asked: only a press or USB wakes it. That's the same as the overdischarge sleep, except that the lid can wake it. So if shipping drifts below 3.15 V, nothing changes until someone taps it. That wake reads the cell and goes into the dead sleep, with no peek, and from there into overdischarge once its readings confirm it. A year in shipping at about 30 µA is about 260 mAh, so a cell put away near empty can still sit below 3.15 V unnoticed until then.
+**Turning on from shipping** (`ship_t`, `ship_wake`, `ship_handshake` in `src/main.c`): deep sleep between the steps, which are kept in RTC RAM.
+
+- A press wakes it once for the battery reading (as ever, so a cell that has drifted low still goes on to the dead sleep), then it sleeps again until the lid opens or the 5 s are up. The closed switches wake it on opening, the open ones not at all.
+- Let go early: only the timer wakes it, 5 s after that press. So whatever the lid does, it's a few short starts every 5 s (simulated: awake about 9 % of the time for a weight tapping on it, 10 % for one rattling on all three switches).
+- 5 s held: the only full start, for "LEt gO" and the taps. Not let go within 3 s: dark, and the next wake is the lid opening.
+- The in-between wakes end before the settings and logs are loaded, and aren't in the wake log (they're counted). The one with the reading takes about as long as a battery check (335 ms awake after the boot loader in the logs).
+- The low and dead sleeps also wake on opening for a switch that's still closed after their 5 s wait, so a held lid doesn't wake them over and over: it takes a release before the next press. (In the dead sleep that opening is one more wake with a reading, and shows nothing.)
+
+**Off (light sleep), the lid held:** no polling. The press arms the closed switches to wake it on opening, and it sleeps until that or until the hold reaches 3 s (the peek). Open, it looks again after 50 ms (bounce). Held on after the peek, only the opening wakes it.
+
+Shipping has no timer except during those steps: only a press or USB wakes it. That's the same as the overdischarge sleep, except that the lid can wake it. So if shipping drifts below 3.15 V, nothing changes until someone taps it. That wake reads the cell and goes into the dead sleep, with no peek, and from there into overdischarge once its readings confirm it. A year in shipping at about 30 µA is about 260 mAh, so a cell put away near empty can still sit below 3.15 V unnoticed until then.
 
 The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in every deep sleep. IDF can't power them down on this chip (there's no RTC memory power-down option for it). They're part of the deep-sleep current, not something added on top. Nothing else runs in shipping or overdischarge: no timer wake, no ULP, no peripherals, no radio.
 
@@ -67,9 +77,14 @@ The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in eve
   - in every deep sleep it's an ext1 wake: appearing in all of them, going in all but overdischarge;
   - in light sleep it's read whenever something else wakes the chip.
   A power bank, a charger and a computer all look the same here.
-- **USB data** means a computer has enumerated the button and sends it a frame every millisecond. Only the awake states care about it:
-  - **On and peek:** the button holds itself awake for a while, so a computer can enumerate it: 30 s after a boot, after turning on and after USB power appears, and 5 min after a BOOT press.
-  - **On, peek, auto-off and off:** while a computer is sending frames, ESP-IDF keeps the chip out of light sleep (`CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION`). In auto-off and off a computer only gets there if it enumerated the button while it was awake, because light sleep takes the USB pad down. Once it has, it keeps the chip awake (not on) for as long as it stays connected, which is harmless on a computer's power.
+- **VBUS present doesn't mean there's enough power** to charge the cell and run. In the lower battery levels (dead, overdischarge) and the lower power modes, don't assume it does: a supply can hold VBUS high and still give too little, and the cell would go on draining. In the higher ones the assumption is fine. So dead and overdischarge sleep by their own rules whatever is on USB, a working data connection included.
+- **USB data** means a computer has enumerated the button and sends it a frame every millisecond (`usb_lock_update` in `src/main.c`):
+  - **On, peek and auto-off:** the button holds itself awake for 30 s after USB power appears, a start, or turning on from off, so a computer can enumerate it, and then for as long as the frames come. (Auto-off's display flash is not one of these: it holds nothing awake.)
+  - **Off:** never held awake for USB, computer or not. It may be charging from a power bank, which mustn't be flattened.
+  - **Off the bus whenever it isn't held awake** (from 2026-12-29), D+ let go as with the cable out. Light sleep takes the USB pad down and each wake puts it back, so before, a computer saw a device come and go many times a second without ever answering, and Windows gave up on the port until a replug (seen with the buttons off, plugged in). This holds nothing awake itself.
+  - **"Stay awake while on"** keeps it on the bus too, for as long as that setting keeps it awake with USB power there.
+  - **After the computer has slept,** it finds the button gone: turning it on from off, Reboot on the page, or a replug brings it back.
+  - D+ has two pull-ups, the USB block's and the pad's own, and both have to go for a hub to see it leave (`usb_bus`).
   - **Deep sleeps:** data counts for nothing. The USB peripheral is off and only the VBUS rail can wake the chip.
 
 ## Idle times (settings, config bytes 38–45)
@@ -79,7 +94,7 @@ The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in eve
 | Half the LEDs | 11 min | every second ring and strip LED off |
 | Dim | 31 min | 10 % brightness |
 | Auto-off | 61 min | dark, still in the game and network (11 min at most when low) |
-| Off | 121 min | auto-off becomes off; not while a countdown runs on this button |
+| Off | 121 min | auto-off becomes off; not while a countdown runs on this button (a count-up runs on while off) |
 
 Idle means no press and no BLE command on this button.
 
@@ -96,6 +111,17 @@ Idle means no press and no BLE command on this button.
 - **Storage charge on USB** (design/plans.md): unchanged.
 
 ## Wake time while on or off (BLE)
+
+- **Where it goes** (all four, 2026-12-29, on battery with light sleep allowed: 37–45 minutes on and 31–45 in
+  auto-off, 3D42 only 9 and 7; device scanning off, 4 nodes, tracker period 1 s, 2 periods a window): awake 61–65 % on, 45–47 % in
+  auto-off. By the schedule and the wake counts:
+  - about 26 %: ranging, 760 ms of Wi-Fi every 2.76 s (every 9 s until 2026-12-22, about 8 %);
+  - about 4 %: the mesh scan, 600 ms every 14.4 s;
+  - about 15 %: BLE, some 12 wakes a second, most 5–20 ms long, for a radio event of 1–3 ms. The controller wakes 3.2 ms
+    ahead of each (`BLE_RTC_DELAY_US_LIGHT_SLEEP`). They're the legacy advert every 100–150 ms (for phones), the Coded
+    one every 500–550 ms, and each button link's interval (225–275 ms since November), with 3 links each. Both ends of
+    a link wake at the same moment, so awake LEDs flash in pairs;
+  - on only, about 16 %: the game loop's passes, every 20 ms (from 2026-12-29 two each half blink of the colon, 62 ms).
 
 - **Other devices scanning:** an active scanner (any phone with Bluetooth on scans now and then) answers our adverts with scan requests, and the controller replies. That stretches an advert event by a fraction of a millisecond. It's handled inside the radio's own wake for that advert, so it adds little and doesn't wake the CPU for longer.
 - **Our own scanning while on:** this costs much more. The network scans (the "extended discovery" in the log every few seconds) and keeps Coded adverts going, so on and auto-off spend far more time awake than off.

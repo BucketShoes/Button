@@ -178,15 +178,15 @@ The first byte is the opcode.
 | 15 | | reboot (settings kept), after about 4.5 s (1 s so the network passes it on). First it is off the USB bus for 3 s (its D+ pull-up off, with no light sleep from the command on), as if unplugged, so a PC that marked its port as failed finds it again |
 | 16 | | game pause: stop the clocks, remembering whether they were running |
 | 17 | | game resume: undo a game pause (runs again only if it was running before) |
-| 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A lid press or USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
+| 18 | | shipping mode (was "factory off"): deep sleep with BLE off after about 1.5 s (so the network passes the command on), on battery or USB. Saved: any reset comes back to it. A 5 s hold and three taps turn it on (`design/power-lifecycle.md`); USB appearing peeks, then it goes back to shipping unless the peek turned it on; USB going just sleeps again |
 | 19 | | (removed: was the awake LED switch, now config byte 3, bit6) |
-| 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type 0 tug-of-war, 1 forge-a-path; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
+| 20 | u16 id, u8 type, u8 ends, u16 retake s, u16 advance s, u8 n, n × (u16 node, i8 owner) | a line, to every button: those listed are the line in that order; a button in that line that isn't listed leaves it (back to its own mode), so n 0 ends the line. type bits 0–3: 0 tug-of-war, 1 forge-a-path; bits 4–5, two neighbours held at once, each coming from the other (from 2026-12-25): 0 only the first captures (the other waits for its result), 1 a hold stops when it hears the other captured, 2 both can; ends: low nibble the team beyond #1, high nibble beyond #n (0 none, 1, 2). Joining sets teams-only mode; owner 0 / 1 also sets the owner and its team after a reset while in the line, 2 sets uncaptured, −1 leaves them (the button's own after-reset setting is never changed) |
 | 21 | i8 owner, i8 winner, u8 flags, i32 ×2 clocks, u32 ms owned | restore (a rewind from the page): the game state as it was at an earlier moment, into a game pause. flags bit0: it runs again at the game resume. u32: how long it had been owned by its owner while running (a line's lockouts carry on from there; 0xFFFFFFFF: unknown, none). Logged as a snapshot with cause 6 |
 | 22 | u8 mode, u8 flags, i32 x, i32 y | where the map has it (`design/map.md`): mode 0 free, 1 locked, 2 mobile; flags bit0 a position given (a lock, or a free node's saved place), bit2 it's x, y in cm east and north of the map's origin (which only the phones hold; without bit2 the position is dropped). Kept, and logged as a place event |
 | 23 | u32 network ms | (no longer used, ignored: was a full FTM round at that time; ranging runs in slots all the time, `design/map.md`) |
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
-| 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
+| 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`, and off the bus). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
 
 Sound ids:
 
@@ -237,7 +237,10 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   A phone sends one after subscribing, and again to switch between active and passive. The button answers with
   its own hello, which tells the phone its node id. Button links exchange hellos too. A button sends nothing else on a link until its hello has gone (from 2026-12-20): the other end takes no items or time from a link before its hello, so anything sent first would be dropped there.
 - **Items:** any number of `u16 origin, u8 stream (4), u32 the low 32 bits of the event's network ms, u8 len,
-  payload`. Events only (below).
+  payload`. Events only (below). Between buttons (from 2026-12-29), an item with no payload and stream 5 or 6 goes
+  before each origin's first event in a frame: its time is of the event before that one in the sender's log. 5: a
+  receiver that hasn't got that one takes none of that origin's in the frame, and sends its event summary again. 6: the
+  sender has a gap there itself, so they're taken anyway. Skip any stream you don't know.
 - **Heartbeat:** u32 a hash of the sender's event summary (to phones: 0). Sent once a second on every link, active
   or passive. If two buttons' hashes still differ after 30 s (not just events on their way), they send each other
   their event summaries again: a safety net, not part of the normal flow.
@@ -280,8 +283,8 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
   last hour, Get everything); from then, "everything" starts at the oldest record held, not the oldest of the few
   snapshots remembered per origin (which reached only hours back).
 - **Backfill** (phones only, from 2026-12-17): u32 from, u32 to (network ms, low 32 bits; from 1: from the start of
-  the log; from 0: stop). The events in that window, read from each origin's snapshot at or before `from` (the oldest
-  record held when that snapshot isn't among the few remembered per origin) to where the log ended when asked, on a
+  the log; from 0: stop). The events in that window, read from the log's sector that `from` is in to where the log
+  ended when asked, on a
   cursor of its own: a frame of it goes only when the live cursor has nothing to send, and while fewer than 3 frames
   of any kind are in flight on that link (its stream cap is 4, so one is always left for live and the rest; "nothing
   in flight" ran it at about a third of its speed). Items as live ones (a snapshot carries its whole time,
@@ -296,8 +299,7 @@ Everything on characteristic 6 is a frame: centrals write them, the button notif
 The payload is u8 type, then its data. The time is the item's version (the low 32 bits of network ms, unique per
 origin); a snapshot's data starts with the high 40 bits of its time, and every other event is placed as the first
 time at or after the one before it from the same origin. So a receiver takes an origin's events only in order, and
-from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to (a
-button's catch-up goes back 64 KB of the log at most). Every button keeps every button's events
+from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to. Every button keeps every button's events
 (`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line and the status, so
 it's a whole place to start reading from.
 
@@ -315,7 +317,7 @@ it's a whole place to start reading from.
 | 9 | power | u8 (0 on, 1 peek, 2 off, 3 auto-off) |
 | 10 | start (boot) | u8 restart reason, u32 restarts since power-on. A hold with no result before it was abandoned |
 | 11 | network time jumped | ms: u32, or u64 when it doesn't fit (from 2026-12-20; anything added later goes after a full 8 bytes). To take out of a running clock's time, and to place this button's earlier events: from 2026-12-20 it's logged at the time before the jump, ahead of anything else, so it applies to every event before it in the log (before, it was at the new time, after any snapshot that came first) |
-| 12 | hold stage reached | u8 stage (as type 8), u16 ms held: shown as it goes, not final until the result |
+| 12 | hold stage reached | u8 stage (as type 8), u16 ms held, u8 flags (from 2026-12-25; bit0 a line says no): shown as it goes, not final until the result. Stage 0 with bit0: locked out part way, by a neighbour's capture |
 | 13 | settings | `config_t` (67 bytes, as characteristic 3; 62 in version 10, 60 in 9, 51 before version 9, 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
 | 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low, bits 4-5 from 2026-12-24 its FTM ranging, for the radio schedule's list: 0 not stated, 1 not ranging, 2 ranging fixed, 3 ranging mobile), posted on any change and at least every 29.5 min of network time, i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most), then (from 2026-12-21) i8 chip temperature in °C (−128: no reading; missing from older firmware) |
@@ -346,7 +348,7 @@ own events record what it did ("owner set by admin X").
 line when it owns a neighbour (or the end beyond it), the button isn't already theirs (and, forge-a-path, isn't owned
 at all), the retake time has passed since the button's own capture, and the advance time since that neighbour's
 (each from the owner-changed time in its events). A neighbour never heard from doesn't block. The id is random or
-from the members, shared by the line's buttons; its number 1–6 and colour are id mod 6. Command 20 sets a whole
+from the members, shared by the line's buttons; its letter and colours are one of 19, by murmur3's finaliser over the id (`LINE_KIND` in `src/main.c`; until 2026-12-25 a number 1–6 and a colour, id mod 6). Command 20 sets a whole
 line at once. Forming by holding: see `design/event-sync.md`, "Lines".
 
 ### Network time
@@ -378,4 +380,4 @@ held, u8 USB power (VBUS sense's level), u16 VBUS mV, u32 the USB block's conf0 
 pulls and the override; the register is read only while the block's clock is on and it isn't in reset), u8 bus
 clock on, u8 block in reset, u16 SOF frame number, then u16 again 3 ms later (different: the PC is sending frames),
 u8 bus-reset state, u8 IDF's "connected", u32 int_raw, u8 the last sub, u8 its first arg, u16 seconds since it
-(0xFFFF: none), u32 uptime s.
+(0xFFFF: none), u8 on the USB bus (from 2026-12-29; before, 0), u8 0, u32 uptime s.

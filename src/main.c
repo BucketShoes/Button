@@ -22,13 +22,22 @@
 //   hold H+9 s    reset
 //   hold H+14 s   power off ("HoLd" "oFF" and a falling tone from H+10 s)
 //   after a win, a hold of H silences the alarm
+//   (all of these but the capture itself count from the end of the capture's
+//   call: s_hold_shift)
+//   game paused   from the page: no capture; a hold of H+4 s takes this one out
+//                 of it, into a regular pause, so the page is never needed
 //   3 taps        battery
+//   4 taps        its line's letter, colours and place
+//   several held together to the reset: they form a line; one alone leaves its
 //   BOOT 3 s      power off ("HoLd" "oFF", falling tone; no need to let go)
-//   when off      a press peeks (battery shown); 2 more presses, or a hold of
-//                 1.5 s started during the peek: on
+//   auto-off      any press: straight back on, and it's a game press as usual
+//   when off      a hold of 3 s peeks (battery shown), dark until then; then
+//                 3 presses, or a new hold of 3 s: on
+//   shipping      a hold of 5 s, let go, 3 taps, each step prompted: on
 //   BOOT 8 s      restore default settings
 //
-// No Wi-Fi. BLE is on, also while off (slow adverts). Light sleep when idle.
+// BLE is on, also while off (slow adverts). Wi-Fi only for ranging (ftm.c).
+// Light sleep when idle.
 
 #include <math.h>
 #include <stdbool.h>
@@ -60,6 +69,7 @@
 #include "hal/wdt_hal.h"
 #include "soc/rtc.h"
 #include "soc/gpio_struct.h"
+#include "soc/io_mux_reg.h"
 
 #include "audio.h"
 #include "ble.h"
@@ -98,6 +108,8 @@ static const char *TAG = "button";
 #define BOOT_FACTORY_MS  8000  // ... and this long restores default settings
 #define STATE_PUBLISH_MS 200
 #define LOOP_MS          5
+#define LOOP_STEP_MS     20     // on, with something moving on the LEDs or a sound due on the second
+#define BLINK_HALF_MS    125    // half the displays' fastest blink (the running colon, 4 Hz)
 
 #define CENTRE_LEVEL     64    // team-colour centre LEDs, "medium"
 #define RING_LEVEL       255   // ring while owned
@@ -112,7 +124,6 @@ static const rgb_t WHITE = {255, 255, 255};
 // Uncaptured: a pale mint green, unlike any team colour and unlike the white used for counts.
 static const rgb_t UNCAPTURED_COLOUR = {70, 255, 128}; //blue over 128 so its cyan at 2% brightness with rounding
 static const rgb_t RED = {255, 0, 0};
-static const rgb_t GREEN = {0, 255, 0};
 
 // Ring positions in clockwise order from north (chain indices).
 static const int RING_CW[6] = {3 /*N*/, 2 /*NE*/, 7 /*SE*/, 6 /*S*/, 5 /*SW*/, 4 /*NW*/};
@@ -183,7 +194,7 @@ static bool medieval(void) { return s_cfg.sound_set == SOUNDS_MEDIEVAL; }
 #define PLAIN_GAIN_MEDIEVAL 128
 static void play(sound_t s)
 {
-    for (int i = 0; i < s.count; i++) audio_play(s.v[i].slot, s.v[i].notes, s.v[i].n);
+    for (int i = 0; i < s.count; i++) audio_play_from(s.v[i].slot, s.v[i].notes, s.v[i].n, s.v[i].from);
 }
 static void start_build(uint32_t ms) { play(sounds_build(s_cfg.sound_set, ms)); }  // ends at the capture
 static void stop_build(void)
@@ -332,7 +343,11 @@ static int s_hold_target;  // team the capture will go to (decided at the press,
 static int s_hold_last_sec;
 static bool s_build_started;
 // A capture's call plays out before the count towards the pause starts: the pause, reset and power-off
-// points of this hold move later by its length (0 for a hold that didn't capture).
+// points of this hold move later by its length (0 for a hold that didn't capture). So the call isn't talked over, and
+// what comes next is clearly something else. And by the longer of the two teams' calls whichever it was, so buttons
+// held together to form a line reach the reset together even with different owners: letting go of the whole stack then
+// is a reset on every one. (One that couldn't capture, by a line's rule, a game pause or a win, has no call and is up
+// to 1.5 s ahead; the 5 s between the reset and the power-off cover it.)
 static uint32_t s_hold_shift;
 #define CAPTURE_DARK_MS 100  // at the capture the ring and displays go dark this long: "done", then the new owner
 // This hold started during a game pause: no capture. Held to the pause point it
@@ -341,6 +356,7 @@ static bool s_hold_gp;
 static bool s_off_warn_started;
 static bool s_lid_off_request;  // held to the power-off point; the main loop turns it off
 
+static bool s_press_woke;  // this press brought it back from auto-off
 static int s_taps;
 static uint32_t s_last_tap_ms;
 static uint32_t s_batt_until, s_ident_until;
@@ -368,8 +384,15 @@ static rgb_t team_colour(int t)
 {
     return (rgb_t){s_gamma[s_cfg.colour[t][0]], s_gamma[s_cfg.colour[t][1]], s_gamma[s_cfg.colour[t][2]]};
 }
-static uint32_t hold_capture_ms(void) { return s_cfg.hold_ms; }
-static uint32_t hold_count_ms(void) { return s_cfg.hold_ms + s_hold_shift; }  // the count to the pause starts
+// A hold in a line that waits for the one beside it (LINE_PDX_NEVER) builds up more slowly: how far it has got, as ms of
+// a normal hold, and how much later than usual it captured (or was locked out), which moves the later stages too.
+static bool s_hold_slow;
+static float s_hold_prog, s_hold_rate;
+static uint32_t s_hold_prog_at, s_hold_late;
+static uint32_t s_hold_len;               // how long this hold is expected to take to the capture, as things stand
+static uint32_t s_build_len, s_build_at;  // the hold the build-up playing was made for (0: none yet), and when it started
+static uint32_t hold_capture_ms(void) { return s_cfg.hold_ms + s_hold_late; }
+static uint32_t hold_count_ms(void) { return hold_capture_ms() + s_hold_shift; }  // the count to the pause starts
 static uint32_t hold_pause_ms(void) { return hold_count_ms() + PAUSE_EXTRA_MS; }
 static uint32_t hold_reset_ms(void) { return hold_count_ms() + RESET_EXTRA_MS; }
 static uint32_t hold_off_ms(void) { return hold_count_ms() + OFF_EXTRA_MS; }
@@ -424,7 +447,7 @@ typedef struct __attribute__((packed)) {
     uint16_t id;         // 0 = not in a line
     uint8_t index;       // 1..n: where this button is in members (worked out from them)
     uint8_t n;
-    uint8_t type;        // LINE_TUG, LINE_FORGE
+    uint8_t type;        // bits 0-3 LINE_TUG, LINE_FORGE; bits 4-5 LINE_PDX_* (from 2026-12-25; 0 before)
     uint8_t ends;        // low nibble: the team beyond index 1 (0 none, 1, 2); high nibble: beyond index n
     uint16_t retake_s;   // a node just captured can't be taken back for this long
     uint16_t advance_s;  // a node can't be taken for this long after the neighbour that opens it was captured
@@ -434,9 +457,15 @@ typedef struct __attribute__((packed)) {
     uint16_t members[LINE_MEMBERS];  // node ids, in order
 } line_t;
 enum { LINE_TUG = 0, LINE_FORGE = 1 };
+// Two neighbours held at once, each coming from the other (a paradox if both capture): what a hold does when the
+// other one gets there first. NEVER: hearing of a hold beside it that will finish before it, it waits for that one's
+// result, its build-up slowed down meanwhile, so only one of them captures as long as events take less than a hold to
+// arrive. HEARD: it stops when it hears the other has captured. ALLOW: a hold that could capture when it was pressed does.
+enum { LINE_PDX_NEVER = 0, LINE_PDX_HEARD = 1, LINE_PDX_ALLOW = 2 };
 #define LINE_RETAKE_S      3      // defaults
 #define LINE_ADVANCE_S     5
-#define LINE_JOIN_SHOW_MS  15000  // "LinE" on joining, with the sweep down the line
+#define LINE_JOIN_SHOW_MS  15000  // "LinE" on joining, with the sweep down the line. Taps don't end it: buttons are
+                                  // usually stacked and pushed together to form one, and get tapped by accident
 #define LINE_TAP_SHOW_MS   2000   // the same on a quadruple tap
 #define NEED_SHOW_MS       2000   // "nEEd" after a denied press
 #define DENIED_FLASH_MS    150
@@ -446,9 +475,10 @@ static line_t s_line;
 static uint32_t s_owned_since;  // local ms the owner changed, moved on while not running (game time; sent as
                                 // network ms; 0 = unknown: no lockout)
 static int s_owned_last = -2;
-static uint32_t s_line_show_until, s_need_until, s_denied_flash_until;
+static uint32_t s_line_show_until, s_line_sweep_until, s_need_until, s_denied_flash_until;
 static int s_need;              // the node to take first, after a denied press (-1: none)
 static bool s_denied;           // this press can't capture (a line's rule)
+static bool s_line_soon[2];    // per team: in the last LINE_SOON_MS of a count
 static int s_line_seen[2] = {-1, -1};  // per team: 0 can't take it, 1 counting down, 2 can (-1 not yet looked)
 static uint32_t net_now(void) { return (uint32_t)mesh_net_ms64(); }
 // Network time only says when, as how long before now; it jumps when it syncs. So what a button keeps track
@@ -467,21 +497,54 @@ static uint32_t local_of_net(uint32_t stamp)
 }
 static uint32_t net_of_local(uint32_t local) { return net_now() - (now_ms() - local); }
 static bool in_line(void) { return s_line.id && s_line.n && s_line.index >= 1 && s_line.index <= s_line.n; }
-static bool line_showing(uint32_t now) { return (int32_t)(s_line_show_until - now) > 0; }
+static bool line_joining(uint32_t now) { return (int32_t)(s_line_sweep_until - now) > 0; }  // the display from joining
+// (Not over a real hold: what that does is shown. It's back after it, if there's time left.)
+static bool line_showing(uint32_t now)
+{
+    return (int32_t)(s_line_show_until - now) > 0 && !(s_face.state && input_held_ms(&s_face) >= TAP_MAX_MS);
+}
 static bool need_showing(uint32_t now) { return (int32_t)(s_need_until - now) > 0; }
 
-// A line's identity colour and number (1-6) both come from its id, so they're the same on every button.
+// A line's identity: a letter and one or two colours, both from its id, so they're the same on every button (and
+// in the page: docs/index.html, LINE_KINDS). The letters are the ones that read well on 7 segments; the colours are
+// six, alone or in pairs that can be told apart (not red with orange, nor blue with cyan). A pair has no order: there's
+// no blue and red as well as red and blue. The single colours are on the letters they start with (L: light).
 // LED values as sent (no gamma), picked for these LEDs: green far brighter than red and blue, blue
 // towards cyan; nothing near the team purple and yellow, and no pink (it looks white).
-#define LINE_NUMBERS 6
-static const rgb_t LINE_COLOURS[LINE_NUMBERS] = {{255, 0, 0}, {255, 24, 0}, {0, 110, 0}, {0, 0, 255}, {255, 140, 200}, {0, 90, 255}};
-static int line_number(uint16_t id) { return id % LINE_NUMBERS + 1; }
-static rgb_t line_colour(uint16_t id) { return LINE_COLOURS[id % LINE_NUMBERS]; }
-static uint16_t line_id_of(const uint16_t *ids, int n)
+#define L_RED    {255, 0, 0}
+#define L_ORANGE {255, 24, 0}
+#define L_GREEN  {0, 110, 0}
+#define L_CYAN   {0, 110, 130}
+#define L_BLUE   {0, 0, 255}
+#define L_WHITE  {255, 140, 200}
+#define LINE_KINDS 19
+typedef struct {
+    char letter;
+    rgb_t c[2];  // the same twice for a single colour
+} line_kind_t;
+static const line_kind_t LINE_KIND[LINE_KINDS] = {
+    {'A', {L_RED, L_BLUE}},     {'b', {L_BLUE, L_BLUE}},     {'c', {L_CYAN, L_CYAN}},   {'d', {L_RED, L_GREEN}},
+    {'E', {L_RED, L_CYAN}},     {'F', {L_RED, L_WHITE}},     {'G', {L_GREEN, L_GREEN}}, {'h', {L_ORANGE, L_BLUE}},
+    {'i', {L_ORANGE, L_GREEN}}, {'J', {L_ORANGE, L_CYAN}},   {'L', {L_WHITE, L_WHITE}}, {'n', {L_ORANGE, L_WHITE}},
+    {'o', {L_ORANGE, L_ORANGE}}, {'P', {L_BLUE, L_GREEN}},   {'Q', {L_BLUE, L_WHITE}},  {'r', {L_RED, L_RED}},
+    {'t', {L_GREEN, L_CYAN}},   {'U', {L_GREEN, L_WHITE}},   {'Y', {L_CYAN, L_WHITE}},
+};
+// Which one: murmur3's finaliser over the id (the id alone, mod the count, kept giving the same few).
+static int line_kind(uint16_t id)
 {
-    uint16_t id = (uint16_t)esp_rom_crc32_le(0x4C696E65u, (const uint8_t *)ids, (uint32_t)(n * sizeof ids[0]));
-    return id ? id : 1;
+    uint32_t x = id;
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return (int)(x % LINE_KINDS);
 }
+static char line_letter(uint16_t id) { return LINE_KIND[line_kind(id)].letter; }
+static rgb_t line_colour(uint16_t id, int half) { return LINE_KIND[line_kind(id)].c[half]; }  // 0 the top, 1 the bottom
+// The half a ring LED is in (clockwise from north): NW, N, NE the top, by DISP1 and LED1; SE, S, SW the bottom, by
+// DISP2 and LED2. The page's dots are the same way up.
+static int ring_half(int i) { return (i + 1) % 6 / 3; }
 static void sort_ids(uint16_t *ids, int n)
 {
     for (int a = 1; a < n; a++)
@@ -490,6 +553,11 @@ static void sort_ids(uint16_t *ids, int n)
             ids[b] = ids[b - 1];
             ids[b - 1] = t;
         }
+}
+static uint16_t line_id_of(const uint16_t *ids, int n)
+{
+    uint16_t id = (uint16_t)esp_rom_crc32_le(0x4C696E65u, (const uint8_t *)ids, (uint32_t)(n * sizeof ids[0]));
+    return id ? id : 1;
 }
 
 // ---- other buttons, from their events
@@ -511,11 +579,17 @@ typedef struct {
     int64_t stopped_t;    // not running since (network ms; 0: running)
     int64_t press_t;      // its latest press (0: none)
     uint8_t hold, stage, result;
+    int8_t press_team;    // that press: the team it's for, and whether it can capture (no line, game pause or win
+    bool press_no;        // in the way, then or since)
+    uint32_t stage_ms;    // local ms its latest stage came in
+    uint16_t hold_ms;     // its hold to capture (its settings; 0: not known)
     // The hold this button's forming is about (while s_form.on: its latest press from before this button let go;
     // later presses, captures in the game, don't change it).
     int64_t ep_t;
     uint8_t ep_hold, ep_result;
     uint16_t line_id;     // the line it's in (0: none)
+    uint16_t left_id;     // the line it was in before that, and when it left it (network ms)
+    int64_t left_t;
     int64_t prop_t;       // its latest forming proposal (0: none), and what it proposed
     uint16_t prop_id;
     uint8_t prop_n;
@@ -568,6 +642,28 @@ static void peer_run(peer_t *p, bool run, int64_t t)
     p->running = run;
 }
 
+// The team a button has just captured for, while it's still held (its capture point reached, its result not in yet),
+// or -1. Not for long: the stage is over by the pause, and a button that stopped there says nothing more.
+#define HOLD_TAKEN_MS 10000
+static int peer_taking(const peer_t *p)
+{
+    if (p->hold != HOLD_HELD || p->stage != HS_CAPTURED || p->press_no) return -1;
+    return now_ms() - p->stage_ms < HOLD_TAKEN_MS ? p->press_team : -1;
+}
+
+// The team a button being held will capture for before my_end (network ms, this button's own hold; equal: the lower id
+// first), or -1. Both ends work it out from the same two press events, so they agree on who's first. *end: when. Given up
+// on LINE_WAIT_MS after that with nothing heard: long enough for the news to come, short enough that the slowed
+// build-up doesn't drag (3 s until 2026-12-29).
+#define LINE_WAIT_MS 2000
+static int peer_will_take(const peer_t *p, int64_t my_end, int64_t *end)
+{
+    if (p->hold != HOLD_HELD || p->stage != HS_BUILD || p->press_no) return -1;
+    *end = p->press_t + (p->hold_ms ? p->hold_ms : s_cfg.hold_ms);
+    if (*end > my_end || (*end == my_end && p->id > mesh_id()) || mesh_net_ms64() >= *end + LINE_WAIT_MS) return -1;
+    return p->press_team;
+}
+
 typedef struct {
     bool found, since_known;
     int owner;
@@ -600,10 +696,11 @@ typedef struct {
     int32_t wait_ms;
     int need;
 } line_rule_t;
+static int line_need(int team);
 static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
 {
     line_rule_t r = {false, 0, -1};
-    if (s_owner == team || (s_line.type == LINE_FORGE && s_owner >= 0)) return r;
+    if (s_owner == team || ((s_line.type & 15) == LINE_FORGE && s_owner >= 0)) return r;
     int32_t wait = INT32_MAX;
     for (int side = -1; side <= 1; side += 2) {
         int idx = s_line.index + side;
@@ -619,8 +716,7 @@ static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
         if (w < wait) wait = w;
     }
     if (!r.enabled) {
-        if (line_end_team(-1) == team) r.need = s_line.index - 1;
-        else if (line_end_team(1) == team) r.need = s_line.index + 1;
+        r.need = line_need(team);
         return r;
     }
     if (s_owner >= 0 && s_owned_since) {
@@ -629,6 +725,41 @@ static line_rule_t line_rule(int team, uint32_t now)  // now: local ms
     }
     r.wait_ms = wait > 0 ? wait : 0;
     return r;
+}
+
+// A hold that could capture when it was pressed: has a neighbour's capture since taken away what let it? Only whether
+// team still owns a node beside this one, not the counts: a press is allowed at the end of a count, and the clocks
+// agreeing better a moment later mustn't take it back. A neighbour still held past its capture point counts as
+// captured already, though its capture event only comes when it's let go. MAYBE (with my_end, LINE_PDX_NEVER): it will
+// have, if the holds beside it that finish before my_end do capture; *until (network ms): how long to wait for them.
+enum { LOST_NO, LOST_MAYBE, LOST_YES };
+static int line_lost(int team, int64_t my_end, int64_t *until)
+{
+    bool maybe = false;
+    *until = 0;
+    for (int side = -1; side <= 1; side += 2) {
+        int idx = s_line.index + side;
+        if (idx < 1 || idx > s_line.n) {
+            if (line_end_team(side) == team) return LOST_NO;
+            continue;
+        }
+        line_node_t nd = line_node(idx);
+        if (!nd.found) return LOST_NO;  // (never heard from: doesn't block)
+        const peer_t *p = peer_find(s_line.members[idx - 1]);
+        int taking = p ? peer_taking(p) : -1;
+        if ((taking >= 0 ? taking : nd.owner) != team) continue;
+        int64_t end;
+        int will = p && my_end ? peer_will_take(p, my_end, &end) : -1;
+        if (will < 0 || will == team) return LOST_NO;
+        maybe = true;
+        if (end + LINE_WAIT_MS > *until) *until = end + LINE_WAIT_MS;
+    }
+    return maybe ? LOST_MAYBE : LOST_YES;
+}
+// The node team has to take first to get to this one: the next one towards its end (-1: it has no end).
+static int line_need(int team)
+{
+    return line_end_team(-1) == team ? s_line.index - 1 : line_end_team(1) == team ? s_line.index + 1 : -1;
 }
 
 static void apply_config(const config_t *in, uint32_t now);
@@ -677,9 +808,9 @@ static bool line_join(const line_t *in, int owner, uint32_t now)
         s_owned_since = 0;
     }
     s_line_seen[0] = s_line_seen[1] = -1;  // (no alert or bell for what a reorganising changed)
-    if (moved) s_line_show_until = now + LINE_JOIN_SHOW_MS;
+    if (moved) s_line_show_until = s_line_sweep_until = now + LINE_JOIN_SHOW_MS;
     tl_snapshot(SNAP_LINE);
-    ESP_LOGI(TAG, "line %u (%04X): %d of %d, owner team %d", line_number(s_line.id), s_line.id, s_line.index, s_line.n, s_owner + 1);
+    ESP_LOGI(TAG, "line %c (%04X): %d of %d, owner team %d", line_letter(s_line.id), s_line.id, s_line.index, s_line.n, s_owner + 1);
     return true;
 }
 static void line_leave(uint32_t now)
@@ -689,13 +820,20 @@ static void line_leave(uint32_t now)
     config_blob_save("line2", &s_line, sizeof s_line);
     if (mode_game(s_cfg.mode) != MODE_TEAMS) game_reset(now);  // (back to its own mode, which the line never changed)
     s_line_show_until = now + LINE_TAP_SHOW_MS;
+    s_line_sweep_until = now;
     tl_snapshot(SNAP_LINE);
     ESP_LOGI(TAG, "left the line");
 }
 
 // A neighbour's capture that opens this button (or starts its count): a brief alert, since this one
 // played nothing; the count running out: a bell. Its own capture has its own sounds.
-static void line_sounds(uint32_t now)
+// The same moments wake it from auto-off and keep it on (as a press does): opened by a neighbour, a count's last
+// LINE_SOON_MS, and the count running out. Once each, not for as long as they last, so a line that's been left
+// stopped doesn't keep its buttons on.
+#define LINE_SOON_MS 61000
+static void activity(uint32_t now);
+static void line_wake(uint32_t now);
+static void line_watch(uint32_t now)
 {
     static uint32_t next;
     if ((int32_t)(now - next) < 0) return;
@@ -707,6 +845,9 @@ static void line_sounds(uint32_t now)
         int st = !r.enabled ? 0 : r.wait_ms > 0 ? 1 : 2;
         int was = s_line_seen[t];
         s_line_seen[t] = st;
+        bool soon = st == 1 && r.wait_ms <= LINE_SOON_MS;
+        if (was >= 0 && !own && ((soon && !s_line_soon[t]) || (st > was && st > 0))) line_wake(now);
+        s_line_soon[t] = soon;
         if (was < 0 || st == was || own) continue;
         if (was == 0) play(sounds_line_alert(s_cfg.sound_set));
         else if (was == 1 && st == 2) play(sounds_line_open(s_cfg.sound_set));
@@ -719,8 +860,8 @@ static void line_sounds(uint32_t now)
 // FORM_WINDOW_MS of the one before, by their network times) are a group; a member still held counts in, one whose
 // result is a reset is confirmed, any other result drops it out. A late event changes the group whenever it
 // comes, and every member works out the same new line.
-// The line's id stays put once formed: at its reset each member proposes one (the group it saw, in node-id
-// order, the id from those); the earliest proposal from the group wins (then the lower id), and members it
+// The line's id stays put once formed: at its reset each member proposes one (the group it saw, in node-id order,
+// the id from those); the earliest proposal from the group wins (then the lower id), and members it
 // didn't have (heard of later) go on the end. So a late member joins the line that's there, as the same line.
 // Then it's made final: the winning proposer confirms the line as it has it, latecomers included, at the end of
 // its "LinE" display (FORM_CONFIRM_MS), and every member takes that list as it is, whenever it comes. Without a
@@ -738,6 +879,7 @@ static struct {
     uint16_t winner;  // whose proposal is winning (0: none yet)
 } s_form;
 static int64_t s_line_admin_t;  // network ms an admin last set this button's line: confirms from before it are old
+static int64_t s_line_set_t;    // network ms a member was last added to this button's line (or it joined another)
 static bool ep_counts(const peer_t *p)  // still held, or let go at the reset
 {
     if (p->admin || !p->ep_t) return false;
@@ -805,14 +947,14 @@ static void form_update(uint32_t now)
     }
     if (!s_form.proposed) {
         // The id from the members (every one of them works out the same if they saw the same), stepped on past any
-        // line number used by a button outside this group, so two lines in one network don't share a number.
+        // line letter used by a button outside this group, so two lines in one network don't share a letter.
         uint16_t id = line_id_of(g, n);
-        bool used[LINE_NUMBERS] = {false};
+        bool used[LINE_KINDS] = {false};
         for (int i = 0; i < PEERS_MAX; i++) {
             const peer_t *p = &s_peers[i];
-            if (p->id && !p->admin && p->line_id && !id_in(p->id, g, n)) used[line_number(p->line_id) - 1] = true;
+            if (p->id && !p->admin && p->line_id && !id_in(p->id, g, n)) used[line_kind(p->line_id)] = true;
         }
-        for (int k = 0; k < LINE_NUMBERS && used[line_number(id) - 1]; k++) id = (uint16_t)(id + 1) ? (uint16_t)(id + 1) : 1;
+        for (int k = 0; k < 500 && used[line_kind(id)]; k++) id = (uint16_t)(id + 1) ? (uint16_t)(id + 1) : 1;
         s_form.proposed = true;
         tl_propose(id, g, n);  // (into this button's own entry too)
     }
@@ -821,7 +963,8 @@ static void form_update(uint32_t now)
     for (int i = 0; i < PEERS_MAX; i++) {
         const peer_t *p = &s_peers[i];
         if (!p->id || !id_in(p->id, g, n) || p->prop_t <= p->ep_t || !p->prop_n) continue;
-        if (!w || p->prop_t < w->prop_t || (p->prop_t == w->prop_t && p->prop_id < w->prop_id)) w = p;
+        if (!w || p->prop_t < w->prop_t ||
+            (p->prop_t == w->prop_t && (p->prop_id < w->prop_id || (p->prop_id == w->prop_id && p->id < w->id)))) w = p;
     }
     if (!w) return;
     s_form.winner = w->id;
@@ -860,6 +1003,34 @@ static void form_join(uint16_t id, const uint16_t *m, int mn, uint32_t now)
         if (in_line() && s_line.id == l.id && s_line.index == index && s_line.n == l.n && s_owner >= 0) owner = -1;  // (kept)
     }
     line_join(&l, owner, now);
+}
+
+// A member that has gone into another line, or out of any, since it was put in this one is taken out of it: each button
+// left does that by itself, from the leaver's own line event, so they all close up the same way. (Until 2026-12-29 it
+// stayed in their list, and its owner kept counting as a neighbour's.) Not while forming, and a moment after it left:
+// buttons forming a line can be out of one and into the next, or back in the same, within a second or two. The last one
+// left is in no line.
+#define LINE_GONE_MS 5000
+static void line_drop_gone(uint32_t now)
+{
+    if (!in_line() || s_form.on) return;
+    line_t l = s_line;
+    l.n = 0;
+    for (int k = 0; k < s_line.n; k++) {
+        const peer_t *p = peer_find(s_line.members[k]);
+        bool gone = p && p->id != mesh_id() && p->left_id == s_line.id && p->line_id != s_line.id && p->left_t > s_line_set_t &&
+                    mesh_net_ms64() - p->left_t > LINE_GONE_MS;
+        if (gone) ESP_LOGI(TAG, "line %c: %04X has left it", line_letter(s_line.id), p->id);
+        else l.members[l.n++] = s_line.members[k];
+    }
+    if (l.n == s_line.n) return;
+    if (l.n < 2) {
+        line_leave(now);
+        return;
+    }
+    uint32_t show = s_line_show_until, sweep = s_line_sweep_until;
+    line_join(&l, -1, now);
+    s_line_show_until = show, s_line_sweep_until = sweep;  // (its new number doesn't cover the game: four taps show it)
 }
 
 // Forming's timers: the winning proposer confirms the line at FORM_CONFIRM_MS; without a confirm, forming closes at
@@ -937,11 +1108,14 @@ static void game_reset(uint32_t now)
 }
 
 static void activity(uint32_t now);
+static bool switched_on(void);  // (the power choice; further down)
 static void game_win(int t, uint32_t now)
 {
     s_winner = t;
     s_running = false;
-    s_win_alarm_until = now + WIN_ALARM_MS;
+    // (Off, counting on from an idle time, or the time away worked out as it comes back: no alarm, then or when it's
+    // next turned on. It shows who won.)
+    s_win_alarm_until = now + (switched_on() ? WIN_ALARM_MS : 0);
     s_win_next_sound = now;
     activity(now);  // a win is an event: it stays on (lit, the fanfare) for the whole idle time
     ESP_LOGI(TAG, "TEAM %d WINS", t + 1);
@@ -976,7 +1150,13 @@ static void on_face_press(uint32_t now)
     s_hold_stage = HS_BUILD;
     s_hold_last_sec = 0;
     s_build_started = false;
-    s_hold_shift = 0;
+    s_hold_shift = s_hold_late = 0;
+    s_hold_slow = false;
+    s_hold_prog = 0;
+    s_hold_prog_at = 0;
+    s_hold_rate = 1;
+    s_hold_len = s_cfg.hold_ms;
+    s_build_len = 0;
     s_hold_gp = s_game_paused;
     s_off_warn_started = false;
 
@@ -985,7 +1165,9 @@ static void on_face_press(uint32_t now)
     // Random is decided now, so the hold shows the team from the first moment.
     if (s_hold_target < 0) s_hold_target = (int)(esp_random() & 1);
     // In a line, a press its rule doesn't allow: a short "no", and nothing else happens (no build-up, no
-    // capture), so it's clearly working but not worth holding. Holding on still pauses and resets as usual.
+    // capture), so it's clearly working but not worth holding. Holding on still pauses and resets as usual, with
+    // nothing shown on the way there on purpose. (Seen in play 2026-12-29: with no drum roll, players think it didn't
+    // work, let go and press again until they notice. Maybe a voice line for it when the voices are redone.)
     s_denied = false;
     if (in_line() && powered_on() && !s_hold_gp && s_winner < 0) {
         line_rule_t r = line_rule(s_hold_target, now);
@@ -1014,12 +1196,14 @@ static void on_face_press(uint32_t now)
 static void on_face_release(uint32_t held)
 {
     if (s_hold_stage == HS_BUILD) {
-        stop_build();
-        if (s_build_started && held >= 150) play_let_go();  // (not for taps)
+        if (!s_denied) stop_build();  // (locked out part way: its let-down may still be playing, on the same slot)
+        if (s_build_started && !s_denied && held >= 150) play_let_go();  // (not for taps)
     }
     if (s_hold_stage == HS_RESET) audio_stop(SLOT_DIAG);  // let go before the power-off
     // Uncaptured and let go before the capture: the next press tries the other team.
-    if (s_hold_stage == HS_BUILD && s_owner < 0 && s_winner < 0 && !s_hold_gp) s_next_pick = 1 - s_hold_target;
+    // (Not a tap that only brought it back from auto-off.)
+    if (s_hold_stage == HS_BUILD && s_owner < 0 && s_winner < 0 && !s_hold_gp && !(s_press_woke && held < TAP_MAX_MS))
+        s_next_pick = 1 - s_hold_target;
     if (held < TAP_MAX_MS) {
         s_taps++;
         s_last_tap_ms = s_face.last_active_ms;
@@ -1045,24 +1229,79 @@ static void on_face_release(uint32_t held)
     ESP_LOGI(TAG, "face release after %lu ms (taps %d)", (unsigned long)held, s_taps);
 }
 
+// While a hold builds up in a line: true if a neighbour's capture has locked it out. Waiting for the result of a hold
+// beside it that finishes first, it slows down so as to finish when it would give up on it; once it's heard that that one
+// was let go, it catches up to its usual time, or captures at once if that's past. (The ring slows; the sound is
+// build_follow's.)
+static bool hold_locked_out(uint32_t held)
+{
+    const uint32_t h1 = s_cfg.hold_ms;
+    s_hold_prog = s_hold_slow ? s_hold_prog + (held - s_hold_prog_at) * s_hold_rate : held;
+    s_hold_prog_at = held;
+    int pdx = s_line.type >> 4 & 3;
+    if (!in_line() || s_hold_target == s_owner || pdx == LINE_PDX_ALLOW) return false;
+    const peer_t *me = peer_find(mesh_id());
+    int64_t until, my_end = pdx == LINE_PDX_NEVER && me && me->hold == HOLD_HELD ? me->press_t + h1 : 0;
+    int lost = line_lost(s_hold_target, my_end, &until);
+    if (lost == LOST_YES) return true;
+    if (lost == LOST_NO && !s_hold_slow) return false;
+    s_hold_slow = true;
+    float left = h1 - s_hold_prog, ms = held < h1 ? h1 - held : 0;
+    if (lost == LOST_MAYBE && until - mesh_net_ms64() > ms) ms = until - mesh_net_ms64();
+    if (left <= 0 || ms < 1) s_hold_prog = h1;
+    else {
+        float r = left / ms;
+        if (fabsf(r - s_hold_rate) > 0.02f * s_hold_rate) s_hold_rate = r;
+    }
+    s_hold_len = ms >= 1 ? held + (uint32_t)ms : held;
+    return false;
+}
+
+// The build-up is always one made for the hold's length as it's expected to be (s_hold_len), so a hold waiting for the one
+// beside it sounds like any hold a second or two longer, and once that one is let go, like a usual one again from there.
+// (Until 2026-12-29 the usual one's playback was slowed down: a 3 s one stretched over 6 s has its beats twice as far
+// apart as any real one, so it sounded slower than the one for 8 s.)
+#define BUILD_CHANGE_MS 60  // not for less than this, nor more often
+static void build_follow(uint32_t now, uint32_t held)
+{
+    if (held >= s_hold_len) return;  // (about to capture)
+    uint32_t d = s_hold_len > s_build_len ? s_hold_len - s_build_len : s_build_len - s_hold_len;
+    if (s_build_len && (d < BUILD_CHANGE_MS || now - s_build_at < BUILD_CHANGE_MS)) return;
+    s_build_len = s_hold_len;
+    s_build_at = now;
+    play(sounds_build_from(s_cfg.sound_set, s_hold_len, held));
+}
+
 static void game_tick(uint32_t now, uint32_t dt);
 static void hold_progress(uint32_t now, uint32_t held)
 {
-    const uint32_t h1 = hold_capture_ms(), h2 = hold_pause_ms(), h3 = hold_reset_ms();
     const bool won = s_winner >= 0;
 
     // The build-up into the capture (the sound set's), made for the whole hold time, so it
-    // means the same thing at 3 s or 20 s.
-    if (s_hold_stage == HS_BUILD && !won && !s_hold_gp && !s_denied && !s_build_started) {
-        s_build_started = true;
-        uint32_t ms = h1 > held ? h1 - held : 1;
-        start_build(ms);
-    }
+    // means the same thing at 3 s or 20 s. (Played below, once it's known whether this hold has to wait.)
+    if (s_hold_stage == HS_BUILD && !won && !s_hold_gp && !s_denied && !s_build_started) s_build_started = true;
 
-    if (s_hold_stage == HS_BUILD && held >= h1) {
+    // In a line, a neighbour captured while this one was being held, and that was what the team was coming from: the
+    // let-down, and no capture (from here on it's a denied press).
+    if (s_hold_stage == HS_BUILD && s_build_started && !s_denied && !won && hold_locked_out(held)) {
+        s_denied = true;
+        s_hold_late = held > s_cfg.hold_ms ? held - s_cfg.hold_ms : 0;
+        s_denied_flash_until = now + DENIED_FLASH_MS;
+        s_need = line_need(s_hold_target);
+        s_need_until = now + NEED_SHOW_MS;
+        stop_build();
+        if (sounds_let_go(s_cfg.sound_set).count) play_let_go();
+        else AUDIO_PLAY(SLOT_EVENT, SND_DENIED);  // (sci-fi has no let-down)
+        tl_stage();
+        ESP_LOGI(TAG, "locked out at %lu ms: a neighbour was captured", (unsigned long)held);
+    }
+    if (s_hold_stage == HS_BUILD && s_build_started && !s_denied && !won) build_follow(now, held);
+
+    if (s_hold_stage == HS_BUILD && (s_hold_slow && !s_denied ? s_hold_prog >= s_cfg.hold_ms : held >= hold_capture_ms())) {
+        if (s_hold_slow && held > s_cfg.hold_ms) s_hold_late = held - s_cfg.hold_ms;
         s_hold_stage = HS_CAPTURED;
         tl_stage();
-        stop_build();
+        if (!s_denied) stop_build();
         if (s_denied && !won) {
             // (a line said no: nothing at the capture point either)
         } else if (s_hold_gp && !won) {
@@ -1092,6 +1331,7 @@ static void hold_progress(uint32_t now, uint32_t held)
             ESP_LOGI(TAG, "CAPTURED by team %d", team + 1);
         }
     }
+    const uint32_t h1 = hold_capture_ms(), h2 = hold_pause_ms(), h3 = hold_reset_ms();  // (as it turned out)
     if (s_hold_stage == HS_CAPTURED && held >= h2) {
         s_hold_stage = HS_PAUSED;
         if (s_hold_gp && !won) {
@@ -1201,17 +1441,17 @@ static void game_tick(uint32_t now, uint32_t dt)
 
     if (!s_face.state && s_taps > 0 && now - s_last_tap_ms > TAP_GAP_MS) {
         // The latest tap code is what shows; 1, 2 or 5+ taps (someone trying again) put it back to normal.
+        if (!line_joining(now)) s_line_show_until = s_taps == 4 ? now + LINE_TAP_SHOW_MS : 0;  // "LinE", its place (or "--")
         if (s_taps == 4) {
-            s_line_show_until = now + LINE_TAP_SHOW_MS;  // "LinE" and its place in it (or "--")
             s_batt_until = s_need_until = 0;
         } else if (s_taps == 3) {
-            s_line_show_until = s_need_until = 0;
+            s_need_until = 0;
             s_batt_until = now + BATT_TAP_SHOW_MS;
             AUDIO_PLAY(SLOT_EVENT, SND_BATT);
             ESP_LOGI(TAG, "triple tap: VSYS %d mV (~%d %%), VBUS %d mV", s_vsys_mv, batt_percent(batt_now_mv()),
                      s_vbus_mv);
         } else {
-            s_line_show_until = s_need_until = s_batt_until = 0;
+            s_need_until = s_batt_until = 0;
         }
         s_taps = 0;
     }
@@ -1285,26 +1525,35 @@ static uint32_t s_usb_attach_at;   // and when to put it back (0 = it is on)
 // for the pull-up to be back.
 #define USB_REPLUG_MS 3000  // (out long enough for the PC to take it as unplugged, not a wiggle in the socket)
 static esp_pm_lock_handle_t s_reboot_lock;
+// On or off the USB bus, as the PC sees it: D+ pulled up, or both lines let go, as with the cable out. D+ has two
+// pull-ups, the USB block's and the pad's own (IO_MUX, about 45k, on from reset): with only the first off, a hub's 15k
+// pull-down leaves it at about 0.8 V, on the edge of still being there (a "replug" done that way on 2026-12-29 didn't
+// bring back a port the PC had given up on; the cable did).
+static void usb_bus(bool on)
+{
+    PERIPH_RCC_ATOMIC() {
+        usb_serial_jtag_ll_enable_bus_clock(true);
+    }
+    REG_CLR_BIT(IO_MUX_GPIO12_REG, FUN_PU);
+    REG_CLR_BIT(IO_MUX_GPIO13_REG, FUN_PU);
+    // The override's values are the pull bits' own (conf0 dp_pullup, reset value 1): back to D+ pulled up
+    // before the override goes, or D+ stays unpulled, through restarts too (a software restart doesn't reset
+    // this block: 059A dropped off the bus for good on 2026-12-15 that way, until a power-on).
+    const usb_serial_jtag_pull_override_vals_t pulls = {.dp_pu = on};
+    usb_serial_jtag_ll_phy_enable_pull_override(&pulls);
+    if (on) usb_serial_jtag_ll_phy_disable_pull_override();
+}
 static void usb_replug(uint32_t now)
 {
     if (s_usb_detach_at && (int32_t)(now - s_usb_detach_at) >= 0) {
         s_usb_detach_at = 0;
-        PERIPH_RCC_ATOMIC() {
-            usb_serial_jtag_ll_enable_bus_clock(true);
-        }
-        const usb_serial_jtag_pull_override_vals_t none = {0};  // D+ and D- neither pulled up nor down
-        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        usb_bus(false);
         s_usb_attach_at = (now + USB_REPLUG_MS) | 1;
         ESP_LOGW(TAG, "USB: off the bus for %d ms before the restart", USB_REPLUG_MS);
     }
     if (s_usb_attach_at && (int32_t)(now - s_usb_attach_at) >= 0) {
         s_usb_attach_at = 0;
-        // The override's values are the pull bits' own (conf0 dp_pullup, reset value 1): back to D+ pulled up
-        // before the override goes, or D+ stays unpulled, through restarts too (a software restart doesn't reset
-        // this block: 059A dropped off the bus for good on 2026-12-15 that way, until a power-on).
-        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};
-        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
-        usb_serial_jtag_ll_phy_disable_pull_override();
+        usb_bus(true);
     }
 }
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
@@ -1438,17 +1687,31 @@ static bool any_face_raw(void)
 {
     return pin_low(PIN_FACE1) || pin_low(PIN_FACE2) || pin_low(PIN_FACE3);
 }
+// At a start, before the main loop reads the switches: wait up to ms for the lid to be pressed, or let go
+// (open for DEBOUNCE_MS). False if it didn't happen.
+static bool lid_wait(bool pressed, uint32_t ms)
+{
+    int open = 0;
+    for (uint32_t t = 0; t < ms; t += 10) {
+        bool down = any_face_raw();
+        open = down ? 0 : open + 10;
+        if (pressed ? down : open >= DEBOUNCE_MS) return true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------- power
 // See design/power-lifecycle.md for the whole picture.
-// ON    everything powered; the CPU light-sleeps between 20 ms loop passes when nothing is happening.
+// ON    everything powered; the CPU light-sleeps between loop passes (up to 63 ms) when nothing is happening.
 // AUTO  auto-off after an idle time: dark (PWR_EN low), but still in the game (clocks tick) and in
 //       the network exactly as when on. A tap or any command is back on at once, as if it had stayed
 //       on; so is a countdown reaching AUTO_WAKE_TO_WIN_MS. The displays flash every AUTO_FLASH_EVERY_MS.
 //       After a longer idle time it becomes OFF (not while a countdown runs).
-// PEEK  woken from OFF (or a deep sleep) by a press or the page: battery shown for a few seconds.
+// PEEK  woken from OFF (or a low battery's deep sleep) by a hold of OFF_PEEK_HOLD_MS, or by the page: battery shown
+//       for a few seconds. (The switches are light: a bump or a weight shifting mustn't light it.)
 //       Turns on only on a clear intent: PEEK_ON_PRESSES presses during the peek, or a press started
-//       during it held for POWER_ON_HOLD_MS (the waking press doesn't count, so a bump can't).
+//       during it held for POWER_ON_HOLD_MS (the waking hold doesn't count).
 //       Otherwise back to where it was when the battery display ends.
 // OFF   switched off: PWR_EN low, light sleep, slow legacy BLE adverts so the page can still find it.
 //       Battery checked hourly.
@@ -1457,12 +1720,15 @@ static bool any_face_raw(void)
 typedef enum { PWR_ON, PWR_PEEK, PWR_OFF, PWR_AUTO } pwr_t;  // values are in the BLE state
 static const char *const PWR_NAME[] = {"on", "peek", "off", "auto-off"};
 
-#define POWER_ON_HOLD_MS   1500  // a hold that starts during a peek turns it on
-#define PEEK_ON_PRESSES    2     // ... or this many presses during the peek
+#define OFF_PEEK_HOLD_MS   3000  // off: held this long (dark until then), it peeks
+#define POWER_ON_HOLD_MS   3000  // a hold that starts during a peek turns it on
+#define PEEK_ON_PRESSES    3     // ... or this many presses during the peek
 // Presses during the current peek (the press that woke it doesn't count), and
 // whether the current press started during the peek.
 static int s_peek_presses;
 static bool s_peek_hold;
+static bool s_off_press;  // off: pressed, and the hold that could make it peek still counting
+static bool s_face_closed;  // the lid's switches at the last pass: any closed
 #define DIM_LEVEL            26                 // brightness cap while dimmed (10 %)
 #define LOW_AUTO_OFF_MS      (11 * 60 * 1000)   // low battery: auto-off at most this long after the last event
 #define AUTO_WAKE_TO_WIN_MS  (5 * 60 * 1000 + 5000)  // a countdown in auto-off turns it on here, for the last 5 min
@@ -1542,6 +1808,7 @@ static uint32_t s_last_activity;
 typedef enum { INTENT_ON, INTENT_OFF, INTENT_SHIP } intent_t;
 static const char *const INTENT_NAME[] = {"on", "off", "shipping"};
 static intent_t s_intent;
+static bool switched_on(void) { return s_intent == INTENT_ON; }
 
 static void intent_set(intent_t i)
 {
@@ -1563,6 +1830,25 @@ static RTC_NOINIT_ATTR uint32_t s_deep_kind, s_deep_check;
 // s_over_prob: just out of overdischarge (over_wake), not yet a reading at or over BATT_OVER_MV: one
 // reading under it goes straight back, as before the run existed.
 static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_over_prob, s_over_check;
+// Shipping: turning it on takes a hold of SHIP_HOLD_MS, a prompt let-go, then SHIP_TAPS taps (ship_wake,
+// ship_handshake), asleep for nearly all of the hold. The step it's at, the lid switches that were closed when it went
+// to sleep (their wake is on opening, not on closing: these also for the low battery's sleep), how often the lid
+// bounced in this hold, and the LP time (ms) the step ends.
+//   SHIP_WAIT   nothing going on: a press wakes it (or, still held from before, letting go; no light for that)
+//   SHIP_HOLD   being held: letting go wakes it, or the end of the hold
+//   SHIP_DEAF   let go too soon: only the timer wakes it, SHIP_HOLD_MS after that press, so tapping (a weight on it in
+//               a moving car) costs a few short wakes every SHIP_HOLD_MS and never lights it
+//   SHIP_NUMB   the same, for a lid that bounces while held down: afterwards it has to be let go first
+typedef enum { SHIP_WAIT, SHIP_HOLD, SHIP_DEAF, SHIP_NUMB } ship_t;
+#define SHIP_HOLD_MS    5000
+#define SHIP_GO_MS      3000   // "LEt gO": to let go
+#define SHIP_GO_MIN_MS  800    // (shown at least this long: let go as it starts up, it would go by unseen)
+#define SHIP_TAP_MS     2000   // for each tap
+#define SHIP_TAPS       3
+#define SHIP_BOUNCES    3
+static RTC_NOINIT_ATTR uint32_t s_lid_step, s_lid_closed, s_lid_bounces, s_lid_until, s_lid_check;
+#define LID_CHECK 0x5A1DB0C5u
+static uint32_t lid_seal(void) { return s_lid_step ^ s_lid_closed << 8 ^ s_lid_bounces << 16 ^ s_lid_until ^ LID_CHECK; }
 #define OFF_SINCE_CHECK 0x0FF51ACEu
 #define DEEP_CHECK 0xDEE95EEFu
 #define OVER_CHECK 0x0BE2C0DEu
@@ -1773,7 +2059,7 @@ static bool s_usb_lock_held;
 static bool s_usb_pll_held;  // the BBPLL kept on for the USB block (a host, or USB_FORCE): not for stay-awake alone
 static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
 // What USB does to light sleep (until a restart): USB_KEEP awake for a host (usb_lock_update; the usual), USB_IGNORE (serial "u0", op 26
-// sub 1 mode 2: light sleep as on a battery, the port stops), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
+// sub 1 mode 2: light sleep as on a battery, off the bus), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
 enum { USB_KEEP = 0, USB_FORCE = 1, USB_IGNORE = 2 };
 static uint8_t s_usb_mode;
 
@@ -1977,10 +2263,17 @@ static bool countdown_running(void)
 }
 
 // USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on, peeking or
-// auto-off (switched off it never does): for USB_PLUG_MS after USB power appears (or a start, or turning on, with it
-// there), so a host can enumerate, and then for as long as a host sends frames (SOF, every 1 ms to a configured
-// device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power bank) then lets it
-// light-sleep, which stops the USB port until a restart (the page's Reboot brings it back). IDF's own lock
+// auto-off (switched off it never does: it may be charging from a power bank): for USB_PLUG_MS after USB power appears
+// (or a start, or turning on, with it there), so a host can enumerate, and then for as long as a host sends frames (SOF,
+// every 1 ms to a configured device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power
+// bank) then lets it light-sleep. When it isn't held awake it's off the bus (usb_bus), as with the cable out: IDF turns the USB pad off
+// for each light sleep and on at each wake, so a PC saw a device come and go many times a second and never answer, and
+// marked the port as failed until a replug (an off button plugged in, 2026-12-29). It goes on the bus only once held
+// awake, and off it before sleep is allowed. That holds nothing awake by itself. With "Stay awake while on" set it's on
+// the bus for as long as that keeps it awake with USB power there. None of it keeps it out of a deep sleep: a dead cell
+// goes to sleep with a PC talking to it (batt_deep), as USB power being there doesn't mean it's enough.
+// A PC that slept finds it gone; turning it on from off, or a replug, brings it back.
+// IDF's own lock
 // (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, off) wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
 // and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
 // and it lets go of both its lock and the BBPLL. The CPU's next drop to 40 MHz then turns the BBPLL off, the USB
@@ -2002,9 +2295,10 @@ static RTC_NOINIT_ATTR uint32_t s_sleep_on_mark;
 static uint32_t s_usb_until;  // local ms: awake for a host until then
 static uint16_t s_usb_sof;    // the USB block's frame number when last looked at
 static bool s_usb_was_off = true;
+static int8_t s_usb_on_bus = -1;  // usb_bus, as last set (-1: not since the start; it's on it from reset)
 static void usb_lock_update(uint32_t now)
 {
-    if (!s_usb_lock) return;
+    if (!s_usb_lock || s_reboot_at) return;  // (a restart on its way: as usb_replug has it)
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
     if (usb && (!s_usb_seen || (s_usb_was_off && s_pwr != PWR_OFF))) {
@@ -2021,23 +2315,29 @@ static void usb_lock_update(uint32_t now)
     bool host = usb && (int32_t)(s_usb_until - now) > 0;
     bool stay = !(s_cfg.scan_flags & CONFIG_SLEEP_ON);
     // USB keeps the chip awake and the BBPLL on (the USB block's 48 MHz comes from it, and the CPU's drop to the
-    // 40 MHz crystal would otherwise turn it off); stay-awake only keeps it out of light sleep, the CPU clock left to
-    // power management as usual (from 2026-12-20; it held the BBPLL too).
-    bool usb_want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE) && s_pwr != PWR_OFF;
+    // 40 MHz crystal would otherwise turn it off). Stay-awake keeps it out of light sleep; the BBPLL (and the bus) only
+    // with USB power there, otherwise the CPU clock is left to power management as usual.
+    bool usb_want = (((host || (stay && usb)) && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE) && s_pwr != PWR_OFF;
     bool want = (usb_want || stay) && s_pwr != PWR_OFF;
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
-    if (want == s_usb_lock_held && usb_want == s_usb_pll_held) return;
+    if (want == s_usb_lock_held && usb_want == s_usb_pll_held && s_usb_on_bus == usb_want) return;
     if (want != s_usb_lock_held) {
         diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
         ESP_LOGI(TAG, "USB: %s", want ? (usb_want ? "staying awake (a USB host)" : "staying awake (on)") : "light sleep allowed again");
     }
     if (want && !s_usb_lock_held) esp_pm_lock_acquire(s_usb_lock);
+    if (!usb_want && s_usb_on_bus != 0) {  // (before its clock can stop)
+        ESP_LOGI(TAG, "USB: off the bus");  // (the last a PC sees of it)
+        usb_bus(false);
+    }
     if (usb_want != s_usb_pll_held) {
         portDISABLE_INTERRUPTS();
         if (usb_want) rtc_clk_bbpll_add_consumer();
         else rtc_clk_bbpll_remove_consumer();
         portENABLE_INTERRUPTS();
     }
+    if (usb_want && s_usb_on_bus != 1) usb_bus(true);
+    s_usb_on_bus = usb_want;
     if (!want && s_usb_lock_held) esp_pm_lock_release(s_usb_lock);
     s_usb_lock_held = want;
     s_usb_pll_held = usb_want;
@@ -2149,7 +2449,8 @@ static void batt_check_rest(uint32_t now)
 
 // Deep sleep (~10 uA) with everything unpowered. The game state goes to RTC RAM (kept, with the LP
 // timer for the time) and to flash (for a power-on). Wakes:
-//   shipping, low  USB appearing or going, a lid press (and for low, a timer: overdischarge watch)
+//   shipping, low  USB appearing or going, a lid press, or letting go of one still held (and for low, a timer:
+//                  overdischarge watch; shipping has one only during a hold's steps, see ship_t)
 //   dead           the same, the timer hourly; a press only shows "bAtt Lo"
 //   overdischarge  USB appearing only: no timer, no press (the pull-ups are off too)
 // BOOT (IO9) isn't an LP pin, so it can't wake deep sleep.
@@ -2165,6 +2466,8 @@ static void deep_sleep(deep_t kind)
 }
 // The same without saving the game: for a wake that goes straight back, before the game is restored
 // (the saved copy, and its LP-timer time, are still right).
+static ship_t s_ship_next;  // the step the next shipping sleep is in (see ship_t), with its end and bounces so far
+static uint32_t s_ship_until, s_ship_bounces;
 static uint32_t s_over_timer_ms;  // the next overdischarge sleep's only wake (0: by rule, see sleep_now)
 static void sleep_now(deep_t kind, bool back)
 {
@@ -2183,7 +2486,10 @@ static void sleep_now(deep_t kind, bool back)
     wake_log_went((back ? WENT_BACK : WENT_DEEP) + kind);
     if (s_radio) slog_flush(), ftm_stop(), ble_stop();  // (slog_flush writes nothing once the battery is dead)  // IDF: Wi-Fi, BLE host and controller down before sleeping
     periph_power(false);
-    for (int i = 0; i < 500 && press_wake && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
+    // A switch that's closed wakes on opening instead, so a held lid can't wake it over and over: it takes a release
+    // before the next press. (Low and dead wait up to 5 s for it first.)
+    bool ship = kind == DEEP_SHIP;
+    for (int i = 0; i < 500 && press_wake && !ship && any_face_raw(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Clear every wake source first. Auto light sleep arms a timer wake before each nap and leaves
     // it armed: deep sleep inherited it and woke a second or two later. The lid switches and BOOT
     // are light-sleep GPIO wakes, which also apply in deep sleep. (Nothing below yields, so no
@@ -2231,8 +2537,9 @@ static void sleep_now(deep_t kind, bool back)
     rtc_gpio_hold_en(PIN_VBUS_SENSE);
 #endif
     const gpio_num_t face[3] = {PIN_FACE1, PIN_FACE2, PIN_FACE3};
-    uint64_t mask = 0;
+    uint64_t mask = 0, closed = 0;
     for (int i = 0; i < 3 && BOARD_LID_WAKES_DEEP; i++) {
+        if (press_wake && pin_low(face[i])) closed |= 1ULL << face[i];
         if (press_wake) {
             rtc_gpio_init(face[i]);
             rtc_gpio_set_direction(face[i], RTC_GPIO_MODE_INPUT_ONLY);
@@ -2244,7 +2551,20 @@ static void sleep_now(deep_t kind, bool back)
             rtc_gpio_isolate(face[i]);
         }
     }
-    if (mask) esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (ship && s_ship_next == SHIP_HOLD && !closed) s_ship_next = SHIP_DEAF;  // (let go just now)
+    if (ship && s_ship_next == SHIP_HOLD) mask = closed;
+    if (ship && s_ship_next >= SHIP_DEAF) mask = closed = 0;
+    if (mask & ~closed) esp_sleep_enable_ext1_wakeup_io(mask & ~closed, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (closed) esp_sleep_enable_ext1_wakeup_io(closed, ESP_EXT1_WAKEUP_ANY_HIGH);
+    if (ship && s_ship_next != SHIP_WAIT) {
+        int32_t left = (int32_t)(s_ship_until - lp_now_ms());
+        esp_sleep_enable_timer_wakeup((uint64_t)(left < 10 ? 10 : left > SHIP_HOLD_MS ? SHIP_HOLD_MS : left) * 1000);
+    }
+    s_lid_step = ship ? s_ship_next : SHIP_WAIT;
+    s_lid_closed = (uint32_t)closed;
+    s_lid_bounces = s_ship_bounces;
+    s_lid_until = s_ship_until;
+    s_lid_check = lid_seal();
     // The awake LED (IO23) keeps its level through deep sleep: off, or it stays lit (a few mA) all night.
 #if BOARD_HAS_STAT_LED
     gpio_set_level(PIN_STAT_LED, STAT_LED_LEVEL(0));
@@ -2267,6 +2587,59 @@ static void sleep_now(deep_t kind, bool back)
     }
     lp_wdt_set(false);  // (it would cut the deep sleep short)
     esp_deep_sleep_start();
+}
+
+static void ship_sleep(ship_t step, uint32_t until, uint32_t bounces)
+{
+    s_ship_next = step;
+    s_ship_until = until;
+    s_ship_bounces = bounces;
+    sleep_now(DEEP_SHIP, true);
+}
+// A wake from shipping by the lid or a step's timer. Returns false for a new press, which goes on once the battery has
+// been read; true when it has been held for SHIP_HOLD_MS; and otherwise goes straight back to sleep.
+static bool ship_wake(void)
+{
+    uint32_t t = lp_now_ms(), until = s_lid_until, n = s_lid_bounces;
+    bool timer = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER, down = any_face_raw();
+    ship_t step = (ship_t)s_lid_step;
+    if (step == SHIP_HOLD && (timer || (int32_t)(until - t) <= 0)) {
+        if (down) return true;
+        ship_sleep(SHIP_WAIT, 0, 0);
+    }
+    if (step == SHIP_HOLD) {
+        if (down && n < SHIP_BOUNCES) ship_sleep(SHIP_HOLD, until, n + 1);
+        ship_sleep(down ? SHIP_NUMB : SHIP_DEAF, until, 0);
+    }
+    if (step == SHIP_DEAF && down) ship_sleep(SHIP_HOLD, t + SHIP_HOLD_MS, 0);  // (pressed again meanwhile: from now)
+    if (step >= SHIP_DEAF) ship_sleep(SHIP_WAIT, 0, 0);
+    if (s_lid_closed & (uint32_t)esp_sleep_get_ext1_wakeup_status()) ship_sleep(down ? SHIP_NUMB : SHIP_WAIT, t + SHIP_HOLD_MS, 0);
+    return false;
+}
+// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", each done in its time or it's dark again.
+static void show_text(const char *a, const char *b)
+{
+    uint8_t seg[4];
+    display_text(seg, a);
+    display_set(0, seg, DISP_FULL);
+    display_text(seg, b);
+    display_set(1, seg, DISP_FULL);
+}
+static bool ship_handshake(void)
+{
+    periph_power(true);
+    show_text(" LEt", " gO ");
+    uint32_t from = now_ms();
+    if (!lid_wait(false, SHIP_GO_MS)) return false;
+    uint32_t ms = now_ms() - from;
+    if (ms < SHIP_GO_MIN_MS) vTaskDelay(pdMS_TO_TICKS(SHIP_GO_MIN_MS - ms));
+    for (int left = SHIP_TAPS; left > 0; left--) {
+        char b[5] = "    ";
+        b[3] = (char)('0' + left);
+        show_text(" tAP", b);
+        if (!lid_wait(true, SHIP_TAP_MS) || !lid_wait(false, SHIP_TAP_MS)) return false;
+    }
+    return true;
 }
 
 // "bAtt" / "Lo" for 3 s at the lowest brightness, quietly, then deep sleep.
@@ -2342,7 +2715,6 @@ static void power_set(pwr_t to, uint32_t now)
     if (to == PWR_OFF) {
         // Saved as off before the off sound: a reset during it (a brown-out on a loud sound) must come
         // back off, not as the last loop pass left it (on).
-        if (game_mode() != MODE_TEAMS) s_running = false;  // clocks pause while off
         game_save_as(PWR_OFF);
     }
     if (to == PWR_OFF || to == PWR_AUTO) {
@@ -2388,6 +2760,23 @@ static void power_set(pwr_t to, uint32_t now)
     wake_log_went(to == PWR_ON ? WENT_ON : to == PWR_PEEK ? WENT_PEEK : to == PWR_OFF ? WENT_OFF : WENT_AUTO);
 }
 
+static void line_wake(uint32_t now)
+{
+    if (s_pwr == PWR_AUTO) {
+        ESP_LOGI(TAG, "auto-off: the line, back on");
+        power_set(PWR_ON, now);
+    }
+    activity(now);
+}
+
+// Switched off by someone (the lid, BOOT, the page, shipping): the clocks stop, also when it was already off or peeking.
+// Off after an idle time, or back to off after a peek, is power_set alone: they run on, as in auto-off.
+static void switch_off(uint32_t now)
+{
+    if (game_mode() != MODE_TEAMS) s_running = false;
+    power_set(PWR_OFF, now);
+}
+
 static uint32_t auto_off_ms(void)
 {
     uint32_t ms = s_cfg.auto_off_min ? s_cfg.auto_off_min * 60000u : 0;
@@ -2407,7 +2796,8 @@ static void power_tick_on(uint32_t now)
             power_set(PWR_ON, now);
             return;
         }
-        if (s_face.state || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
+        // (Not for a lid still held from before the peek: stuck down, it mustn't keep it lit.)
+        if ((s_face.state && s_peek_hold) || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
         if ((int32_t)(now - s_batt_until) >= 0) {
             // Back to what it was left in: off, or deep sleep for shipping (or off with a low cell).
             power_set(PWR_OFF, now);
@@ -2467,7 +2857,7 @@ static void power_tick_auto(uint32_t now)
         s_flash_until = now + 30 + AUTO_FLASH_MS;  // (30 ms of that is the rails starting)
         if (!s_flash_until) s_flash_until = 1;
         batt_loaded(sense_vsys_mv(), now);
-        int d = batt_deep(false);  // (none on USB)
+        int d = batt_deep(false);  // (on USB too)
         if (d >= 0) {
             ESP_LOGW(TAG, "auto-off: battery %d mV (%s)", s_batt_mv, BATT_LEVEL_NAME[batt_level()]);
             show_low_and_sleep((deep_t)d);
@@ -2500,7 +2890,7 @@ static void power_tick_off(uint32_t now)
 }
 
 // Face switches (and BOOT) wake the CPU from light sleep, and the interrupt wakes the
-// main loop at once (it otherwise sleeps 20 ms when on, 1 s when off). The
+// main loop at once (it otherwise sleeps up to 63 ms when on, 1 s when off). The
 // interrupt is level-triggered (needed for light-sleep wake), so it disables
 // itself and the loop re-arms it once the switch is open again.
 static TaskHandle_t s_main_task;
@@ -2532,10 +2922,22 @@ static void wake_init(void)
     esp_sleep_enable_gpio_wakeup();
 }
 
+static uint8_t s_release_armed;  // the WAKE_PINS (a bit each) that wake it on opening
 static void wake_rearm(void)
 {
-    for (int i = 0; i < 4; i++)
-        if (WAKE_PINS[i] >= 0 && gpio_get_level(WAKE_PINS[i])) gpio_intr_enable(WAKE_PINS[i]);
+    // Off, with the lid held (counting towards a peek, held on after that, or from switching it off): the closed
+    // switches wake it on opening instead. Armed for closed, every light sleep would end at once, over and over, for
+    // as long as it's held (thousands of wakes a hold), and once let go the next press might not be noticed.
+    bool by_release = s_pwr == PWR_OFF && s_face.state;
+    for (int i = 0; i < 4; i++) {
+        if (WAKE_PINS[i] < 0) continue;
+        bool open = gpio_get_level(WAKE_PINS[i]), high = !open && by_release && i <= IN_FACE3;
+        if (high != ((s_release_armed >> i) & 1)) {
+            gpio_wakeup_enable(WAKE_PINS[i], high ? GPIO_INTR_HIGH_LEVEL : GPIO_INTR_LOW_LEVEL);
+            s_release_armed ^= 1 << i;
+        }
+        if (open || high) gpio_intr_enable(WAKE_PINS[i]);
+    }
 #if BOARD_HAS_VBUS_SENSE
     gpio_wakeup_enable(PIN_VBUS_SENSE, gpio_get_level(PIN_VBUS_SENSE) ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
     gpio_intr_enable(PIN_VBUS_SENSE);
@@ -2793,7 +3195,7 @@ static void tl_confirm(void)
     b[2] = s_line.n;
     for (int k = 0; k < s_line.n; k++) wr16le(b + 3 + 2 * k, s_line.members[k]);
     tl_put(EV_CONFIRM, b, (uint8_t)(3 + 2 * s_line.n));
-    ESP_LOGI(TAG, "line %u confirmed: %d members", line_number(s_line.id), s_line.n);
+    ESP_LOGI(TAG, "line %c confirmed: %d members", line_letter(s_line.id), s_line.n);
 }
 
 // Status, logged when it changes: USB, dimmed, half the LEDs, the low battery warning, the phones and the links
@@ -2892,11 +3294,12 @@ static void tl_hold(bool press, uint32_t held)
 static void tl_stage(void)
 {
     if (!s_tl_hold) return;
-    uint8_t b[3];
+    uint8_t b[4];
     uint32_t held = input_held_ms(&s_face);
     b[0] = (uint8_t)s_hold_stage;
     wr16le(b + 1, held > 65535 ? 65535 : held);
-    tl_put(EV_STAGE, b, 3);
+    b[3] = s_denied;
+    tl_put(EV_STAGE, b, 4);
 }
 static void tl_watch(uint16_t admin);
 // The hold's end: what it did, then the game state it left (a snapshot it held back, and what changed).
@@ -2968,6 +3371,33 @@ static void tl_watch(uint16_t admin)
     }
 }
 
+static void peer_line(peer_t *p, uint16_t id, int64_t t)
+{
+    if (id == p->line_id) return;
+    if (p->line_id) p->left_id = p->line_id, p->left_t = t;
+    p->line_id = id;
+}
+// This button's own line, as it's logged: when a member was last put in it (line_drop_gone).
+static void line_logged(const uint8_t *pl, int n, int64_t t)
+{
+    static uint16_t had[LINE_MEMBERS], had_id;
+    static int had_n;
+    if (n < 10) return;
+    uint16_t id = rd_u16(pl);
+    int m = pl[9] > LINE_MEMBERS ? LINE_MEMBERS : pl[9];
+    if (m > (n - 10) / 2) m = (n - 10) / 2;
+    uint16_t now_in[LINE_MEMBERS];
+    bool more = id != had_id;
+    for (int k = 0; k < m; k++) {
+        now_in[k] = rd_u16(pl + 10 + 2 * k);
+        more |= !id_in(now_in[k], had, had_n);
+    }
+    if (more) s_line_set_t = t;
+    had_id = id;
+    had_n = m;
+    memcpy(had, now_in, (size_t)m * sizeof had[0]);
+}
+
 // ---- other buttons' events, into s_peers (see "other buttons, from their events" in the lines section)
 static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *pl, uint8_t n)
 {
@@ -2986,7 +3416,7 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
             uint32_t st = rd_u32(pl + 14);  // (moved on by the time it wasn't running, so as of the snapshot)
             p->owned_t = st ? t + (int32_t)(st - (uint32_t)t) : 0;
         }
-        if (!(pl[1] & 32)) p->line_id = 0;
+        if (!(pl[1] & 32)) peer_line(p, 0, t);
         break;
     case EV_CAPTURE:
         if (n < 1) break;
@@ -3019,12 +3449,16 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
             if (p->press_t) p->press_t += j;
             if (p->ep_t) p->ep_t += j;
             if (p->prop_t) p->prop_t += j;
+            if (p->left_t) p->left_t += j;
+            if (origin == mesh_id() && s_line_set_t) s_line_set_t += j;
         }
         break;
     case EV_PRESS:
         p->press_t = t;
         p->hold = HOLD_HELD;
         p->stage = p->result = 0;
+        p->press_team = n >= 1 ? (int8_t)pl[0] : -1;
+        p->press_no = n >= 2 && pl[1];
         if (!s_form.on || t <= s_form.until) {
             p->ep_t = t;
             p->ep_hold = HOLD_HELD;
@@ -3032,7 +3466,11 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         }
         break;
     case EV_STAGE:
-        if (n >= 1 && p->hold == HOLD_HELD) p->stage = pl[0];
+        if (n >= 1 && p->hold == HOLD_HELD) {
+            p->stage = pl[0];
+            p->stage_ms = now_ms();
+            if (n >= 4 && pl[3] & 1) p->press_no = true;
+        }
         break;
     case EV_RESULT:
         if (n < 3) break;
@@ -3049,7 +3487,9 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
         }
         break;
     case EV_LINE:
-        if (n >= 2) p->line_id = rd_u16(pl);
+        if (n < 2) break;
+        peer_line(p, rd_u16(pl), t);
+        if (origin == mesh_id()) line_logged(pl, n, t);
         break;
     case EV_PROPOSE:
         if (n < 3) break;
@@ -3077,6 +3517,8 @@ static void peer_event(uint16_t origin, int64_t t, uint8_t type, const uint8_t *
     case EV_SETTINGS:  // (config_t; its FTM offset from version 7, for the distance mode; the radio schedule from 11)
         if (n >= offsetof(config_t, ftm_offset_cm) + 2 && pl[0] >= 7)
             ftm_peer_offset(origin, (int16_t)rd_u16(pl + offsetof(config_t, ftm_offset_cm)));
+        if (n >= offsetof(config_t, hold_ms) + 2 && pl[0] >= 5 && pl[0] <= CONFIG_VERSION)
+            p->hold_ms = rd_u16(pl + offsetof(config_t, hold_ms));
         if (pl[0] >= 11 && n >= sizeof(config_t)) {
             config_t c;
             memcpy(&c, pl, sizeof c);
@@ -3119,7 +3561,8 @@ static void tl_start(void)
     s_act_from = mesh_net_ms64() - ACT_HISTORY_MS;
     uint32_t start = UINT32_MAX;
     for (int s = 0; s < TLOG_ORIGINS; s++) {
-        uint32_t a = tlog_start(s, 0, true);
+        int64_t t;
+        uint32_t a = tlog_latest_snap(s, &t);
         if (a && a < start) start = a;
     }
     int count = 0;
@@ -3182,8 +3625,7 @@ static void usb_debug(const uint8_t *a, int n, uint32_t now)
         break;
     case 6: {  // u16 ms: D+ and D- floating (no pulls) that long, then the override off: a replug as the PC sees it
         uint16_t ms = n >= 3 ? (uint16_t)(a[1] | a[2] << 8) : 3000;
-        const usb_serial_jtag_pull_override_vals_t none = {0};
-        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        usb_bus(false);
         s_usbd_float_until = (now + ms) | 1;
         ESP_LOGW(TAG, "USB debug: off the bus for %u ms", ms);
         break;
@@ -3201,9 +3643,7 @@ static void usb_debug_tick(uint32_t now)
 {
     if (s_usbd_float_until && (int32_t)(now - s_usbd_float_until) >= 0) {
         s_usbd_float_until = 0;
-        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};  // (see usb_replug)
-        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
-        usb_serial_jtag_ll_phy_disable_pull_override();
+        usb_bus(s_usb_on_bus != 0);
         ESP_LOGW(TAG, "USB debug: back on the bus");
     }
 }
@@ -3211,7 +3651,7 @@ static void usb_debug_tick(uint32_t now)
 // Characteristic 11 (host task): u8 version 1, u8 mode (USB_*), u8 our lock held, u8 USB power (VBUS's level),
 // u16 VBUS mV, u32 conf0 (pad, pulls, override...), u8 bus clock on, u8 block in reset, u16 SOF frame number then
 // again 3 ms later (they differ: the PC is sending frames), u8 bus reset state, u8 IDF's "connected", u32 int_raw,
-// u8 last sub, u8 its arg, u16 s since it (0xFFFF: none), u32 uptime s.
+// u8 last sub, u8 its arg, u16 s since it (0xFFFF: none), u8 on the bus (usb_lock_update's: from 2026-12-29), u8 0, u32 uptime s.
 static size_t usb_debug_read(uint8_t *b, size_t max)
 {
     if (max < 32) return 0;
@@ -3247,7 +3687,8 @@ static size_t usb_debug_read(uint8_t *b, size_t max)
     uint32_t ago = s_usbd_last_at ? (now - s_usbd_last_at) / 1000 : 0xFFFF;
     uint16_t a16 = ago > 0xFFFF ? 0xFFFF : (uint16_t)ago;
     memcpy(b + 24, &a16, 2);
-    b[26] = b[27] = 0;
+    b[26] = s_usb_on_bus != 0;
+    b[27] = 0;
     uint32_t up = now / 1000;
     memcpy(b + 28, &up, 4);
     return 32;
@@ -3434,7 +3875,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         factory_reset(now);
         break;
     case OP_POWER_OFF:
-        power_set(PWR_OFF, now);
+        switch_off(now);
         intent_set(INTENT_OFF);  // (also out of shipping, from a shipping peek)
         break;
     case OP_SET_PLACE:
@@ -3476,7 +3917,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             l.advance_s = rd_u16(d + 7);
             int m = d[9], owner = -1;
             if (m > LINE_MEMBERS) m = LINE_MEMBERS;
-            if (10 + 3 * m > n || l.type > LINE_FORGE) break;
+            if (10 + 3 * m > n || (l.type & 15) > LINE_FORGE || l.type >> 4 > LINE_PDX_ALLOW) break;
             for (int k = 0; k < m; k++) {
                 l.members[k] = rd_u16(d + 10 + 3 * k);
                 if (l.members[k] == mesh_id()) owner = (int8_t)d[12 + 3 * k];  // -1 as is, 0 / 1 a team, 2 uncaptured
@@ -3523,7 +3964,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
             // start after it would go straight back (only a new firmware would bring it out). So off instead,
             // still in the network, as a button with a good battery is (a stopgap: design/plans.md).
             ESP_LOGW(TAG, "factory off requested: off instead (this board has nothing that wakes it from deep sleep)");
-            power_set(PWR_OFF, now);
+            switch_off(now);
             intent_set(INTENT_OFF);
             break;
         }
@@ -3793,8 +4234,10 @@ static void render_displays(uint32_t now)
 {
     dist_t dist[2];
     if (distance_mode()) distances(dist, now);
+    uint8_t segs[2][4] = {{0}};
+    int brights[2];
     for (int t = 0; t < 2; t++) {
-        uint8_t seg[4] = {0};
+        uint8_t *seg = segs[t];
         int bright = 0;
         bool lid_off = s_pwr == PWR_ON && s_face.state && s_hold_stage == HS_RESET &&
                        input_held_ms(&s_face) >= hold_off_warn_ms();
@@ -3802,7 +4245,7 @@ static void render_displays(uint32_t now)
             display_text(seg, t == 0 ? "HoLd" : " oFF");
             bright = DISP_FULL;
         } else if (identifying(now)) {
-            memset(seg, 0xFF, sizeof seg);
+            memset(seg, 0xFF, sizeof segs[t]);
             bright = ident_lit(now) ? DISP_FULL : 0;
         } else if (batt_showing(now)) {
             if (t == 0) {
@@ -3824,7 +4267,7 @@ static void render_displays(uint32_t now)
                 display_text(seg, "LinE");
             } else if (in_line()) {
                 char b[8];
-                snprintf(b, sizeof b, "%d%3d", line_number(s_line.id), s_line.index % 100);
+                snprintf(b, sizeof b, "%c%3d", line_letter(s_line.id), s_line.index % 100);
                 display_text(seg, b);
             } else {
                 display_text(seg, "  --");
@@ -3899,8 +4342,14 @@ static void render_displays(uint32_t now)
                 }
             }
         }
-        if (capture_dark()) memset(seg, 0, sizeof seg);
-        display_set(t, seg, identifying(now) ? bright : disp_level(bright));
+        if (capture_dark()) memset(seg, 0, sizeof segs[t]);
+        brights[t] = bright;
+    }
+    // While the lid is pressed, the brighter of the two (the team it's for) is at full, whatever the setting.
+    bool press = s_face.state && s_pwr == PWR_ON && !identifying(now) && brights[0] != brights[1];
+    for (int t = 0; t < 2; t++) {
+        int b = brights[t];
+        display_set(t, segs[t], identifying(now) || (press && b > brights[1 - t]) ? b : disp_level(b));
     }
 }
 
@@ -3946,15 +4395,25 @@ static int capture_level(void)
     return l < HOLD_MIN_LEVEL ? HOLD_MIN_LEVEL : l;
 }
 
+// The ring beside the centre LEDs at full (four taps, in a line): half way by eye from the brightness setting to a
+// hold's least, so about as bright as a hold's ring LED part way through coming on. From that least up, as it is.
+static int beside_line_level(int level)
+{
+    if (level >= HOLD_MIN_LEVEL) return level;
+    return (int)(powf((powf(level, 1.0f / 2.2f) + powf(HOLD_MIN_LEVEL, 1.0f / 2.2f)) / 2.0f, 2.2f) + 0.5f);
+}
+
 static void render_leds(uint32_t now)
 {
     rgb_t frame[LED_COUNT] = {0};
     rgb_t ring[6] = {0};  // clockwise from north
+    bool ring_line = false, centre_line = false;  // in a line's colours: full brightness, whatever the setting
 
     // The team LEDs: medium, but while a capture builds as bright as the ring's lit LEDs.
     int centre = capture_building() ? 255 : CENTRE_LEVEL;
-    frame[LED_IDX_TEAM1] = rgb_scale(team_colour(0), centre);
-    frame[LED_IDX_TEAM2] = rgb_scale(team_colour(1), centre);
+    // In a line, its colours in place of the teams', so which line it's in can always be seen.
+    frame[LED_IDX_TEAM1] = rgb_scale(in_line() ? line_colour(s_line.id, 0) : team_colour(0), centre);
+    frame[LED_IDX_TEAM2] = rgb_scale(in_line() ? line_colour(s_line.id, 1) : team_colour(1), centre);
     if (distance_mode()) {  // (each by its display: how many of the readings it shows were valid)
         dist_t d[2];
         distances(d, now);
@@ -3962,7 +4421,8 @@ static void render_leds(uint32_t now)
         frame[LED_IDX_TEAM2] = rgb_scale(DIST_COLOUR[d[1].valid], centre);
     }
 
-    // Base: owner colour.
+    // Base: owner colour. Not held, the button shows only what's true: a hold let go early snaps straight back to the
+    // owner, with no fading or half-filled ring, so nobody runs off thinking they captured it.
     if (s_winner >= 0) {
         if (s_pwr == PWR_AUTO ? auto_won_ring_on(now) : (now / 250) & 1)
             for (int i = 0; i < 6; i++) ring[i] = rgb_scale(team_colour(s_winner), RING_LEVEL);
@@ -3995,7 +4455,7 @@ static void render_leds(uint32_t now)
         } else if (s_hold_stage == HS_BUILD) {
             rgb_t c = s_hold_target >= 0 ? team_colour(s_hold_target) : WHITE;
             int cl = capture_level();  // (dim is absolute: relative to the overall level here)
-            ring_fill(ring, c, 255, held, h1, (FILL_DIM_ABS * 255 + cl / 2) / cl);
+            ring_fill(ring, c, 255, s_hold_slow ? (uint32_t)s_hold_prog : held, h1, (FILL_DIM_ABS * 255 + cl / 2) / cl);
         } else if (s_hold_stage == HS_CAPTURED) {
             uint32_t c0 = hold_count_ms();  // (until then the call plays over the normal display)
             if (held >= c0) ring_fill(ring, WHITE, 70, held - c0, h2 - c0, 0);
@@ -4011,31 +4471,35 @@ static void render_leds(uint32_t now)
         }
     }
 
-    // Holding together with other buttons (towards forming a line): all flash one colour on a shared beat.
+    // Holding together with other buttons (towards forming a line): all flash one line's colours on a shared beat.
     if (s_face.state && s_hold_stage >= HS_PAUSED && s_hold_stage <= HS_RESET && s_radio) {
         uint16_t ids[PEERS_MAX];
         int n = form_group(ids, true);
         if (n >= 2) {
-            rgb_t c = line_colour(line_id_of(ids, n));
+            uint16_t id = line_id_of(ids, n);
             bool on = !((net_now() / 250) & 1);
-            for (int i = 0; i < 6; i++) ring[i] = on ? c : (rgb_t){0};
+            for (int i = 0; i < 6; i++) ring[i] = on ? line_colour(id, ring_half(i)) : (rgb_t){0};
+            ring_line = true;
         }
     }
     if ((int32_t)(s_denied_flash_until - now) > 0)
         for (int i = 0; i < 6; i++) ring[i] = rgb_scale(RED, 120);
-    // "LinE": a sweep down the line in its colour, each button lit in turn (checks the order at a glance).
+    // "LinE": the line's colours on the two centre LEDs. On joining, also a sweep down the line on the ring, each
+    // button lit in turn (checks the order at a glance); from four taps, the ring stays as it is, a bit brighter so it
+    // can still be seen beside the centre at full (beside_line_level).
+    bool ring_beside = false;
     if (line_showing(now) && in_line()) {
-        rgb_t c = line_colour(s_line.id);
+        bool sweep = line_joining(now);
         bool lit = (net_now() / 150) % s_line.n == (uint32_t)(s_line.index - 1);
-        for (int i = 0; i < 6; i++) ring[i] = rgb_scale(c, lit ? 255 : 30);
+        for (int i = 0; i < 6 && sweep; i++) ring[i] = rgb_scale(line_colour(s_line.id, ring_half(i)), lit ? 255 : 30);
+        ring_line = sweep;
+        ring_beside = !sweep;
+        frame[LED_IDX_TEAM1] = line_colour(s_line.id, 0);
+        frame[LED_IDX_TEAM2] = line_colour(s_line.id, 1);
+        centre_line = true;
     }
-
-    // Battery gauge: green fill by estimated percent (at least one LED).
-    if (batt_showing(now)) {
-        int n = (batt_percent(batt_now_mv()) * 6 + 50) / 100;
-        if (n < 1) n = 1;
-        for (int i = 0; i < 6; i++) ring[i] = (i < n) ? rgb_scale(GREEN, 120) : (rgb_t){0};
-    }
+    // Peeking (off, showing the battery): the ring is dark, as it isn't in the game. On, the battery is only on the displays.
+    if (s_pwr == PWR_PEEK) memset(ring, 0, sizeof ring);
     // Peek: holding fills the ring white towards power-on.
     if (s_pwr == PWR_PEEK && s_face.state && s_peek_hold) {
         ring_fill(ring, WHITE, 160, input_held_ms(&s_face), POWER_ON_HOLD_MS, 0);
@@ -4043,6 +4507,7 @@ static void render_leds(uint32_t now)
     if (identifying(now)) {
         for (int i = 0; i < 6; i++) ring[i] = ident_lit(now) ? WHITE : (rgb_t){0};
     }
+    if ((int32_t)(s_denied_flash_until - now) > 0 || identifying(now)) ring_line = false;
 
     for (int i = 0; i < 6; i++) frame[RING_CW[i]] = ring[i];
     for (int i = 0; i < LED_COUNT_EXT; i++) frame[LED_IDX_EXT + i] = rgb_scale(ring[i * 6 / LED_COUNT_EXT], EXT_LEVEL);
@@ -4057,8 +4522,14 @@ static void render_leds(uint32_t now)
     if (capture_dark()) memset(frame, 0, sizeof frame);
     int level = identifying(now) ? 255 : led_level();
     if (capture_building()) level = capture_level();
-    if (level < 255)
-        for (int i = 0; i < LED_COUNT; i++) frame[i] = rgb_scale(frame[i], level);
+    // (A line's colours at full, but for the cap while BOOT is held; the strip follows the setting.)
+    int line_level = led_curve(s_in[IN_BOOT].state ? BOOT_CAP_LED : 255);
+    int beside = ring_beside ? beside_line_level(level) : level;
+    for (int i = 0; i < LED_COUNT; i++) {
+        bool line = i < LED_IDX_EXT && (i == LED_IDX_TEAM1 || i == LED_IDX_TEAM2 ? centre_line : ring_line);
+        int l = line ? line_level : i != LED_IDX_TEAM1 && i != LED_IDX_TEAM2 ? beside : level;
+        if (l < 255) frame[i] = rgb_scale(frame[i], l);
+    }
     // Only send when something changed (saves the RMT transfer and lets the CPU sleep).
     static rgb_t last[LED_COUNT];
     if (s_last_frame_valid && memcmp(frame, last, sizeof frame) == 0) return;
@@ -4415,7 +4886,7 @@ static void serial_cmd_poll(uint32_t now)
             ESP_LOGW(TAG, "serial: network time moved on %lld ms, now %lld", (long long)j, (long long)mesh_net_ms64());
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
             s_usb_mode = line[1] == '0' ? USB_IGNORE : USB_KEEP;
-            ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
+            ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery, off the USB bus (a restart, or op 26, undoes it)" : "keeps it awake");
         } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
             ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
             ble_set_stress(line[1] == '1');
@@ -4451,6 +4922,7 @@ static void stay_awake_after_crash(void)
     ESP_LOGW(TAG, "crash (reset reason %d) with light sleep allowed while on: stay awake while on is set again", why);
 }
 
+static bool s_ship_held;  // woken from shipping, by a hold that lasted SHIP_HOLD_MS
 void app_main(void)
 {
     s_reset_reason = (uint8_t)esp_reset_reason();
@@ -4488,6 +4960,18 @@ void app_main(void)
         rtc_gpio_deinit((gpio_num_t)i);
     }
     power_pins_init();
+    inputs_init();
+    sense_init();
+    s_usb = sense_vbus_present();
+    if (s_lid_check != lid_seal() || s_lid_step > SHIP_NUMB) s_lid_step = s_lid_closed = 0, s_lid_check = lid_seal();
+    // Shipping, the lid or a step's timer: the steps of a hold go back to sleep in here, before anything else is
+    // loaded (no battery reading, not in the wake log). A new press goes on, once, for the reading; so does one that
+    // has been held long enough. (USB appearing or going isn't a step: the usual way, below.)
+    if (from_deep && deep_kind_saved() == DEEP_SHIP) {
+        esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+        uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
+        if (cause == ESP_SLEEP_WAKEUP_TIMER || (pins && !(pins & pin_bit(PIN_VBUS_SENSE)))) s_ship_held = ship_wake();
+    }
     mesh_time_init(s_reset_reason != ESP_RST_POWERON);
     ESP_LOGI(TAG, "capture button firmware, board " BOARD_NAME "; reset reason %d%s, boot %lu since power-on", s_reset_reason,
              s_reset_reason == ESP_RST_BROWNOUT ? " (BROWN-OUT)" : from_deep ? " (woke from deep sleep)" : "",
@@ -4552,9 +5036,6 @@ void app_main(void)
         if (s_cfg.led_level > BROWNOUT_CAP_LED) s_cfg.led_level = BROWNOUT_CAP_LED;
         ESP_LOGW(TAG, "brown-out reset: volume -6 dB and LEDs 50 %% for now");
     }
-    inputs_init();
-    sense_init();
-    s_usb = sense_vbus_present();
     {
         // A deep-sleep wake that isn't a lid press or USB (the battery check, or anything unexpected) goes
         // straight back, before the radio, the speaker or the LEDs are started: about a tenth of the
@@ -4563,13 +5044,14 @@ void app_main(void)
         // to.) Each wake is counted, with its cause, for the page.
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
-        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3));
+        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3)) & ~(uint64_t)s_lid_closed;
         bool usb_pin = pins & pin_bit(PIN_VBUS_SENSE);
         wake_record(!from_deep, cause == ESP_SLEEP_WAKEUP_TIMER ? WAKE_TIMER : press ? WAKE_LID : usb_pin ? WAKE_USB
                                 : cause == ESP_SLEEP_WAKEUP_EXT1 ? WAKE_EXT1_NONE : WAKE_OTHER);
         int kind = deep_kind_saved();
         wake_log_start(s_reset_reason, (uint8_t)cause, (uint8_t)pins, (uint8_t)((from_deep && kind >= 0 ? kind : 0xF) | s_intent << 4));
         if (from_deep && kind == DEEP_OVER) over_wake(usb_pin);  // (never returns)
+        if (s_ship_held) press = true;
         if (from_deep && kind >= 0) {
             // The level it slept at, so the hysteresis carries on (shipping: unknown). Then a reading (PWR_EN
             // is allowed in every level but overdischarge) and the level decides; only a press, or USB
@@ -4582,6 +5064,11 @@ void app_main(void)
             ESP_LOGI(TAG, "%s sleep: battery %d mV (%s), wake %lu", DEEP_NAME[kind], s_batt_mv, BATT_LEVEL_NAME[l], (unsigned long)s_wakes);
             if (l == BATT_DEAD && !press) sleep_now(DEEP_DEAD, true);  // (dead with a press: "bAtt Lo", below)
             if (!press && !appeared) sleep_now(kind == DEEP_DEAD ? DEEP_LOW : (deep_t)kind, true);
+            if (press && !s_ship_held && l < BATT_DEAD) {
+                // Shipping: a new press, so asleep again for the hold. Low: the hold is waited out here, dark, as in off.
+                if (kind == DEEP_SHIP) ship_sleep(any_face_raw() ? SHIP_HOLD : SHIP_DEAF, lp_now_ms() + SHIP_HOLD_MS, 0);
+                if (lid_wait(false, OFF_PEEK_HOLD_MS)) sleep_now(DEEP_LOW, true);
+            }
         }
     }
     sounds_init();
@@ -4628,7 +5115,7 @@ void app_main(void)
         if (kind < 0) kind = s_intent == INTENT_SHIP ? DEEP_SHIP : s_intent == INTENT_ON ? DEEP_DEAD : DEEP_LOW;
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
-        bool press = pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3));
+        bool press = s_ship_held || (pins & (pin_bit(PIN_FACE1) | pin_bit(PIN_FACE2) | pin_bit(PIN_FACE3)) & ~(uint64_t)s_lid_closed);
         // On USB out of a battery sleep: charging, so back as it was (auto-off, or off after a peek).
         bool plugged = on_usb() && ((pins & pin_bit(PIN_VBUS_SENSE)) || kind != DEEP_SHIP);
         ESP_LOGI(TAG, "%s sleep, woken by %s", DEEP_NAME[kind],
@@ -4640,8 +5127,17 @@ void app_main(void)
         diag_ev(DEV_COME, 0, DIAG_COME_DEEP | (uint16_t)(press | plugged << 1) << 8);
         if (plugged && kind != DEEP_SHIP && s_intent == INTENT_ON) power_set(PWR_AUTO, last);
         else if (plugged) power_set(PWR_PEEK, last);
-        else if (press) power_set(PWR_PEEK, last);  // (from dead too, once a reading is back above dead)
+        else if (s_ship_held) {
+            if (!ship_handshake()) deep_sleep(DEEP_SHIP);
+            rec_user_on();
+            last = now_ms();
+            power_set(PWR_ON, last);
+        } else if (press) power_set(PWR_PEEK, last);  // (from dead too, once a reading is back above dead)
         else deep_sleep((deep_t)kind);  // the battery check (still not overdischarged), or USB gone
+        if (s_pwr == PWR_PEEK && any_face_raw()) {  // the hold that woke it, still going: not a press of the peek's
+            s_face.state = true;
+            s_face.press_ms = s_face.last_active_ms = now_ms();
+        }
     } else {
         bool coming_on = restored >= 0 ? restored != PWR_OFF : new_firmware || s_intent == INTENT_ON;
         if (rec_blocked()) coming_on = false;  // third radio fault in a run: off (the low sleep), no radio
@@ -4703,11 +5199,32 @@ void app_main(void)
             // frames keep going (a pass sends at most one per link; waiting out the second, one a second).
             int32_t send = mesh_send_in(t);
             if (send >= 0 && (uint32_t)send < period) period = send < 1 ? 1 : (uint32_t)send;
-        } else if (s_pwr != PWR_OFF) period = busy ? LOOP_MS : 20;
+        } else if (s_pwr != PWR_OFF) {
+            // On: every pass is a wake, so with nobody pressing only as often as what's shown changes: on every edge
+            // of the colon's blink (the slower blinks' edges are on them too) and once between. (20 ms until
+            // 2026-12-29: about a sixth of the time awake while on.)
+            int32_t w = s_running && s_owner >= 0 && s_winner < 0 ? to_win_ms(s_owner) : -1;
+            bool moving = s_pwr != PWR_ON || line_showing(t) || s_winner >= 0 || (w >= 0 && w <= 61000);
+            uint32_t in = t % BLINK_HALF_MS;
+            period = busy ? LOOP_MS : moving ? LOOP_STEP_MS : (in < BLINK_HALF_MS / 2 ? BLINK_HALF_MS / 2 : BLINK_HALF_MS) - in;
+            int32_t send = mesh_send_in(t);  // (as in auto-off)
+            if (send >= 0 && (uint32_t)send < period) period = send < 1 ? 1 : (uint32_t)send;
+        }
         else if (ble_connections() || s_factory_off_at) period = 1000;
         else {
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;
+        }
+        // (off with a clock running: up at the moment it runs out, so the win is logged at its time)
+        int32_t win = s_pwr == PWR_OFF && s_running && s_owner >= 0 && s_winner < 0 ? to_win_ms(s_owner) : -1;
+        if (win >= 0 && (uint32_t)win < period) period = win < 1 ? 1 : (uint32_t)win;
+        if (s_pwr == PWR_OFF && s_tl_on && s_winner != s_tl.winner) period = 20;  // (and the pass that logs it)
+        // Off, the lid pressed: asleep until it opens (the switches wake it, see wake_rearm) or, while the hold still
+        // counts towards a peek, until that's reached; open, until it has been for DEBOUNCE_MS (closing wakes it).
+        if (s_pwr == PWR_OFF && s_face.state && (s_off_press || !s_face_closed)) {
+            int32_t until = (int32_t)((s_face_closed ? s_face.press_ms + OFF_PEEK_HOLD_MS : s_face.last_active_ms + DEBOUNCE_MS) - t);
+            if (until < 1) until = 1;
+            if ((uint32_t)until < period) period = (uint32_t)until;
         }
         if (s_pwr != PWR_OFF) {  // (ranging's next step: its turns keep time)
             int32_t w = ftm_wake_in(mesh_net_ms64());
@@ -4719,11 +5236,12 @@ void app_main(void)
             period = radio_in < 1 ? 1 : (uint32_t)radio_in;
         int32_t edge = ident_next_ms(t);  // identify: wake on its start and each flash edge
         if (edge >= 0 && (uint32_t)edge < period) period = edge < 1 ? 1 : (uint32_t)edge;
+        wake_rearm();  // (last thing before the wait: a switch that moves from here on wakes it at once)
+        if (s_pwr == PWR_OFF && s_face.state && any_face_raw() != s_face_closed) period = 1;  // (moved since this pass's look)
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(period));
         uint32_t now = now_ms();
         uint32_t dt = now - last;
         last = now;
-        wake_rearm();
 
         // Inputs.
         bool any_face = false;
@@ -4750,7 +5268,7 @@ void app_main(void)
             s_boot_off_showing = s_pwr != PWR_OFF && held < BOOT_OFF_MS;
             if (held >= BOOT_OFF_MS && s_boot_off_done != press) {
                 s_boot_off_done = press;
-                power_set(PWR_OFF, now);
+                switch_off(now);
                 intent_set(INTENT_OFF);
             }
             if (held >= BOOT_FACTORY_MS && s_boot_factory_done != press) {
@@ -4760,25 +5278,45 @@ void app_main(void)
             }
         }
 
-        // A press that turned the button on (peek -> on) isn't a game press.
-        if (prev_pwr != PWR_ON && s_pwr == PWR_ON && s_face.state) ignore_face = true;
+        // A press that turned the button on (peek -> on) isn't a game press. One that brought it back from auto-off is:
+        // the game never stopped, and whoever pressed it has seen its flash and may be capturing it.
+        if (prev_pwr != PWR_ON && prev_pwr != PWR_AUTO && s_pwr == PWR_ON && s_face.state) ignore_face = true;
         prev_pwr = s_pwr;
         if (ignore_face) {
             if (any_face) any_face = false;
             else ignore_face = false;
         }
         pwr_t pwr_before = s_pwr;  // a press that turns it on isn't a game press
+        // (off, asleep since the last look with the lid closed: it was closed until its opening woke this pass)
+        if (s_pwr == PWR_OFF && s_face.state && s_face_closed && !any_face) s_face.last_active_ms = now;
+        s_face_closed = any_face;
         int fe = input_update(&s_face, any_face, now);
+        if (fe > 0 && s_pwr == PWR_PEEK && s_intent == INTENT_SHIP) {
+            // Peeking from shipping (USB appeared): a press starts shipping's own hold, dark, as it would without the
+            // peek. (Taps here turned it on.)
+            s_ship_next = SHIP_HOLD;
+            s_ship_until = lp_now_ms() + SHIP_HOLD_MS;
+            s_ship_bounces = 0;
+            deep_sleep(DEEP_SHIP);
+        }
         if (fe > 0 && s_pwr == PWR_PEEK) {
             s_peek_hold = true;
             if (++s_peek_presses >= PEEK_ON_PRESSES) {  // tapping away: wants it on
                 rec_user_on();
                 power_set(PWR_ON, now);
             }
-        } else if (fe > 0 && s_pwr == PWR_OFF) power_set(PWR_PEEK, now);
-        else if (fe > 0 && s_pwr == PWR_AUTO) {  // a tap: straight back, still ticking
+        } else if (fe > 0 && s_pwr == PWR_OFF) s_off_press = true;
+        if (fe > 0) s_press_woke = false;
+        if (fe > 0 && s_pwr == PWR_AUTO) {  // straight back, still ticking, and the press counts
             rec_user_on();
             power_set(PWR_ON, now);
+            pwr_before = s_pwr;
+            s_press_woke = true;
+        }
+        if (s_pwr != PWR_OFF || !s_face.state) s_off_press = false;
+        if (s_off_press && input_held_ms(&s_face) >= OFF_PEEK_HOLD_MS) {
+            s_off_press = false;
+            power_set(PWR_PEEK, now);
         }
         if (s_pwr == PWR_ON && pwr_before == PWR_ON) {
             if (fe > 0) {
@@ -4788,7 +5326,7 @@ void app_main(void)
             if (s_face.state) hold_progress(now, input_held_ms(&s_face));
             if (s_lid_off_request) {
                 s_lid_off_request = false;
-                power_set(PWR_OFF, now);
+                switch_off(now);
             }
             if (fe < 0) {
                 on_face_release(s_face.last_active_ms - s_face.press_ms);
@@ -4813,7 +5351,7 @@ void app_main(void)
         }
         if (s_factory_off_at && (int32_t)(now - s_factory_off_at) >= 0) {
             s_factory_off_at = 0;
-            if (s_pwr != PWR_OFF) power_set(PWR_OFF, now);  // the off sound, peripherals down
+            switch_off(now);  // the off sound, peripherals down
             intent_set(INTENT_SHIP);  // kept through every wake but a press or command that turns it on
             deep_sleep(DEEP_SHIP);
         }
@@ -4829,9 +5367,9 @@ void app_main(void)
         // A hold that ended without a release (it went off or out of the game meanwhile): its result now.
         if (s_tl_hold && (!s_face.state || s_pwr != PWR_ON)) tl_result(s_face.last_active_ms - s_face.press_ms);
         tl_watch(0);
-        if (in_line() && s_pwr == PWR_ON && s_winner < 0) line_sounds(now);
+        if (in_line() && (s_pwr == PWR_ON || s_pwr == PWR_AUTO) && s_winner < 0) line_watch(now);
         if (s_form.on && s_form.dirty && s_tl_on) form_update(now);
-        if (s_tl_on) form_tick(now);
+        if (s_tl_on) form_tick(now), line_drop_gone(now);
         game_tick(now, dt);
         if (s_tl_on) {
             static uint32_t next_st;

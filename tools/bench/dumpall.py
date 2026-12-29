@@ -1,4 +1,4 @@
-# dumpall.py [usb serials...]: everything off each USB-connected button, before its rings wrap.
+# dumpall.py [usb serials or ports...]: everything off each USB-connected button, before its rings wrap.
 # Per button, dumps/<id>-<date>-<time>/ under the current folder:
 #   lp_ram.bin      LP RAM, 16 KB at 0x50000000: the diag record, wake log, RTC game copy (survives the reset
 #                   that esptool's connect does; read first, before the button runs again)
@@ -44,14 +44,15 @@ def partitions(full):
 
 def one(serial_no):
     from esptool.cmds import detect_chip, detect_flash_size, dump_mem, read_flash, reset_chip, run_stub
-    port = next((p.device for p in list_ports.comports() if p.serial_number == serial_no), None)
+    port = next((p.device for p in list_ports.comports() if serial_no in (p.serial_number, p.device)), None)
     if not port:
         print(serial_no, 'not connected'); return 1
-    name = name_of(serial_no)
-    out = os.path.join(OUT, 'dumps', '%s-%s' % (name, time.strftime('%Y-%m-%d-%H%M%S')))
-    os.makedirs(out)
     t0 = time.time()
     esp = detect_chip(port)
+    # Named by the chip's own address: Windows can list a port with another button's serial number after a replug.
+    name = name_of(''.join('%02X' % x for x in esp.read_mac()))
+    out = os.path.join(OUT, 'dumps', '%s-%s' % (name, time.strftime('%Y-%m-%d-%H%M%S')))
+    os.makedirs(out)
     try:
         dump_mem(esp, 0x50000000, 16384, os.path.join(out, 'lp_ram.bin'))
         esp = run_stub(esp)

@@ -30,7 +30,7 @@ static const note_t SND_WIN[] = {
     {1568, 1568, 500, W_SQUARE, 255}, {0, 0, 100, W_SQUARE, 0}, {1319, 1319, 150, W_SQUARE, 255},
     {1568, 1568, 800, W_SQUARE, 255},
 };
-static note_t s_build[1];  // the rising whoop, its length set per hold
+static note_t s_build[2][1];  // the rising whoop, its length set per hold (two in turn, as the medieval one)
 
 // Last-seconds warning blips: more pulses, higher and faster as it gets closer.
 #define BLIP_MAX_NOTES 9
@@ -111,10 +111,12 @@ static void medieval_init(void)
 //     the capture's horn call resolves it.
 // Everything gets louder all the way; the drums sit well above the horn.
 #define MED_BUILD_DRUMS 400
-static note_t s_med_drums[MED_BUILD_DRUMS];
-static note_t s_med_climb[8];
+static note_t s_med_drum_bufs[2][MED_BUILD_DRUMS];
+static note_t s_med_climb_bufs[2][8];
+static int s_buf;  // the build-up's buffers used last
 static sound_t build_medieval(uint32_t ms)
 {
+    note_t *const s_med_drums = s_med_drum_bufs[s_buf], *const s_med_climb = s_med_climb_bufs[s_buf];
     static const uint16_t SCALE[7] = {440, 494, 523, 587, 659, 698, 831};  // A harmonic minor to G#
     uint32_t open = ms * 3 / 10;
     open = open < 400 ? 400 : open > 1000 ? 1000 : open;
@@ -183,9 +185,24 @@ sound_t sounds_build(int set, uint32_t ms)
 {
     if (ms > 65000) ms = 65000;  // (note lengths are 16-bit)
     if (ms < 1) ms = 1;
+    s_buf ^= 1;
     if (set == SOUNDS_MEDIEVAL) return build_medieval(ms);
-    s_build[0] = (note_t){250, 1200, (uint16_t)ms, W_SQUARE, 140};
-    return one(SLOT_BUILD, s_build, 1);
+    s_build[s_buf][0] = (note_t){250, 1200, (uint16_t)ms, W_SQUARE, 140};
+    return one(SLOT_BUILD, s_build[s_buf], 1);
+}
+
+sound_t sounds_build_from(int set, uint32_t ms, uint32_t at)
+{
+    sound_t s = sounds_build(set, ms);
+    for (int v = 0; at && v < s.count; v++) {
+        s.v[v].from = at;
+        if (s.v[v].slot != SLOT_BUILD2) continue;
+        note_t *d = s_med_drum_bufs[s_buf];  // the hit it falls in, already struck by the one it takes over from: silent
+        uint32_t t = 0;
+        for (int i = 0; i < s.v[v].n; t += d[i++].ms)
+            if (at > t && at < t + d[i].ms) d[i].f0 = 0;
+    }
+    return s;
 }
 
 sound_t sounds_let_go(int set)

@@ -60,8 +60,15 @@ are gone. "As built" at the end has the values and the choices made while buildi
   pair of other buttons.
 - **The heartbeat digest** becomes a hash of that list, checked slowly: if it still disagrees after about 30 s,
   exchange the list again. That's a safety net, not part of the normal flow.
-- **Catch-up after a long time away:** a sender starts each origin at a snapshot when the gap is too big (the 64 KB
-  cap now), and presents it as one consistent timeline from there.
+- **Catch-up after a long time away:** a sender starts each origin where the receiver's copy ends, or, when that's
+  gone from its own log, at the oldest snapshot it has, and presents it as one consistent timeline from there.
+- **Holes** (found and fixed 2026-12-29). Nothing compared more than each origin's newest event, so a hole behind it was
+  invisible to everyone, and stayed. They came from: events after a snapshot skipped when they'd have been in the same
+  frame as it; a catch-up starting at one of the few snapshots remembered in RAM (or 64 KB back) when the receiver's
+  copy ended further back; frames lost to a full receive queue. Now the first of each origin's events in a frame has
+  the time of the one before it in the sender's log in front (stream 5): a receiver without that one takes none of
+  them and sends its summary again, and the sender goes back. When the sender hasn't got the ones between either
+  (stream 6), they're taken, with the hole. Holes from before stay: a receiver never goes back behind its newest.
 - **Later, maybe, to save airtime** (probably not needed below 10 or so buttons; the events are small): don't pass
   Bob's events to Charlie when Charlie has a working direct link to Bob (from the neighbour-list events). Then a
   button that loses its direct link to Bob tells its other links "I have Bob up to T", so whoever held back resumes
@@ -118,7 +125,7 @@ are gone. "As built" at the end has the values and the choices made while buildi
     confirm that arrives later still sets the line, unless an admin has set it since. (Stopping each one at its own
     next press, as first built, didn't line up in time at all: one member could take a latecomer another had
     stopped listening for.)
-- **Order** at forming: by node id, as before. A member found later goes on the end, so no one already placed on
+- **Order** at forming: by node id. A member found later goes on the end, so no one already placed on
   the field by the number they showed has to move (slotting it in by node id would renumber the others). It gets
   the same line colour, so it looks like a founder; the "LinE" sweep down the line on each button may cycle only
   the founders on some, which is fine.

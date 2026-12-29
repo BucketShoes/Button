@@ -6,6 +6,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_pm.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_rom_sys.h"
@@ -157,9 +158,29 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static void wifi_stop(void);
 
+// No light sleep from just before the Wi-Fi driver is set up until its first window is over (or it's switched off, or
+// SETUP_MS). Set up and not yet started is where vTaskStepTick's assert (a light sleep that ran past its wake time)
+// hit three buttons on 2026-12-27, each within a second or so of the set-up, 30 s after a start.
+#define SETUP_MS 90000
+static esp_pm_lock_handle_t s_setup_lock;
+static bool s_setup;
+static uint32_t s_setup_at;
+void ftm_setup_done(void)
+{
+    if (!s_setup) return;
+    s_setup = false;
+    esp_pm_lock_release(s_setup_lock);
+    ESP_LOGI(TAG, "wifi set-up over after %lu ms: light sleep as before", (unsigned long)(ms_now() - s_setup_at));
+}
+
 void ftm_init(void)
 {
     if (s_inited) return;
+    if (!s_setup_lock) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "wifi", &s_setup_lock);
+    if (!s_setup && s_setup_lock && esp_pm_lock_acquire(s_setup_lock) == ESP_OK) {
+        s_setup = true;
+        s_setup_at = ms_now();
+    }
     esp_err_t err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "event loop: %s", esp_err_to_name(err));
@@ -185,6 +206,7 @@ void ftm_stop(void)
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);
     esp_wifi_deinit();
     s_inited = false;
+    ftm_setup_done();
 }
 
 void ftm_softap_mac(uint8_t mac[6])
@@ -726,6 +748,7 @@ static void win_end(void)
     s_win = 0;
     s_sess = SESS_NONE;
     s_win_ended = ms_now() | 1;
+    ftm_setup_done();
 }
 
 // Its call time has come (and the station has started).
@@ -926,6 +949,7 @@ void ftm_tick(uint32_t now, int64_t net_ms, uint16_t me, bool allowed, scan_emit
 {
     (void)now;
     s_me = me;
+    if (s_setup && ms_now() - s_setup_at >= SETUP_MS) ftm_setup_done();
     if (net_ms > s_net_seen) s_net_seen = net_ms;
     bool on = s_inited && s_on && allowed && me && net_ms >= 0;
     if (net_ms >= 0) sched_make(net_ms, on, &s_sc);
