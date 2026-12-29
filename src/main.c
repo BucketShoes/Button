@@ -69,6 +69,7 @@
 #include "hal/wdt_hal.h"
 #include "soc/rtc.h"
 #include "soc/gpio_struct.h"
+#include "soc/io_mux_reg.h"
 
 #include "audio.h"
 #include "ble.h"
@@ -1524,26 +1525,35 @@ static uint32_t s_usb_attach_at;   // and when to put it back (0 = it is on)
 // for the pull-up to be back.
 #define USB_REPLUG_MS 3000  // (out long enough for the PC to take it as unplugged, not a wiggle in the socket)
 static esp_pm_lock_handle_t s_reboot_lock;
+// On or off the USB bus, as the PC sees it: D+ pulled up, or both lines let go, as with the cable out. D+ has two
+// pull-ups, the USB block's and the pad's own (IO_MUX, about 45k, on from reset): with only the first off, a hub's 15k
+// pull-down leaves it at about 0.8 V, on the edge of still being there (a "replug" done that way on 2026-12-29 didn't
+// bring back a port the PC had given up on; the cable did).
+static void usb_bus(bool on)
+{
+    PERIPH_RCC_ATOMIC() {
+        usb_serial_jtag_ll_enable_bus_clock(true);
+    }
+    REG_CLR_BIT(IO_MUX_GPIO12_REG, FUN_PU);
+    REG_CLR_BIT(IO_MUX_GPIO13_REG, FUN_PU);
+    // The override's values are the pull bits' own (conf0 dp_pullup, reset value 1): back to D+ pulled up
+    // before the override goes, or D+ stays unpulled, through restarts too (a software restart doesn't reset
+    // this block: 059A dropped off the bus for good on 2026-12-15 that way, until a power-on).
+    const usb_serial_jtag_pull_override_vals_t pulls = {.dp_pu = on};
+    usb_serial_jtag_ll_phy_enable_pull_override(&pulls);
+    if (on) usb_serial_jtag_ll_phy_disable_pull_override();
+}
 static void usb_replug(uint32_t now)
 {
     if (s_usb_detach_at && (int32_t)(now - s_usb_detach_at) >= 0) {
         s_usb_detach_at = 0;
-        PERIPH_RCC_ATOMIC() {
-            usb_serial_jtag_ll_enable_bus_clock(true);
-        }
-        const usb_serial_jtag_pull_override_vals_t none = {0};  // D+ and D- neither pulled up nor down
-        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        usb_bus(false);
         s_usb_attach_at = (now + USB_REPLUG_MS) | 1;
         ESP_LOGW(TAG, "USB: off the bus for %d ms before the restart", USB_REPLUG_MS);
     }
     if (s_usb_attach_at && (int32_t)(now - s_usb_attach_at) >= 0) {
         s_usb_attach_at = 0;
-        // The override's values are the pull bits' own (conf0 dp_pullup, reset value 1): back to D+ pulled up
-        // before the override goes, or D+ stays unpulled, through restarts too (a software restart doesn't reset
-        // this block: 059A dropped off the bus for good on 2026-12-15 that way, until a power-on).
-        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};
-        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
-        usb_serial_jtag_ll_phy_disable_pull_override();
+        usb_bus(true);
     }
 }
 static volatile uint32_t s_slept_us;  // light sleep total (wraps; only differences over a status period are used)
@@ -2049,7 +2059,7 @@ static bool s_usb_lock_held;
 static bool s_usb_pll_held;  // the BBPLL kept on for the USB block (a host, or USB_FORCE): not for stay-awake alone
 static bool s_usb_seen;  // USB power at the last usb_lock_update (logged on a change)
 // What USB does to light sleep (until a restart): USB_KEEP awake for a host (usb_lock_update; the usual), USB_IGNORE (serial "u0", op 26
-// sub 1 mode 2: light sleep as on a battery, the port stops), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
+// sub 1 mode 2: light sleep as on a battery, off the bus), USB_FORCE (op 26 sub 1 mode 1: awake even without USB).
 enum { USB_KEEP = 0, USB_FORCE = 1, USB_IGNORE = 2 };
 static uint8_t s_usb_mode;
 
@@ -2252,11 +2262,15 @@ static bool countdown_running(void)
     return s_running && s_owner >= 0 && s_winner < 0 && has_clock(s_owner) && !s_cfg.count_up;
 }
 
-// USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, while it's on, peeking or
-// auto-off (switched off it never does): for USB_PLUG_MS after USB power appears (or a start, or turning on, with it
-// there), so a host can enumerate, and then for as long as a host sends frames (SOF, every 1 ms to a configured
-// device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power bank) then lets it
-// light-sleep, which stops the USB port until a restart (the page's Reboot brings it back). IDF's own lock
+// USB keeps the chip out of light sleep, with the 48 MHz USB clock (the BBPLL) running, whatever its power state (from
+// 2026-12-29 switched off too): for USB_PLUG_MS after USB power appears (or a start, or turning on or back from
+// auto-off, with it there), so a host can enumerate, and then for as long as a host sends frames (SOF, every 1 ms to a
+// configured device), until USB_FRAMES_MS after the last one seen. USB power alone (a charger, a power bank) then lets
+// it light-sleep. The rest of the time it's off the bus (usb_bus), as with the cable out: IDF turns the USB pad off
+// for each light sleep and on at each wake, so a PC saw a device come and go many times a second and never answer, and
+// marked the port as failed until a replug (an off button plugged in, 2026-12-29). It goes on the bus only once held
+// awake, and off it before sleep is allowed. A PC that slept finds it gone; turning it on, or a replug, brings it back.
+// IDF's own lock
 // (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION, off) wasn't enough: its tick hook decides the host has gone when a tick finds no USB frame (SOF) since the tick before,
 // and after the tick interrupt has been held off 4 ms or more, the catch-up ticks run back to back, find none,
 // and it lets go of both its lock and the BBPLL. The CPU's next drop to 40 MHz then turns the BBPLL off, the USB
@@ -2277,18 +2291,20 @@ static RTC_NOINIT_ATTR uint32_t s_sleep_on_mark;
 #define USB_FRAMES_MS 3000
 static uint32_t s_usb_until;  // local ms: awake for a host until then
 static uint16_t s_usb_sof;    // the USB block's frame number when last looked at
-static bool s_usb_was_off = true;
+static pwr_t s_usb_pwr_was = PWR_OFF;  // the power state when last looked at
+static int8_t s_usb_on_bus = -1;       // usb_bus, as last set (-1: not since the start; it's on it from reset)
 static void usb_lock_update(uint32_t now)
 {
-    if (!s_usb_lock) return;
+    if (!s_usb_lock || s_reboot_at) return;  // (a restart on its way: as usb_replug has it)
     bool usb = on_usb();
     if (usb != s_usb_seen) diag_ev(DEV_USB, usb, (uint16_t)s_vbus_mv);
-    if (usb && (!s_usb_seen || (s_usb_was_off && s_pwr != PWR_OFF))) {
+    bool woken = (s_usb_pwr_was == PWR_OFF && s_pwr != PWR_OFF) || (s_usb_pwr_was == PWR_AUTO && s_pwr == PWR_ON);
+    if (usb && (!s_usb_seen || woken)) {
         s_usb_until = now + USB_PLUG_MS;
         ESP_LOGI(TAG, "USB: awake %d s for a host to connect", USB_PLUG_MS / 1000);
     }
     s_usb_seen = usb;
-    s_usb_was_off = s_pwr == PWR_OFF;
+    s_usb_pwr_was = s_pwr;
     if (usb && s_usb_pll_held) {  // (the frame number only moves with the USB clock running)
         uint16_t f = (uint16_t)USB_SERIAL_JTAG.fram_num.sof_frame_index;
         if (f != s_usb_sof && (int32_t)(s_usb_until - (now + USB_FRAMES_MS)) < 0) s_usb_until = now + USB_FRAMES_MS;
@@ -2299,21 +2315,27 @@ static void usb_lock_update(uint32_t now)
     // USB keeps the chip awake and the BBPLL on (the USB block's 48 MHz comes from it, and the CPU's drop to the
     // 40 MHz crystal would otherwise turn it off); stay-awake only keeps it out of light sleep, the CPU clock left to
     // power management as usual (from 2026-12-20; it held the BBPLL too).
-    bool usb_want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE) && s_pwr != PWR_OFF;
-    bool want = (usb_want || stay) && s_pwr != PWR_OFF;
+    bool usb_want = ((host && s_usb_mode != USB_IGNORE) || s_usb_mode == USB_FORCE);
+    bool want = usb_want || (stay && s_pwr != PWR_OFF);
     s_sleep_on_mark = !want && s_pwr != PWR_OFF ? SLEEP_ON_MARK : 0;
-    if (want == s_usb_lock_held && usb_want == s_usb_pll_held) return;
+    if (want == s_usb_lock_held && usb_want == s_usb_pll_held && s_usb_on_bus == usb_want) return;
     if (want != s_usb_lock_held) {
         diag_ev(DEV_USB, want ? 3 : 4, (uint16_t)s_vbus_mv);
         ESP_LOGI(TAG, "USB: %s", want ? (usb_want ? "staying awake (a USB host)" : "staying awake (on)") : "light sleep allowed again");
     }
     if (want && !s_usb_lock_held) esp_pm_lock_acquire(s_usb_lock);
+    if (!usb_want && s_usb_on_bus != 0) {  // (before its clock can stop)
+        ESP_LOGI(TAG, "USB: off the bus");  // (the last a PC sees of it)
+        usb_bus(false);
+    }
     if (usb_want != s_usb_pll_held) {
         portDISABLE_INTERRUPTS();
         if (usb_want) rtc_clk_bbpll_add_consumer();
         else rtc_clk_bbpll_remove_consumer();
         portENABLE_INTERRUPTS();
     }
+    if (usb_want && s_usb_on_bus != 1) usb_bus(true);
+    s_usb_on_bus = usb_want;
     if (!want && s_usb_lock_held) esp_pm_lock_release(s_usb_lock);
     s_usb_lock_held = want;
     s_usb_pll_held = usb_want;
@@ -3572,6 +3594,7 @@ static void usb_debug(const uint8_t *a, int n, uint32_t now)
     switch (sub) {
     case 1:  // u8 mode: what USB power does to light sleep (USB_KEEP, USB_FORCE, USB_IGNORE)
         if (v <= USB_IGNORE) s_usb_mode = v;
+        if (v == USB_KEEP) s_usb_until = now + USB_PLUG_MS;  // (back on the bus, for a PC to find it)
         ESP_LOGW(TAG, "USB debug: mode %u (0 USB power keeps it awake, 1 always awake, 2 USB power ignored)", s_usb_mode);
         break;
     case 2:  // u8 pulls: 0xFF the override off (the block decides), else override with bit0 D+ up, 1 D+ down, 2 D- up, 3 D- down
@@ -3601,8 +3624,7 @@ static void usb_debug(const uint8_t *a, int n, uint32_t now)
         break;
     case 6: {  // u16 ms: D+ and D- floating (no pulls) that long, then the override off: a replug as the PC sees it
         uint16_t ms = n >= 3 ? (uint16_t)(a[1] | a[2] << 8) : 3000;
-        const usb_serial_jtag_pull_override_vals_t none = {0};
-        usb_serial_jtag_ll_phy_enable_pull_override(&none);
+        usb_bus(false);
         s_usbd_float_until = (now + ms) | 1;
         ESP_LOGW(TAG, "USB debug: off the bus for %u ms", ms);
         break;
@@ -3620,9 +3642,7 @@ static void usb_debug_tick(uint32_t now)
 {
     if (s_usbd_float_until && (int32_t)(now - s_usbd_float_until) >= 0) {
         s_usbd_float_until = 0;
-        const usb_serial_jtag_pull_override_vals_t usual = {.dp_pu = true};  // (see usb_replug)
-        usb_serial_jtag_ll_phy_enable_pull_override(&usual);
-        usb_serial_jtag_ll_phy_disable_pull_override();
+        usb_bus(s_usb_on_bus != 0);
         ESP_LOGW(TAG, "USB debug: back on the bus");
     }
 }
@@ -3630,7 +3650,7 @@ static void usb_debug_tick(uint32_t now)
 // Characteristic 11 (host task): u8 version 1, u8 mode (USB_*), u8 our lock held, u8 USB power (VBUS's level),
 // u16 VBUS mV, u32 conf0 (pad, pulls, override...), u8 bus clock on, u8 block in reset, u16 SOF frame number then
 // again 3 ms later (they differ: the PC is sending frames), u8 bus reset state, u8 IDF's "connected", u32 int_raw,
-// u8 last sub, u8 its arg, u16 s since it (0xFFFF: none), u32 uptime s.
+// u8 last sub, u8 its arg, u16 s since it (0xFFFF: none), u8 on the bus (usb_lock_update's: from 2026-12-29), u8 0, u32 uptime s.
 static size_t usb_debug_read(uint8_t *b, size_t max)
 {
     if (max < 32) return 0;
@@ -3666,7 +3686,8 @@ static size_t usb_debug_read(uint8_t *b, size_t max)
     uint32_t ago = s_usbd_last_at ? (now - s_usbd_last_at) / 1000 : 0xFFFF;
     uint16_t a16 = ago > 0xFFFF ? 0xFFFF : (uint16_t)ago;
     memcpy(b + 24, &a16, 2);
-    b[26] = b[27] = 0;
+    b[26] = s_usb_on_bus != 0;
+    b[27] = 0;
     uint32_t up = now / 1000;
     memcpy(b + 28, &up, 4);
     return 32;
@@ -4864,7 +4885,7 @@ static void serial_cmd_poll(uint32_t now)
             ESP_LOGW(TAG, "serial: network time moved on %lld ms, now %lld", (long long)j, (long long)mesh_net_ms64());
         } else if (!strcmp(line, "u0") || !strcmp(line, "u1")) {
             s_usb_mode = line[1] == '0' ? USB_IGNORE : USB_KEEP;
-            ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery (the USB port stops; a restart undoes it)" : "keeps it awake");
+            ESP_LOGW(TAG, "serial: USB power %s", s_usb_mode == USB_IGNORE ? "ignored: light sleep as on a battery, off the USB bus (a restart, or op 26, undoes it)" : "keeps it awake");
         } else if (!strcmp(line, "s0") || !strcmp(line, "s1")) {
             ESP_LOGW(TAG, "serial: BLE stress test %s", line[1] == '1' ? "on (until a restart)" : "off");
             ble_set_stress(line[1] == '1');
@@ -5188,7 +5209,7 @@ void app_main(void)
             int32_t send = mesh_send_in(t);  // (as in auto-off)
             if (send >= 0 && (uint32_t)send < period) period = send < 1 ? 1 : (uint32_t)send;
         }
-        else if (ble_connections() || s_factory_off_at) period = 1000;
+        else if (ble_connections() || s_factory_off_at || s_usb_pll_held) period = 1000;  // (USB: is a PC still there?)
         else {
             int32_t until = (int32_t)(s_next_batt_check - t);
             period = until < 1000 ? 1000 : until > (int32_t)OFF_BATT_CHECK_MS ? OFF_BATT_CHECK_MS : (uint32_t)until;

@@ -186,7 +186,7 @@ The first byte is the opcode.
 | 23 | u32 network ms | (no longer used, ignored: was a full FTM round at that time; ranging runs in slots all the time, `design/map.md`) |
 | 24 | i16 cm | set only this node's FTM offset (config byte 48), as a settings change: what Calibrate sends |
 | 25 | | erase the scan log (`design/logging.md`): a new epoch; the old is no longer downloaded |
-| 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
+| 26 | u8 sub, args | USB debugging, this button only (not on the page; for finding what brings back a port the PC marked as failed). Sub 1 u8 mode: what USB power does to light sleep until a restart (0 keeps it awake, the usual; 1 awake even without USB; 2 ignored, as serial `u0`, and off the bus; from 2026-12-29 going back to 0 puts it on the bus for 30 s). Sub 2 u8 pulls: override the USB pad's pulls (bit0 D+ up, bit1 D+ down, bit2 D− up, bit3 D− down), 0xFF the override off. Sub 3 u8: USB pad on/off. Sub 4 u8: the USB block's bus clock on/off. Sub 5: reset the USB block. Sub 6 [u16 ms, default 3000]: off the bus that long (no pulls), then back. Sub 7 u8: D+ pull-up strong (1) or weak (0). Nothing but sub 6 undoes itself; a restart doesn't reset the block |
 
 Sound ids:
 
@@ -380,4 +380,4 @@ held, u8 USB power (VBUS sense's level), u16 VBUS mV, u32 the USB block's conf0 
 pulls and the override; the register is read only while the block's clock is on and it isn't in reset), u8 bus
 clock on, u8 block in reset, u16 SOF frame number, then u16 again 3 ms later (different: the PC is sending frames),
 u8 bus-reset state, u8 IDF's "connected", u32 int_raw, u8 the last sub, u8 its first arg, u16 seconds since it
-(0xFFFF: none), u32 uptime s.
+(0xFFFF: none), u8 on the USB bus (from 2026-12-29; before, 0), u8 0, u32 uptime s.

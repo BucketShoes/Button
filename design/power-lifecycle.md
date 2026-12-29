@@ -77,9 +77,11 @@ The C6 keeps its RTC slow clock, the LP timer counter and RTC RAM running in eve
   - in every deep sleep it's an ext1 wake: appearing in all of them, going in all but overdischarge;
   - in light sleep it's read whenever something else wakes the chip.
   A power bank, a charger and a computer all look the same here.
-- **USB data** means a computer has enumerated the button and sends it a frame every millisecond. Only the awake states care about it:
-  - **On and peek:** the button holds itself awake for a while, so a computer can enumerate it: 30 s after a boot, after turning on and after USB power appears, and 5 min after a BOOT press.
-  - **On, peek, auto-off and off:** while a computer is sending frames, ESP-IDF keeps the chip out of light sleep (`CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION`). In auto-off and off a computer only gets there if it enumerated the button while it was awake, because light sleep takes the USB pad down. Once it has, it keeps the chip awake (not on) for as long as it stays connected, which is harmless on a computer's power.
+- **USB data** means a computer has enumerated the button and sends it a frame every millisecond (`usb_lock_update` in `src/main.c`):
+  - **Held awake for it,** in every state but the deep sleeps (from 2026-12-29 in off too): for 30 s after USB power appears, after a start, and after turning on, peeking or coming back from auto-off, so a computer can enumerate it; then for as long as the frames come. So a charger costs 30 s awake, and a computer keeps it awake (not on) while it's connected.
+  - **Off the bus the rest of the time** (from 2026-12-29), D+ let go as with the cable out. Light sleep takes the USB pad down and each wake puts it back, so before, a computer saw a device come and go many times a second without ever answering, and Windows gave up on the port until a replug (seen with the buttons off, plugged in).
+  - **After the computer has slept,** it finds the button gone: turning it on (or a press from off or auto-off), Reboot on the page, or a replug brings it back.
+  - D+ has two pull-ups, the USB block's and the pad's own, and both have to go for a hub to see it leave (`usb_bus`).
   - **Deep sleeps:** data counts for nothing. The USB peripheral is off and only the VBUS rail can wake the chip.
 
 ## Idle times (settings, config bytes 38–45)
