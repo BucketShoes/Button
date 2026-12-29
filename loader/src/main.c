@@ -9,6 +9,7 @@
 #include <string.h>
 #include "board.h"
 #include "driver/rtc_io.h"
+#include "esp_private/periph_ctrl.h"
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
 #include "esp_image_format.h"
@@ -24,6 +25,7 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -477,6 +479,14 @@ static void pins_init(void)
         rtc_gpio_deinit((gpio_num_t)i);
     }
     board_init();
+    // On the USB bus, so a PC can always reach it: the app lets go of D+ when it may light-sleep (usb_bus in
+    // src/main.c), which lasts through a software restart.
+    PERIPH_RCC_ATOMIC() {
+        usb_serial_jtag_ll_enable_bus_clock(true);
+    }
+    const usb_serial_jtag_pull_override_vals_t pulls = {.dp_pu = true};
+    usb_serial_jtag_ll_phy_enable_pull_override(&pulls);
+    usb_serial_jtag_ll_phy_disable_pull_override();
 #if BOARD_HAS_STAT_LED
     gpio_config_t led = {.pin_bit_mask = 1ULL << PIN_STAT_LED, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&led);
@@ -533,7 +543,7 @@ static void sleep_now(bool dead)
     rtc_gpio_pullup_dis(PIN_VBUS_SENSE);
     rtc_gpio_pulldown_dis(PIN_VBUS_SENSE);
     rtc_gpio_hold_en(PIN_VBUS_SENSE);
-    uint64_t lid = 0;
+    uint64_t lid = 0, held = 0;
     for (int i = 0; i < 3; i++) {
         if (dead) {
             rtc_gpio_isolate(face[i]);
@@ -544,10 +554,12 @@ static void sleep_now(bool dead)
         rtc_gpio_pullup_en(face[i]);
         rtc_gpio_pulldown_dis(face[i]);
         esp_rom_delay_us(100);
-        if (rtc_gpio_get_level(face[i])) lid |= 1ULL << face[i];  // (one held down now would wake it at once)
+        if (rtc_gpio_get_level(face[i])) lid |= 1ULL << face[i];
+        else held |= 1ULL << face[i];  // (closed now: wakes on opening instead, as in the app, not at once)
         rtc_gpio_hold_en(face[i]);
     }
     if (lid) esp_sleep_enable_ext1_wakeup_io(lid, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (held) esp_sleep_enable_ext1_wakeup_io(held, ESP_EXT1_WAKEUP_ANY_HIGH);
     if (!usb) esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_VBUS_SENSE, ESP_EXT1_WAKEUP_ANY_HIGH);
     else esp_sleep_enable_timer_wakeup((uint64_t)DEAD_USB_MS * 1000);
     esp_deep_sleep_start();
@@ -617,6 +629,9 @@ void app_main(void)
                     nimble_port_deinit();
                     sleep_now(false);
                 }
+                // On USB it goes on waiting, but USB power there doesn't mean it keeps the cell up: again from the
+                // start, which reads the battery (before the radio) and sleeps if it's dead.
+                if (BOARD_HAS_VSYS_SENSE) esp_restart();
                 s_last_ms = now_ms();
             }
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));

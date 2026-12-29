@@ -29,8 +29,9 @@ A button with no whole app and nobody connecting, on a battery, deep-sleeps afte
 appearing starts the loader again. The loader reads the battery once, before its radio starts: under 3.5 V without USB,
 or under 3.3 V at all, it doesn't start the radio, but goes to the app (which looks after a low battery), or without one
 sleeps (under 3.3 V, until USB appears, and on USB it looks every 15 min). The app refuses to go into the loader at a
-low battery without USB, or a dead one. Boards that can't sense USB or their battery stay in the loader, awake, until
-they have an app.
+low battery without USB, or a dead one. On USB without an app it goes on waiting, starting again every 3 min to read the
+battery, as USB power being there doesn't mean it's enough. Boards that can't sense USB or their battery stay in the
+loader, awake, until they have an app.
 
 The status LED blinks in the loader (b43's red one inside the case, the XIAO's user LED): slowly while waiting, fast
 while connected.
