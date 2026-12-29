@@ -502,6 +502,9 @@ static void pins_init(void)
     gpio_set_drive_capability(PIN_PWR_EN, GPIO_DRIVE_CAP_0);
     gpio_set_level(PIN_PWR_EN, 0);
 #endif
+#if BOARD_HAS_VBUS_SENSE
+    gpio_intr_disable(PIN_VBUS_SENSE);  // (the app's, armed through the restart: one without its own fix hangs on it)
+#endif
     const gpio_num_t sw[4] = {PIN_FACE1, PIN_FACE2, PIN_FACE3, PIN_BOOT};
     for (int i = 0; i < 4; i++) {
         if (sw[i] < 0) continue;

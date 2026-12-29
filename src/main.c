@@ -2911,6 +2911,12 @@ static void face_isr(void *arg)
 static void wake_init(void)
 {
     s_main_task = xTaskGetCurrentTaskHandle();
+#if BOARD_HAS_VBUS_SENSE
+    // A pin's interrupt stays armed through a software restart, for the level it wasn't at then. USB plugged or
+    // unplugged since (in the update loader, say) has it firing already, and with no handler yet nothing would stop it:
+    // the start hung in the line below until the watchdog (3D42, 2026-12-29). The other pins are disarmed by inputs_init.
+    gpio_intr_disable(PIN_VBUS_SENSE);
+#endif
     gpio_install_isr_service(0);
     for (int i = 0; i < 4; i++) {
         if (WAKE_PINS[i] < 0) continue;  // (not on this board)
