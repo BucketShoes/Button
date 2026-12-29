@@ -70,9 +70,10 @@ Rounded to the nearest A$5.
 
 
 # Misc
-inrush on 3v3sw
+inrush on 3v3sw and vsys - slew rate control
 tweak pdm rc
 amp startup time
 springs
 ws2812s preinstalled (std assembly)
 side rgb
+dimmer usb prog led
