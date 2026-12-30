@@ -55,9 +55,11 @@
   <div id="unsupported" class="card msg bad" hidden>This browser has no Web Bluetooth. Use Chrome or Edge on Android, Windows or macOS.</div>
 
   <section class="card">
-    <h2>Firmware file</h2>
-    <div class="row"><input id="file" type="file" accept=".bin" aria-label="Firmware file"></div>
-    <div class="note">Every build leaves one for its board in <code>update-files/</code>: <code>button-&lt;board&gt;-&lt;version&gt;.bin</code>.</div>
+    <h2>Files</h2>
+    <div class="row"><input id="file" type="file" accept=".bin" multiple aria-label="Firmware and loader files"></div>
+    <div class="note">The firmware (<code>button-&lt;board&gt;-&lt;version&gt;.bin</code>), the update loader
+      (<code>loader-&lt;board&gt;-&lt;version&gt;.bin</code>, rarely changes), or both together. Every build leaves them in
+      <code>update-files/</code>.</div>
     <dl id="file-info" hidden></dl>
     <div id="file-msg" class="msg" role="status" hidden></div>
   </section>
@@ -71,7 +73,8 @@
     </div>
     <div id="add-msg" class="msg" role="status" hidden></div>
     <div id="nodes"></div>
-    <div class="note">Add as many as you like: they update side by side. While it updates, a node is out of the game and the
+    <div class="note">Add as many as you like: they update side by side. The loader is written while the node runs as normal.
+      While its firmware updates, a node is out of the game and the
       network. It comes back on, with a fresh game. Settings, the timeline and the scan log are kept; the crash diagnostics
       are cleared. If one is cut off part way, it waits 3 min to be written again, then switches off: press its lid and
       add it again.</div>

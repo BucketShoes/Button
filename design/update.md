@@ -32,6 +32,9 @@ off), or one at a time with the "Only step ..." button (checking and starting go
 itself). A button is only sent into the loader once there's a file that fits it. If the link drops while writing, the
 page reconnects by itself for a minute and starts the image again.
 
+The page asks before writing a firmware built before the one that's there (by the build times in the two), and before a
+Stop that would leave a firmware or loader half written. It says when a button in its loader has no whole firmware.
+
 So nobody has to look after a button in the loader. Left alone for 3 min it's back to normal, or, part written, off
 (deep sleep). A lid press or USB appearing starts the loader again for another 3 min. An app that was reset during its
 trial counts as not good here, or the two could go round and round until the cell is flat.
@@ -77,7 +80,14 @@ the update page out: the loader takes one connection). A phone that remembers a 
 need its Bluetooth turned off and on once.
 
 Loaders from before 2026-12-30 have an address of their own, and the page asks to pick "Update ..." as well. The app
-tells which kind it has from the loader's image (`LOADER_DESC_MAGIC` at byte 288). Only a USB upload replaces a loader.
+tells which kind it has from the loader's image (`LOADER_DESC_MAGIC` at byte 288). 
+**Replacing the loader:** the app writes it (from 2026-12-30; `src/update.c`), given the build's
+`loader-<board>-<version>.bin` on the same page, alone or along with a firmware. The firmware runs on meanwhile, so the
+page does it before the restart into the loader, or after the update if only the new firmware can. The app has no buffer
+for it: each chunk goes from the Bluetooth buffers to the flash as it comes, sectors erased as they're reached, so the
+page keeps within 4 KB of what's written. Nothing starts from that partition meanwhile (the app refuses while it's on
+trial itself, when a reset would). The image's first byte goes in last, once the rest is there, and the whole is then
+checked: one that was cut off is never taken for a loader, and the app won't restart into it. A USB upload writes it too.
 
 ## Partitions
 
@@ -107,9 +117,13 @@ lines 4 to 7.
 
 | Characteristic | | |
 |---|---|---|
-| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29), 1 (it has the app's address; from 2026-12-30). From the app, which has this characteristic too: `app` |
+| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29), 1 (it has the app's address; from 2026-12-30), when the app was built. From the app, which has this characteristic too: `app` |
 | 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app. Read or notified: the status |
 | 0x23 data | write without response | u32 offset, then the bytes there |
+
+**In the app** the same three characteristics write the loader: info reads `app`, the loader partition's bytes and the
+link's MTU, one a line. Begin is 1, u32 image bytes, then the image's 32 bytes at 288 (that it's a loader, and for which
+board). At most 4 KB past "written". Error 9: the app is on trial, try again in a few seconds.
 
 **Status** (16 bytes): u8 state (0 idle, 1 starting, 2 receiving, 3 checking, 4 done, 5 failed), u8 error, u8 resend,
 u8 there's a whole app, u32 image size, u32 the next offset wanted, u32 bytes written to flash. Notified at every 4 KB
