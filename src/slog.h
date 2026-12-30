@@ -36,6 +36,8 @@ enum {
                      // from 2026-12-09). When it's taken, when its kind or name is learnt, and again every 10
                      // minutes while heard (the ring loses the first)
     SLOG_FTM = 4,    // a session this button started (slog_ftm_t)
+    SLOG_FRAMES = 7, // (from 2026-12-30) each frame of the session in the FTM record just before it: u16 peer, then per
+                     // frame u8 its dialog token, i8 RSSI, u24 round trip in ps (all ones: none)
     SLOG_LINKS = 5,  // every minute: n x (u16 node, i8 RSSI, u8 PHY: 1 1M, 2 2M, 3 Coded)
 };
 
@@ -76,6 +78,7 @@ void slog_init(void);
 // written at all, and what's buffered is dropped).
 void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok);
 void slog_ftm(const slog_ftm_t *r);
+void slog_frames(const uint8_t *b, int n);
 void slog_flush(void);   // what's buffered, to flash (before deep sleep, and before a download)
 void slog_erase(void);   // a new epoch: what's there is no longer downloaded, and is overwritten as it goes round
 // Download: the sectors of this epoch in order, oldest first. slog_info: u32 epoch, u32 oldest seq, u32 newest

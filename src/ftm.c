@@ -806,15 +806,19 @@ static uint16_t peer_of_mac(const uint8_t mac[6])
 
 // The report's readings (esp_wifi_ftm_get_report(), which frees IDF's copy): how many valid, their average RSSI, and
 // the spread of the round trips (half their range, as a distance: how much to trust it).
+static wifi_ftm_report_entry_t s_ent[32];  // (the game loop only) the last report's readings
+static uint8_t s_ent_n;
 static void get_report_now(res_t *r)
 {
-    static wifi_ftm_report_entry_t ent[32];  // (the game loop only)
+    wifi_ftm_report_entry_t *ent = s_ent;
     uint8_t n = r->frames;
+    s_ent_n = 0;
     if (!n) {
         esp_wifi_ftm_get_report(NULL, 0);  // (frees it)
         return;
     }
     if (esp_wifi_ftm_get_report(ent, n) != ESP_OK) return;
+    s_ent_n = n;
     uint32_t lo = UINT32_MAX, hi = 0;
     int rs = 0;
     for (int k = 0; k < n; k++) {
@@ -860,6 +864,19 @@ static void drain(int64_t net_ms, scan_emit_fn emit)
                              .ms = (uint16_t)(took > 0xFFFF ? 0xFFFF : took), .test = code,
                              .ch = ours ? s_order_ch[s_oi] : 0};
             slog_ftm(&lr);
+            uint8_t fr[2 + 5 * 32];  // each frame's reading, as it came (slog.h, SLOG_FRAMES)
+            int m = 0;
+            fr[m++] = (uint8_t)peer;
+            fr[m++] = (uint8_t)(peer >> 8);
+            for (int k = 0; k < s_ent_n; k++) {
+                uint32_t ps = s_ent[k].rtt > 0xFFFFFE ? 0xFFFFFF : s_ent[k].rtt;
+                fr[m++] = s_ent[k].dlog_token;
+                fr[m++] = (uint8_t)s_ent[k].rssi;
+                fr[m++] = (uint8_t)ps;
+                fr[m++] = (uint8_t)(ps >> 8);
+                fr[m++] = (uint8_t)(ps >> 16);
+            }
+            if (s_ent_n) slog_frames(fr, m);
             uint16_t cm = r.status == FTM_STATUS_SUCCESS ? (uint16_t)(r.cm > 0xFFFE ? 0xFFFE : r.cm) : 0xFFFF;
             if (ours && cm != 0xFFFF) s_fail_run = 0;
             if (cm == 0xFFFF) ESP_LOGI(TAG, "range to %04X: failed (%d)", peer, r.status);

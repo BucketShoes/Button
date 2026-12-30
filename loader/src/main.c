@@ -15,6 +15,7 @@
 #include "esp_private/periph_ctrl.h"
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
+#include "esp_flash.h"
 #include "esp_image_format.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -74,7 +75,15 @@ static const struct {
 } PARTS[] = {
     {0x42, true, false},  // scanlog (src/slog.c)
     {0x40, false, true},  // audio (src/audio.c): one clip
+    {0x41, true, false},  // timeline (src/tlog.c)
+    {0x02, true, false},  // nvs: the settings, the hardware record
+    {0x03, true, false},  // coredump
+    {0x43, true, false},  // wdtdump (src/diag.c)
 };
+#define SUB_FLASH 0xF0  // the whole flash, by address
+#define SUB_RTC 0xF1    // LP RAM: the app's records there (diagnostics, wake log, the game), as a restart left them
+#define RTC_AT 0x50000000
+#define RTC_LEN 16384
 // What's sent back for a read, notified on the control characteristic beside the status (whose first byte is its state,
 // under 0x80): u8 FR_DATA, u32 offset, bytes; u8 FR_BLANK, u32 offset, u32 bytes that are all 0xFF; u8 FR_END, u32
 // offset reached (all ones: refused).
@@ -175,8 +184,11 @@ static int info_text(uint16_t conn, char *b, size_t max)
                      ble_att_mtu(conn), (int)esp_reset_reason(), have && ok ? d.date : "", have && ok ? d.time : "");
     for (int i = 0; i < (int)(sizeof PARTS / sizeof PARTS[0]) && n < (int)max; i++) {
         const esp_partition_t *p = part_of(PARTS[i].sub, false, false);
-        if (p) n += snprintf(b + n, max - n, "%02x%s%s:%lu ", PARTS[i].sub, PARTS[i].read ? "r" : "", PARTS[i].write ? "w" : "", (unsigned long)p->size);
+        if (p && n < (int)max) n += snprintf(b + n, max - n, "%02x%s%s:%lu ", PARTS[i].sub, PARTS[i].read ? "r" : "", PARTS[i].write ? "w" : "", (unsigned long)p->size);
     }
+    uint32_t flash = 0;
+    esp_flash_get_size(NULL, &flash);
+    if (n < (int)max) n += snprintf(b + n, max - n, "%02xr:%lu %02xr:%d", SUB_FLASH, (unsigned long)flash, SUB_RTC, RTC_LEN);
     return n < (int)max ? n : (int)max - 1;
 }
 
@@ -246,7 +258,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) return which == CHR_LDR_DATA ? on_data(ctxt->om) : on_ctl(ctxt->om);
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
-    static char b[256];  // (host task only)
+    static char b[320];  // (host task only)
     int n = STATUS_LEN;
     if (which == CHR_LDR_INFO) n = info_text(conn, b, sizeof b);
     else status_bytes((uint8_t *)b);
@@ -487,16 +499,37 @@ static bool send_frame(const uint8_t *b, size_t n)
     }
     return false;
 }
+// What a read takes from: a data partition, the flash or LP RAM. Its size (0: not to be read).
+static uint32_t source_size(uint8_t sub)
+{
+    uint32_t n = 0;
+    if (sub == SUB_FLASH) return esp_flash_get_size(NULL, &n) == ESP_OK ? n : 0;
+    if (sub == SUB_RTC) return RTC_LEN;
+    const esp_partition_t *p = part_of(sub, true, false);
+    return p ? p->size : 0;
+}
+static bool source_read(uint8_t sub, uint32_t at, uint8_t *b, size_t n)
+{
+    if (sub == SUB_FLASH) return esp_flash_read(NULL, b, at, n) == ESP_OK;
+    if (sub == SUB_RTC) {
+        const volatile uint32_t *w = (const volatile uint32_t *)(RTC_AT + at);  // (in whole words)
+        for (size_t i = 0; i + 4 <= n; i += 4) put32(b + i, w[i / 4]);
+        return true;
+    }
+    const esp_partition_t *p = part_of(sub, true, false);
+    return p && esp_partition_read(p, at, b, n) == ESP_OK;
+}
 static void read_out(void)
 {
     lock();
     uint32_t at = s_req_arg, end = s_req_arg + s_req_size;
-    const esp_partition_t *p = part_of(s_req_sub, true, false);
+    uint8_t sub = s_req_sub;
     unlock();
+    uint32_t size = source_size(sub);
     static uint8_t f[512];
     int conn = s_conn;
     if (conn < 0) return;
-    if (!p || end < at || end > p->size || s_ota_open) {
+    if (!size || end < at || end > size || at % 4 || s_ota_open) {
         f[0] = FR_END;
         put32(f + 1, UINT32_MAX);
         send_frame(f, 5);
@@ -514,7 +547,7 @@ static void read_out(void)
         if (other || s_conn != conn) return;  // (stopped, or asked for something else)
         size_t n = BLOCK - at % BLOCK;
         if (n > end - at) n = end - at;
-        if (esp_partition_read(p, at, s_block, n) != ESP_OK) break;
+        if (!source_read(sub, at, s_block, n)) break;
         size_t k = 0;
         while (k < n && s_block[k] == 0xFF) k++;
         if (k == n) {

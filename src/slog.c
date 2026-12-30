@@ -144,6 +144,7 @@ void slog_erase(void)
 }
 
 void slog_ftm(const slog_ftm_t *r) { put(SLOG_FTM, (const uint8_t *)r, sizeof *r); }
+void slog_frames(const uint8_t *b, int n) { put(SLOG_FRAMES, b, n); }
 
 void slog_tick(uint32_t now, int64_t net_ms, bool allowed, bool battery_ok)
 {
