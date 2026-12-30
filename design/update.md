@@ -57,7 +57,8 @@ while connected.
 
 ## Data partitions
 
-The page can also have the loader read the scan log out ("Download its scan log": saved as the control page's own
+The page can also have the loader read data out: the timeline and the crash dumps as they are in flash, everything (the
+flash and the RTC memory, with the files `tools/bench/dumpall.py` makes, in a zip), and the scan log (saved as the control page's own
 download is, `design/logging.md`, but several times faster, or so it should be) and write a sound clip into the audio
 partition (the `.bin` from `tools/make_test_audio.py`, given as a file). Alone, or before a new firmware in the same visit;
 with no firmware to write, the loader starts the app again after. `PARTS` in `loader/src/main.c` says which partitions may
@@ -130,7 +131,7 @@ lines 4 to 7.
 | Characteristic | | |
 |---|---|---|
 | 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29), 1 (it has the app's address; from 2026-12-30), when the app was built, the partitions it reads and writes (`42r:2097152 40w:1048576`: hex subtype, r, w, bytes). From the app, which has this characteristic too: `app` |
-| 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app; 4 read: u8 partition subtype, u32 offset, u32 bytes; 5 write a partition: u8 subtype, u32 bytes, u32 CRC-32, then as an image. Read or notified: the status; notified for a read: 0x80, u32 offset, bytes; 0x82, u32 offset, u32 bytes that are all 0xFF; 0x81, u32 offset reached (all ones: refused) |
+| 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app; 4 read: u8 partition subtype, u32 offset, u32 bytes; 5 write a partition: u8 subtype, u32 bytes, u32 CRC-32, then as an image. Subtypes beside the partitions': 0xF0 the whole flash, 0xF1 LP RAM (16 KB), both only to read. Read or notified: the status; notified for a read: 0x80, u32 offset, bytes; 0x82, u32 offset, u32 bytes that are all 0xFF; 0x81, u32 offset reached (all ones: refused) |
 | 0x23 data | write without response | u32 offset, then the bytes there |
 
 **In the app** the same three characteristics write the loader: info reads `app`, the loader partition's bytes and the

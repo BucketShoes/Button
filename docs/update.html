@@ -70,7 +70,12 @@
       <button id="add" class="primary">+ Add a node</button>
       <button id="all" hidden>Update all</button>
       <label class="tick"><input id="auto" type="checkbox" checked> Start each one as soon as it's added</label>
-      <label class="tick"><input id="log" type="checkbox"> Download its scan log</label>
+    </div>
+    <div class="row" id="get">Download from it:
+      <label class="tick"><input type="checkbox" value="slog"> scan log</label>
+      <label class="tick"><input type="checkbox" value="tline"> timeline</label>
+      <label class="tick"><input type="checkbox" value="crash"> crash dumps</label>
+      <label class="tick" title="The whole flash and the RTC memory, with the parts cut out of it, as tools/bench/dumpall.py makes them, in one zip: everything on the node, its settings too"><input type="checkbox" value="dump"> everything</label>
     </div>
     <div id="add-msg" class="msg" role="status" hidden></div>
     <div id="nodes"></div>

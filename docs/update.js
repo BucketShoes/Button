@@ -27,7 +27,8 @@ const STALL_MS = 2000;     // nothing taken for this long: ask where it is and g
 // Why the loader started (esp_reset_reason), where that says what ended an app's trial.
 const RESET = { 1: "it lost power", 3: "it restarted itself", 4: "it crashed", 5: "it hung", 6: "it hung", 7: "it hung", 9: "its supply dipped (brown-out)", 11: "USB reset it" };
 const FR = { DATA: 0x80, END: 0x81, BLANK: 0x82 };  // what a read sends back (loader/src/main.c)
-const SCANLOG = 0x42, AUDIO = 0x40;                // partition subtypes
+const SCANLOG = 0x42, AUDIO = 0x40, TIMELINE = 0x41, NVS = 0x02, COREDUMP = 0x03, WDTDUMP = 0x43;  // partition subtypes
+const FLASH = 0xF0, RTC = 0xF1;                    // and the loader's own: the whole flash, the RTC memory
 const READ_AT_ONCE = 128 * 1024;  // asked for at a time
 const NET = uuid(6);
 const CONNECT_MS = 15000;    // a connect with no answer by then is given up, and tried again
@@ -80,9 +81,10 @@ function parseClip(name, buf) {
   return { name, bytes: new Uint8Array(buf), secs: n / 32000 };
 }
 const isClip = buf => buf.byteLength > 16 && text(new DataView(buf, 0, 4)) === "PCM1";
+const CRC = Uint32Array.from({ length: 256 }, (_, c) => { for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); return c; });
 const crc32 = b => {
   let c = ~0;
-  for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); }
+  for (let i = 0; i < b.length; i++) c = c >>> 8 ^ CRC[(c ^ b[i]) & 255];
   return ~c >>> 0;
 };
 
@@ -110,17 +112,40 @@ function showFile() {
     .flatMap(kv => ["dt", "dd"].map((t, i) => { const e = document.createElement(t); e.textContent = kv[i]; return e; })));
   $("file-info").hidden = !file && !ldrFile && !clip;
 }
-const chosen = () => !!(file || ldrFile || clip || $("log").checked);
-$("log").addEventListener("change", () => { for (const n of nodes) if (!n.running) n.fresh(); render(); });
+const GET = ["slog", "tline", "crash", "dump"];  // (steps too, in this order)
+const wants = () => GET.filter(k => $("get").querySelector(`[value=${k}]`).checked);
+const chosen = () => !!(file || ldrFile || clip || wants().length);
+$("get").addEventListener("change", () => { for (const n of nodes) if (!n.running) n.fresh(); render(); });
 
 // ---- a node ------------------------------------------------------------------------
 
 // What a node goes through: looked at, then its loader's steps if there's a loader to write (while its firmware runs, so
 // before it restarts, or after if only the new firmware can), and its firmware's.
 const STEPS = { look: "Connect", lwrite: "Write the update loader", lcheck: "Check the loader", restart: "Restart into the loader",
-  loader: "Connect to the loader", slog: "Download the scan log", clip: "Write the sound clip", leave: "Start its firmware again", write: "Write the firmware", check: "Check it", start: "Start the new firmware",
+  loader: "Connect to the loader", slog: "Download the scan log", tline: "Download the timeline", crash: "Download the crash dumps", dump: "Download everything", clip: "Write the sound clip", leave: "Start its firmware again", write: "Write the firmware", check: "Check it", start: "Start the new firmware",
   confirm: "Connect and confirm the version" };
 const LDR_STEPS = ["lwrite", "lcheck"], APP_STEPS = ["write", "check", "start", "confirm"];
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, "");
+// A zip of [name, bytes], compressed by the browser.
+async function zip(files) {
+  const out = [], dir = [], enc = new TextEncoder();
+  let at = 0;
+  for (const [name, u] of files) {
+    const z = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    const n = enc.encode(name), h = new DataView(new ArrayBuffer(26));  // (what the local and central headers share)
+    h.setUint16(0, 20, true); h.setUint16(4, 8, true); h.setUint16(8, 0x21, true); h.setUint32(10, crc32(u), true);
+    h.setUint32(14, z.length, true); h.setUint32(18, u.length, true); h.setUint16(22, n.length, true);
+    out.push(new Uint8Array([0x50, 0x4B, 3, 4]), new Uint8Array(h.buffer), n, z);
+    const c = new DataView(new ArrayBuffer(16));
+    c.setUint32(12, at, true);
+    dir.push(new Uint8Array([0x50, 0x4B, 1, 2, 20, 0]), new Uint8Array(h.buffer), new Uint8Array(c.buffer).subarray(2), n);
+    at += 30 + n.length + z.length;
+  }
+  const e = new DataView(new ArrayBuffer(22)), size = dir.reduce((a, b) => a + b.length, 0);
+  e.setUint32(0, 0x06054B50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, size, true); e.setUint32(16, at, true);
+  return new Blob([...out, ...dir, e.buffer]);
+}
 class Stopped extends Error {}
 class NeedPick extends Error {}  // the loader has to be chosen by hand
 class Older extends Error {}     // the file is older than what's running: only if it's really wanted
@@ -221,7 +246,7 @@ class Node {
 
   // The steps from here on, for what was found and the files there are.
   plan(l) {
-    const inside = [...($("log").checked ? ["slog"] : []), ...(clip ? ["clip"] : [])];  // (done in the loader, before a new firmware)
+    const inside = [...wants(), ...(clip ? ["clip"] : [])];  // (done in the loader, before a new firmware)
     const app = file && !(this.skip && this.current()) ? APP_STEPS : [];
     const going = inside.length || app.length ? ["restart", "loader", ...inside, ...(app.length ? app : ["leave"])] : [];
     this.saved = "";
@@ -278,6 +303,9 @@ class Node {
       return;
     }
     case "slog": await this.readLog(); this.at++; return;
+    case "tline": await this.readRaw([["timeline", TIMELINE]]); this.at++; return;
+    case "crash": await this.readRaw([["coredump", COREDUMP], ["wdtdump", WDTDUMP]]); this.at++; return;
+    case "dump": await this.readAll(); this.at++; return;
     case "clip": await this.writeClip(); this.at++; return;
     case "leave": {
       const l = await this.inside();
@@ -317,7 +345,8 @@ class Node {
   fits() {
     for (const f of [file, ldrFile]) if (f && this.board && this.board !== f.board) throw new Error(`The file is for ${f.board}, and this is a ${this.board}.`);
     const pt = this.link?.parts;
-    if (pt && $("log").checked && !pt[SCANLOG]?.r) throw new Error("Its loader can't read the scan log: replace it first (the loader file).");
+    const need = { slog: SCANLOG, tline: TIMELINE, crash: COREDUMP, dump: FLASH };
+    if (pt && wants().some(k => !pt[need[k]]?.r)) throw new Error("Its loader can't download that yet: replace it first (the loader file).");
     if (pt && clip && !pt[AUDIO]?.w) throw new Error("Its loader can't write a sound clip, or the board has no room for one.");
     if (pt && clip && clip.bytes.length > pt[AUDIO].size) throw new Error(`The clip is larger than its ${kb(pt[AUDIO].size)}.`);
     if (file && this.link?.room && file.bytes.length > this.link.room) throw new Error(`The file is larger than the app's ${kb(this.link.room)}.`);
@@ -435,14 +464,38 @@ class Node {
     v.setUint32(18, this.net ? this.net.net : 0, true);
     let p = 22;
     for (const b of s) { v.setUint16(p, b.length, true); f.set(b, p + 2); p += 2 + b.length; }
-    const name = `scanlog-${this.id}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.bin`, a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([f]));
+    const name = `scanlog-${this.id}-${stamp()}.bin`;
+    this.keep(name, f, `${this.net ? "" : " The node's time wasn't known, so it has no clock times."}`);
+  }
+  // Saves a file, and says so at the end.
+  keep(name, bytes, more = "") {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(bytes instanceof Blob ? bytes : new Blob([bytes]));
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    this.file = f;
-    this.saved = `Saved ${name} (${kb(f.length)}).${this.net ? "" : " The node's time wasn't known, so it has no clock times."}`;
+    this.file = bytes;
+    this.saved = `${this.saved} Saved ${name} (${kb(bytes.size ?? bytes.length)}).${more}`.trim();
     this.say(this.saved);
+  }
+  // Partitions as they are (tools/bench reads them), blank ones left out.
+  async readRaw(list) {
+    for (const [name, sub] of list) {
+      const u = await this.readPart(sub, name);
+      if (u.every(x => x === 0xFF)) this.saved = `${this.saved} Its ${name} is empty.`.trim();
+      else this.keep(`${name}-${this.id}-${stamp()}.bin`, u);
+    }
+  }
+  // Everything: the files tools/bench/dumpall.py makes, zipped.
+  async readAll() {
+    const rtc = await this.readPart(RTC, "RTC memory"), u = await this.readPart(FLASH, "Flash");
+    const files = [["lp_ram.bin", rtc], ["flash_full.bin", u]], dv = new DataView(u.buffer);
+    for (let a = 0x8000; a < 0x8C00 && dv.getUint16(a, true) === 0x50AA; a += 32) {  // (the partition table)
+      const n = text(u.subarray(a + 12, a + 28)).split("\0")[0], at = dv.getUint32(a + 4, true);
+      if (["nvs", "scanlog", "wdtdump", "coredump", "timeline"].includes(n)) files.push([`${n}.bin`, u.subarray(at, at + dv.getUint32(a + 8, true))]);
+    }
+    this.say("Making the zip…");
+    this.keep(`dump-${this.id}-${stamp()}.zip`, await zip(files));
   }
 
   async writeClip() {
@@ -576,7 +629,7 @@ class Node {
     try {
       do {
         await this.step();
-        if (!chosen()) { if (!this.msg) this.say("Choose a file, or Download its scan log."); break; }
+        if (!chosen()) { if (!this.msg) this.say("Choose a file, or something to download."); break; }
         this.check();
       } while (all && !this.done);
     } catch (e) {
@@ -673,7 +726,7 @@ class Node {
     if (ol.dataset.key !== key) { ol.dataset.key = key; ol.innerHTML = this.steps.map((s, k) => `<li title="${k + 1}. ${STEPS[s]}"></li>`).join(""); }
     [...ol.children].forEach((x, k) => {
       x.className = k < i ? "done" : k === i && this.running ? "now" : k === i && this.failed ? "bad" : "";
-      x.style.setProperty("--p", `${(this.steps[k].endsWith("write") || k === i && (now === "slog" || now === "clip")) ? this.part * 100 : 0}%`);
+      x.style.setProperty("--p", `${(this.steps[k].endsWith("write") || k === i && (GET.includes(now) || now === "clip")) ? this.part * 100 : 0}%`);
     });
     this.el.querySelector(".what").textContent = done ? "" : planned ? `Step ${i + 1} of ${this.steps.length}: ${STEPS[now]}` : STEPS[now];
     const m = this.el.querySelector(".msg");
@@ -821,6 +874,17 @@ function demoNode(id, fault) {
     }
   }
   const go = (from, to) => setTimeout(() => { mode = to; away = Date.now() + 1500; from.gatt.disconnect(); }, 500);
+  // The others: made-up bytes, blank crash dumps, and a flash with a partition table and the scan log in it.
+  const demoPart = sub => {
+    const u = new Uint8Array({ [TIMELINE]: 16384, [NVS]: 4096, [COREDUMP]: 4096, [WDTDUMP]: 4096, [FLASH]: 196608, [RTC]: 16384 }[sub]).fill(sub === COREDUMP || sub === WDTDUMP || sub === FLASH ? 0xFF : sub);
+    if (sub === FLASH) {
+      const y = new DataView(u.buffer);
+      [["nvs", 0x9000, 0x1000], ["scanlog", 0x10000, 0x20000]].forEach(([n, o, l], i) => { const a = 0x8000 + 32 * i; y.setUint16(a, 0x50AA, true); y.setUint32(a + 4, o, true); y.setUint32(a + 8, l, true); u.fill(0, a + 12, a + 32); u.set(new TextEncoder().encode(n), a + 12); });
+      u.fill(7, 0x9000, 0xA000);
+      u.set(demoLog, 0x10000);
+    }
+    return u;
+  };
   // A scan log that has gone round: 32 sectors, the newest in the middle, some of an older log.
   const demoLog = new Uint8Array(131072).fill(0xFF);
   for (let k = 0; k < 28; k++) {
@@ -914,15 +978,15 @@ function demoNode(id, fault) {
           if (crc32(img) === crc) { st.state = ST.DONE; tell(); } else fail(6);
         }, 50);
       } else if (v[0] === CTL.READ) {
-        const from = d.getUint32(2, true), end = from + d.getUint32(6, true);
+        const src = v[1] === SCANLOG ? demoLog : demoPart(v[1]), from = d.getUint32(2, true), end = from + d.getUint32(6, true);
         (async () => {
           const fr = (k, off, body) => { const x = new Uint8Array(5 + body.length), y = new DataView(x.buffer); x[0] = k; y.setUint32(1, off, true); x.set(body, 5); if (dev.gatt.connected) ctl.h.on(y); };
           for (let a = from; a < end; a += 4096) {
             await sleep(15);
             if (!dev.gatt.connected) return;
-            if (demoLog[a] === 0xFF) { fr(FR.BLANK, a, [0, 16, 0, 0]); continue; }
+            if (src[a] === 0xFF) { fr(FR.BLANK, a, [0, 16, 0, 0]); continue; }
             if (cuts && a > 60000) { cuts--; dev.gatt.disconnect(); return; }
-            for (let k = 0; k < 4096; k += 490) if (!(fault === "lost" && Math.random() < 0.02)) fr(FR.DATA, a + k, demoLog.subarray(a + k, Math.min(a + k + 490, a + 4096)));
+            for (let k = 0; k < 4096; k += 490) if (!(fault === "lost" && Math.random() < 0.02)) fr(FR.DATA, a + k, src.subarray(a + k, Math.min(a + k + 490, a + 4096)));
           }
           fr(FR.END, end, []);
         })();
@@ -931,7 +995,7 @@ function demoNode(id, fault) {
     } });
     let asked = false;
     return {
-      [LDR.info]: new Chr({ read: () => enc([board, id, "c2507fa078", st.appOk ? version : "-", !st.appOk ? "none" : crashed ? "crashed" : "ok", 0x250000, 517, crashed ? 4 : 3, +same, "Dec 24 2026 15:04:05", ldrVer === "abcdef0123" || fault !== "noparts" ? "42r:131072 40w:1048576 " : ""].join("\n")) }),
+      [LDR.info]: new Chr({ read: () => enc([board, id, "c2507fa078", st.appOk ? version : "-", !st.appOk ? "none" : crashed ? "crashed" : "ok", 0x250000, 517, crashed ? 4 : 3, +same, "Dec 24 2026 15:04:05", ldrVer === "abcdef0123" || fault !== "noparts" ? "42r:131072 40w:1048576 41r:16384 02r:4096 03r:4096 43r:4096 f0r:196608 f1r:16384" : ""].join("\n")) }),
       [LDR.ctl]: ctl,
       [LDR.data]: new Chr({ write: v => {
         const off = new DataView(v.buffer).getUint32(0, true);
