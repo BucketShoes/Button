@@ -139,10 +139,12 @@ from an origin that only each phone keeps (localStorage), so a log or a timeline
 away a position within a cell of the grid below, not which cell (about 135,000 of them within 50 km). The frame is
 flat (metres east and north of the origin), so the layout needs no spherical maths and any size of network works.
 
-- **Worked out again** when the nodes heard now come out more than 2 km from the phone (it's connected to one of them,
-  so the origin is an old one). "Bring nodes here" moves those nodes' places to around the phone instead: near a field,
-  where the origin stays the field's.
-- **Near a game field** (within 5 km of one in the page's list), the origin is that field's own point, so everyone
+- **Worked out again** when the nodes heard now come out more than 4 km from the phone (it's connected to one of them,
+  so the origin is an old one). "Bring nodes here" moves the origin to the phone, and those nodes' places to around it.
+- **Never far from the nodes:** a place counts only if it's within 2 km of the origin or of another place that does. One
+  further off (left from another field) is ignored, and none is saved: it would say where the origin, maybe someone's
+  home, is on the earth to anyone who knows where the node stands.
+- **Near a game field** (within 2 km of one in the page's list), the origin is that field's own point, so everyone
   there gets the same one. With no location (not allowed), it's the first field's.
 - **Elsewhere,** a point on a 0.002° grid (about 220 m north-south, 185 m east-west here): the grid point that puts
   the nodes' middle nearest the phone, so everyone within about 100 m of the nodes gets the same one wherever the

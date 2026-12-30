@@ -23,9 +23,13 @@ const map = (() => {
   // on a ORIGIN_STEP-degree grid (about 220 m) worked out from the phone's location and the nodes' places. Kept
   // ORIGIN_KEEP_MS from when it was set, then worked out again on connecting to a button.
   const FIELDS = [{ name: "the field", lat: -33.722, lon: 150.894 }];
-  const ORIGIN_STEP = 0.002, FIELD_KM = 5, ORIGIN_KEEP_MS = 4 * 3600e3;
-  const FAR_KM = 2;  // nodes further than this from the phone that's connected to one: the origin is wrong (Bluetooth doesn't reach)
-  const MIN_SCALE = 0.0005;  // pixels per metre: a phone's width is 750 km
+  const ORIGIN_STEP = 0.002, FIELD_KM = 2, ORIGIN_KEEP_MS = 4 * 3600e3;
+  const FAR_KM = 4;  // nodes further than this from the phone that's connected to one: the origin is wrong (Bluetooth doesn't reach)
+  const MIN_SCALE = 1e-9;  // pixels per metre: as far out as anyone likes
+  // No place further than this from the nearest other thing, node or origin, on a chain back to the origin. A place far
+  // from the origin gives away where the origin is on the earth (someone's home, say) to anyone who knows where the node
+  // stands; near it, the origin is just a point on the ground here.
+  const CHAIN_M = 2000;
   const XY = 4;  // place flags: the position is cm from the origin (PLACE_XY, src/ftm.h)
   const TILE = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
   const KIND_COL = ["#999", "#e33", "#fff", "#4af", "#4af", "#4af", "#4af", "#bbb"];
@@ -60,8 +64,20 @@ const map = (() => {
         break;
       }
     }
+    const near = chain(out);
+    for (const [o, p] of out) if (p.pos && !near.has(o)) { p.pos = null; p.flags &= ~HAS_POS; p.far = true; }  // (left from another place: not used)
     return out;
   }
+  // The nodes whose places are on a chain from the origin.
+  function chain(pl) {
+    const got = new Map(), todo = [{ x: 0, y: 0 }];
+    while (todo.length) {
+      const a = todo.pop();
+      for (const [id, p] of pl) if (p.pos && !got.has(id) && Math.hypot(p.pos.x - a.x, p.pos.y - a.y) <= CHAIN_M) { got.set(id, p.pos); todo.push(p.pos); }
+    }
+    return got;
+  }
+  const nearEnough = (id, q) => [{ x: 0, y: 0 }, ...[...chain(places())].filter(([o]) => o !== id).map(([, p]) => p)].some(p => Math.hypot(p.x - q.x, p.y - q.y) <= CHAIN_M);
   function putRange(a, b, cm, spread, t) {
     const k = `${a}>${b}`, r = ranges.get(k) || { a, b, cm: null, spread: 0, t, tried: t, fails: 0 };
     ranges.set(k, r);
@@ -805,7 +821,8 @@ const map = (() => {
     const name = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
     let out = tiles();
     // Scale bar: 10, 20, 50 or 100 m, whichever is about 80 px.
-    const bar = [5, 10, 20, 50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5].find(m => m * view.scale > 60) || 2e5;
+    const p10 = 10 ** Math.floor(Math.log10(60 / view.scale)), bar = [1, 2, 5, 10].map(k => k * p10).find(m => m * view.scale > 60);
+    out += `<circle cx="${sx(0)}" cy="${sy(0)}" r="3" fill="none" stroke="#fff" stroke-width="1.5" opacity=".7"><title>The map's origin</title></circle>`;
     out += `<g class="mbar"><line x1="10" y1="${H - 12}" x2="${10 + bar * view.scale}" y2="${H - 12}"/><text x="10" y="${H - 18}">${bar < 1000 ? `${bar} m` : `${bar / 1000} km`}</text></g>`;
     let labels = "";  // (over the devices, under the nodes)
     for (const l of links(ids, es, name)) {
@@ -825,9 +842,11 @@ const map = (() => {
         : q.mode === PLACE_MOBILE ? `<path d="M${x} ${y - 9}L${x + 9} ${y}L${x} ${y + 9}L${x - 9} ${y}Z" ${f}/>` : `<circle cx="${x}" cy="${y}" r="8" ${f}/>`;
       // Being held (taking it): a ring filling clockwise in the colour of the team taking it, as in the overview.
       let ring = "";
+      // Its lid pressed, now or just before, whatever it does: which one this is, seen from the page.
+      if (b && b.tapped()) ring = `<circle cx="${x}" cy="${y}" r="17" fill="none" stroke="#fff" stroke-width="4"><animate attributeName="opacity" values="1;.25;1" dur=".5s" repeatCount="indefinite"/></circle>`;
       if (st && st.held && st.holdStage === 0 && !st.won && !st.gamePaused && st.target >= 0) {
         const fr = Math.min(1, st.heldMs / b.cfg.holdMs), c = 2 * Math.PI * 13;
-        ring = `<circle class="mring" cx="${x}" cy="${y}" r="13"/><circle class="mring" cx="${x}" cy="${y}" r="13" transform="rotate(-90 ${x} ${y})"
+        ring += `<circle class="mring" cx="${x}" cy="${y}" r="13"/><circle class="mring" cx="${x}" cy="${y}" r="13" transform="rotate(-90 ${x} ${y})"
           style="stroke:${b.cfg.colour[st.target]}" stroke-dasharray="${(fr * c).toFixed(1)} ${c.toFixed(1)}"/>`;
       }
       out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}"><circle class="mhit" cx="${x}" cy="${y}" r="20"/>${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
@@ -899,21 +918,28 @@ const map = (() => {
   // Following the location while the map is open (and the browser allows it).
   function watch(on) {
     if (!navigator.geolocation) return;
-    if (on && watchId === null) watchId = navigator.geolocation.watchPosition(p => { onFix(p.coords); render(); }, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
+    if (on && watchId === null) watchId = navigator.geolocation.watchPosition(p => { onFix(p.coords); recFix(p); render(); }, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
     else if (!on && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
   }
   // Followed while the map is open, and while what the page receives is being recorded (Logs), with a node connected.
-  let recPos = ls("recPos", true), wrote = null;
-  const wanted = () => perm === "granted" && (el("map-d").open || (recPos && typeof rec !== "undefined" && rec.on() && net.up().length > 0));
-  // Once a second: each new fix, and each turn of 5 degrees or more, into the recording.
-  function record() {
-    watch(wanted());
-    if (!origin) return;  // (from a field's own point instead, it would say where on the earth)
-    if (!recPos || !me || watchId === null || Date.now() - me.at > 30000) return;
-    const turned = heading !== null && (!wrote || wrote.h === null || Math.abs((heading - wrote.h + 540) % 360 - 180) >= 5);
-    if (wrote && wrote.at === me.at && !turned) return;
-    wrote = { at: me.at, h: heading };
-    rec.where({ ...toXY(me.lat, me.lon), acc: me.acc, heading, origin: Math.floor(origin.at / 1000) & 0xffff });
+  const wanted = () => perm === "granted" && (el("map-d").open || (typeof rec !== "undefined" && rec.on() && net.up().length > 0));
+  // Into the recording (slog.js), to compare the map with where this phone really was: each location, and the way it
+  // faces and is tilted, when that changes. Metres from the map's origin, never latitude and longitude, and nothing when
+  // the origin isn't set or is far off (o: when it was set, as moving it moves the metres).
+  const r1 = v => typeof v === "number" && isFinite(v) ? Math.round(v * 10) / 10 : null;
+  function recFix(p) {
+    if (typeof rec === "undefined" || !origin) return;
+    const c = p.coords, q = toXY(c.latitude, c.longitude);
+    if (Math.hypot(q.x, q.y) > FAR_KM * 1000) return;
+    rec.note({ k: "gps", t: p.timestamp, x: r1(q.x), y: r1(q.y), acc: r1(c.accuracy), alt: r1(c.altitude), altAcc: r1(c.altitudeAccuracy),
+      course: r1(c.heading), speed: r1(c.speed), o: origin.at });
+  }
+  let faced = null;
+  function recFace(e) {
+    const t = performance.now();
+    if (typeof rec === "undefined" || watchId === null || heading === null || faced && (t - faced.t < 1000 || Math.abs((heading - faced.h + 540) % 360 - 180) < 5 && t - faced.t < 30000)) return;
+    faced = { t, h: heading };
+    rec.note({ k: "face", deg: r1(heading), beta: r1(e.beta), gamma: r1(e.gamma) });
   }
   // Which way the phone faces: Chrome on Android gives an absolute (north-referenced) orientation without asking;
   // Safari gives webkitCompassHeading after asking, which needs a tap (asked along with the location).
@@ -925,6 +951,7 @@ const map = (() => {
     if (h === null) return;
     compass = true;
     heading = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360;
+    recFace(e);
   }
   function askCompass() {
     const D = window.DeviceOrientationEvent;
@@ -950,6 +977,7 @@ const map = (() => {
       try {
         const c = await askLocation();
         if (!confirm(`Lock it at your position (to about ${Math.round(c.accuracy)} m)? Stand by it first.`)) return;
+        if (!nearEnough(sel, toXY(c.latitude, c.longitude))) setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, new Map()));
         setPlace(sel, PLACE_LOCKED, toXY(c.latitude, c.longitude));
       } catch (e) { alert("No location: " + e.message); }
     }
@@ -996,7 +1024,8 @@ const map = (() => {
     const pl = places(), ids = nodes(pl).filter(id => { const b = buttons.get(id); return b && b.live(); });
     if (!ids.length) return alert("No nodes heard now. Connect to one first.");
     if (!confirm(`Put ${ids.length === 1 ? "the node" : `all ${ids.length} nodes`} heard now around where you are, on every node's own record too?`)) return;
-    if (!origin) setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, new Map()));
+    // The origin first, always: places kept from one that's elsewhere would say how far away that is.
+    setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, new Map()));
     const m = toXY(c.latitude, c.longitude), at = new Map(ids.map(id => [id, pos.get(id) || (pl.get(id) || {}).pos || null]));
     const mid = middle([...at.values()].filter(Boolean));
     const ring = [...at.values()].some(p => !p || Math.hypot(p.x - mid.x, p.y - mid.y) > 500);
@@ -1066,6 +1095,10 @@ const map = (() => {
     // locked, at the new place.
     const h = heldAt.get(d.id);
     if (!h) return;
+    if (!nearEnough(d.id, h)) {
+      heldAt.delete(d.id); sol.delete(d.id); pos.delete(d.id);
+      return alert("That's over 2 km from the map's origin and from every other node. To set up somewhere else, use My location (the origin), or Bring nodes here.");
+    }
     if ((places().get(d.id) || {}).mode === PLACE_LOCKED) {
       setPlace(d.id, PLACE_LOCKED, { x: h.x, y: h.y });
       h.until = performance.now() + 60000;
@@ -1133,13 +1166,9 @@ const map = (() => {
     off.addEventListener("change", () => { offsetM = +off.value || 0; lsSet("mapOffset", offsetM); render(); });
     el("map-d").addEventListener("toggle", () => { view.fit = true; watch(wanted()); render(); });
     const rp = el("rec-pos");
-    rp.checked = recPos;
-    rp.addEventListener("change", () => {
-      lsSet("recPos", recPos = rp.checked);
-      if (recPos && perm !== "granted") askLocation().catch(e => alert("No location: " + e.message));
-      else watch(wanted());
-    });
-    setInterval(record, 1000);
+    rp.checked = ls("recPos", true);
+    rp.addEventListener("change", () => lsSet("recPos", rp.checked));
+    setInterval(() => watch(wanted()), 1000);
     addEventListener("deviceorientationabsolute", onOrient);
     checkPerm();
     setInterval(render, 200);  // (5 a second: devices ease between places)

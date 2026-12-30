@@ -222,6 +222,10 @@ const slog = (() => {
             ` (later: ${[x & 32 ? "-600 (from 16:15 +20)" : -1000, "-300 (from 16:15 +10-20)", "-100 (from 16:15 +50-70)", "20 (from 16:15 +100)"][x >> 2 & 3]} ms after the AP came up, beacons ${[1000, 300, 100, 100][x >> 4 & 3]} TU)`;
           ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm,to ${hex4(g(0))} status ${u[r + 2]}${u[r + 2] === 0xfe ? " (no result in its turn)" : ""} ` +
             `${g(3) === 0xffff ? "-" : g(3)} cm rtt ${g(5)}/${g(7)} ns frames ${u[r + 9]} valid ${u[r + 10]} rssi ${dv.getInt8(r + 11)} spread ${u[r + 12] * 5} cm ${g(13)} ms${round}`);
+        } else if (type === 7) {  // FRAMES: each frame of the FTM session before it (from 2026-12-30)
+          const fr = [];
+          for (let k = 2; k + 5 <= n; k += 5) { const ps = u[r + k + 2] | u[r + k + 3] << 8 | u[r + k + 4] << 16; fr.push(ps === 0xffffff ? "-" : `${(ps / 1000).toFixed(2)} ns ${dv.getInt8(r + k + 1)} dBm`); }
+          ev.push(`${t === null ? "" : iso(t)},${t ?? ""},ftm frames,to ${hex4(dv.getUint16(r, true))} ${fr.join(" / ")}`);
         } else if (type === 5) {  // LINKS
           const ls = [];
           for (let k = 0; k + 4 <= n; k += 4) ls.push(`${hex4(dv.getUint16(r + k, true))} ${dv.getInt8(r + k + 2)} dBm ${["", "1M", "2M", "Coded"][u[r + k + 3]] || u[r + k + 3]}`);
@@ -361,23 +365,21 @@ const rec = (() => {
     pend.push(e);
     bytes += e.length;
   }
-  // Where this phone is and faces (map.js), as a frame of type 254, which the replay skips: u8 1, u8 254, i32 x, i32 y
-  // (cm east and north of the map's origin: not where that is on the earth), u16 accuracy (0.1 m), i16 heading (0.1
-  // degrees from north, -1: not known), u16 which origin (it changes with the map's).
-  function where(p) {
-    if (!on || !p) return;
-    const e = new Uint8Array(12 + 16), v = new DataView(e.buffer);
-    v.setFloat64(0, Date.now(), true);
-    v.setUint16(10, 16, true);
-    e[12] = 1; e[13] = 254;
-    v.setInt32(14, Math.round(p.x * 100), true);
-    v.setInt32(18, Math.round(p.y * 100), true);
-    v.setUint16(22, Math.min(65535, Math.round(p.acc * 10)), true);
-    v.setInt16(24, p.heading === null ? -1 : Math.round(p.heading * 10) % 3600, true);
-    v.setUint16(26, p.origin, true);
-    pend.push(e);
-    bytes += e.length;
+  // This phone's own readings (map.js: where it is and which way it faces), as JSON in a frame of type 254 (the replay
+  // skips it): u8 1, u8 254, u32 0, then the text. (On 2026-12-30 for a few hours: 16 bytes, u8 1, u8 254, i32 x, i32 y
+  // in cm, u16 accuracy in 0.1 m, i16 heading in 0.1 degrees, u16 a number for the origin.)
+  function note(o) {
+    const j = new TextEncoder().encode(JSON.stringify(o)), b = new Uint8Array(6 + j.length);
+    b[0] = 1; b[1] = 254;
+    b.set(j, 6);
+    add({}, new DataView(b.buffer));
   }
+  // The chunks without those.
+  const placeless = chunks => chunks.map(u => {
+    const v = new DataView(u.buffer, u.byteOffset, u.byteLength), keep = [];
+    for (let p = 0; p + 12 <= u.length;) { const n = 12 + v.getUint16(p + 10, true); if (u[p + 13] !== 254) keep.push(u.subarray(p, p + n)); p += n; }
+    return new Blob(keep);
+  });
   async function flush() {
     if (!pend.length) return;
     const n = pend.reduce((a, e) => a + e.length, 0), chunk = new Uint8Array(n);
@@ -454,8 +456,9 @@ const rec = (() => {
     b.disabled = true;
     el.textContent = "making the file…";
     try {
-      const chunks = await chunksFrom(hours ? Date.now() - hours * 3600e3 : 0);
+      let chunks = await chunksFrom(hours ? Date.now() - hours * 3600e3 : 0);
       if (!chunks.length) return alert(hours ? "Nothing recorded in that time." : "Nothing recorded yet.");
+      if (!document.getElementById("rec-pos").checked) chunks = placeless(chunks);
       let blob = new Blob([new TextEncoder().encode("PAGEREC1"), ...chunks, ...await extras(hours)]), ext = ".bin";
       if (typeof CompressionStream !== "undefined") { blob = await new Response(blob.stream().pipeThrough(new CompressionStream("gzip"))).blob(); ext = ".bin.gz"; }
       slog.save(blob, `page-recording-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}${ext}`);
@@ -487,5 +490,5 @@ const rec = (() => {
     setInterval(() => { if (document.getElementById("logs-d").open) show(); }, 10000);
   }
   init();
-  return { add, flush, saveFile, where, on: () => on };
+  return { add, flush, saveFile, note, on: () => on };
 })();

@@ -75,7 +75,10 @@
   /* Connected to this page: a Bluetooth mark, filled for the active link, an outline for a passive one, amber while reconnecting. */
   .lkb { flex: none; width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--ok); color: var(--ok); }
   .lkb.act { background: var(--ok); color: #111; }
-  .lkb.none { border-color: var(--line); color: var(--line); }
+  .lkb.none { border: 1.5px dashed #d8d2e2; color: #d8d2e2; opacity: .6; position: relative; }
+  .lkb.none::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; border-top: 2px solid #d8d2e2; transform: rotate(-45deg); }
+  .lkb.again { opacity: 1; border-style: solid; cursor: pointer; }
+  .ovr.tapped .n, .card.tapped .name { background: #fff; color: #111; border-radius: 4px; }
   .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
   /* How this page hears it, and its mode: small line icons (IC). */
   .ic { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
@@ -318,6 +321,7 @@
         <button data-all="identify">Identify all</button>
         <button data-all="on">Power on all</button>
         <button data-all="off" class="danger">Power off all</button>
+        <button data-all="ship" class="danger" title="Every node into shipping: deep sleep with Bluetooth off, for carrying them. Each is turned on again by hand: hold its lid 5 s until it says LEt gO, let go, then tap three times">Shipping all</button>
         <button data-all="disconnect" title="This page lets go of every node it's connected to (they carry on). Reconnect is in each node's Advanced.">Disconnect all</button>
       </div>
       <div class="row">
@@ -438,11 +442,11 @@
         <summary>Logs</summary>
         <div class="row">
           <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
-          <label title="Where this phone is on the map and which way it faces, once a second while connected, into the recording: metres from the map's origin, not where that is on the earth. Uses the phone's location, once it's allowed"><input type="checkbox" id="rec-pos"> with my position</label>
           <span id="rec-size" class="note"></span>
         </div>
         <div class="row">
           <label>Recording: <select id="rec-span"><option value="0.5">last 30 minutes</option><option value="1">last hour</option><option value="3" selected>last 3 hours</option><option value="6">last 6 hours</option><option value="24">last 24 hours</option><option value="0">all of it</option></select></label>
+          <label title="Where this phone was, how fast and which way it was going and facing: always recorded in this browser (once the location is allowed), and put in the saved file only with this ticked. In metres from the map's origin, not where that is on the earth"><input type="checkbox" id="rec-pos"> with my position</label>
           <button id="rec-save" title="One file, compressed, with the timeline's events of that time, each node's latest settings and place, and this browser's map settings. Where the map's origin is on earth isn't in it. Nothing is deleted">Save recording</button>
           <button id="rec-clear" class="danger">Clear recording</button>
           <label class="note">Scan log file to CSV: <input type="file" id="slog-csv" accept=".bin"></label>
@@ -1082,6 +1086,7 @@ const SILENT_MS = 3000;        // a link that's up but has sent nothing for this
 const SILENT_RECONNECT_MS = 10000;  // ... and is reconnected after this
 const QUIET_MS = 2500;         // the active link has sent nothing for this long: switch
 const ADMIN_RESEND_MS = 2000;  // this page's events not back from the network yet: sent again
+const TAPPED_MS = 2500;
 const RECENT_MS = 2 * 3600e3;  // a button not reachable now is shown only if it logged something this recently
 const FRAME_MAX = 180;
 const newer32 = (a, b) => ((a - b) | 0) > 0;
@@ -1120,6 +1125,9 @@ const net = {
     return newest + ((n - (newest >>> 0)) | 0);
   },
   up() { return [...this.links].filter(l => l.up); },
+  // Linked directly, but not in the active link's network (off, its mesh off, or out of the others' range): nothing sent
+  // through the active link gets there.
+  apart() { return this.up().filter(l => l !== this.active && l.gotHello && l.nodeId !== null && !reach.has(l.nodeId)); },
 
   pickActive(force) {
     const up = this.up(), t = performance.now();
@@ -1186,11 +1194,23 @@ const admin = {
     let t = Math.max(now, newest + 1, this.mine.length ? this.mine[this.mine.length - 1].t + 1 : 0);
     const lastSnap = [...this.mine].reverse().find(e => e.type === EV.SNAP) || timeline.lastSnap(net.origin);
     // (the first this session too: without an anchor a button can't join it on to what it has)
-    if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length)) {
-      this.mine.push({ t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
+    // (and whenever a node it goes to hasn't got the anchor: it would refuse what follows, which until 2026-12-30 it did,
+    // as when the last command had gone through another node and the two weren't linked)
+    const to = type === EV.ACTION ? body[0] | body[1] << 8 : ALL, apart = net.apart().filter(l => to === ALL || l.nodeId === to);
+    let snap = null;
+    if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length) || apart.length || !this.has(net.active)) {
+      this.mine.push(snap = { t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
       t++;
     }
-    this.mine.push({ t, type, body });
+    const e = { t, type, body };
+    this.mine.push(e);
+    // Those apart get it on their own links, twice (a passive link sends nothing back to say it's in; a second copy is
+    // ignored).
+    for (const l of apart) {
+      const send = () => { if (l.up) l.write(this.items([snap, e])).catch(x => console.warn("admin events:", x.message)); };
+      send();
+      setTimeout(send, 1000);
+    }
     timeline.addOwn(t, type, body);  // (shown at once; the button's echo confirms it)
     this.send(true);
   },
@@ -1207,12 +1227,21 @@ const admin = {
     }
   },
   pending() { return this.mine.length; },
+  // The node on this link has the newest event that came back, so ones after it join on there.
+  has(link) { return !this.anchor || !!link && link.mineT !== null && ((link.mineT - (this.anchor.t >>> 0)) | 0) >= 0; },
   send(now) {
     const link = net.active && net.active.up ? net.active : null;
     if (!link || !this.mine.length) return;
     if (!now && performance.now() - this.lastSent < ADMIN_RESEND_MS) return;
     this.lastSent = performance.now();
-    const items = [...(this.anchor ? [this.anchor] : []), ...this.mine], out = [];
+    // Not taken in all this time, and it hasn't got the anchor: from a snapshot, which joins on to nothing.
+    if (!now && !this.has(link) && this.mine[0].type !== EV.SNAP && this.mine[0].t - 1 > this.anchor.t)
+      this.mine.unshift({ t: this.mine[0].t - 1, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
+    link.write(this.items([...(this.anchor ? [this.anchor] : []), ...this.mine])).catch(e => console.warn("admin events:", e.message));
+  },
+  // As many of these events as fit in a frame.
+  items(items) {
+    const out = [];
     let size = 6;
     for (const e of items) {
       const len = 1 + (e.type === EV.SNAP ? 5 : 0) + e.body.length;
@@ -1230,7 +1259,7 @@ const admin = {
       f.set(e.body, o + 9 + (snap ? 5 : 0));
       o += 8 + len;
     }
-    link.write(f).catch(e => console.warn("admin events:", e.message));
+    return f;
   },
 };
 
@@ -1961,6 +1990,7 @@ class Link {
     this.lastRx = 0;
     this.info = null;
     this.error = "";
+    this.mineT = null;  // the newest of this page's own events the node has sent back, low 32 bits (null: none yet)
     device.addEventListener("gattserverdisconnected", () => this.onDisconnect());
     net.links.add(this);
     this.connect();
@@ -1997,6 +2027,7 @@ class Link {
         this.chr.addEventListener("characteristicvaluechanged", e => this.onFrame(e.target.value));
         this.listenChr = this.chr;
       }
+      this.mineT = null;
       await this.chr.startNotifications();
       this.up = true;
       this.retry = 0;
@@ -2050,6 +2081,8 @@ class Link {
         }
         break;
       case F_ITEMS:
+        for (let o = 6; o + 8 <= dv.byteLength; o += 8 + dv.getUint8(o + 7))  // (this page's own newest that it has)
+          if (dv.getUint16(o, true) === net.origin && (this.mineT === null || newer32(dv.getUint32(o + 3, true), this.mineT))) this.mineT = dv.getUint32(o + 3, true);
         if (this === net.active) net.onItems(dv);
         break;
       case F_SCAN:
@@ -2154,6 +2187,7 @@ const SUN = r => `<circle cx="12" cy="12" r="${r}"/>`, SCREEN = '<rect x="3" y="
 const IC = {
   // this page's connection to it (the Bluetooth mark)
   none: ["You aren't connected to it", "lkb none"],
+  again: ["Let go of: tap to connect to it again", "lkb none again"],
   gone: ["Your connection to it is lost: reconnecting", "lkb gone"],
   pass: ["You're connected to it, passive: ready to take over (make it the active one at the top)", "lkb"],
   act: ["You're connected to it, active: everything comes in through this node", "lkb act"],
@@ -2173,7 +2207,7 @@ const IC = {
 };
 const BT_MARK = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>';
 const icon = k => { const [t, c, d] = IC[k]; return d ? `<svg class="${c}" viewBox="0 0 24 24" role="img" aria-label="${t}"><title>${t}</title>${d}</svg>` : `<span class="${c}" role="img" title="${t}" aria-label="${t}">${BT_MARK}</span>`; };
-document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "none"]], ["How you hear it", ["direct", "mesh", "lost", "nocon", "alone"]],
+document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "again", "none"]], ["How you hear it", ["direct", "mesh", "lost", "nocon", "alone"]],
   ["Its mode, as last heard", ["on", "half", "dim", "auto", "off", "peek"]]].map(([h, ks]) => `<b>${h}</b>` + ks.map(k => `${icon(k)}<span>${IC[k][0]}</span>`).join("")).join("");
 
 // ---- one button in the network ------------------------------------------------------
@@ -2196,7 +2230,8 @@ class Btn {
       $(this.el, "details").open = false;
       this.el.scrollIntoView();  // (at once, as the section links)
     };
-    this.row.addEventListener("click", show);
+    this.row.addEventListener("click", ev => ev.target.closest(".again") ? reconnect(this) : show());
+    $(this.el, ".ics").addEventListener("click", ev => { if (ev.target.closest(".again")) reconnect(this); });
     this.nav = document.createElement("button");
     this.nav.innerHTML = `<span class="nv"></span><span class="nt"></span>`;
     this.nav.addEventListener("click", show);
@@ -2213,6 +2248,11 @@ class Btn {
   gameMode() { return this.line && this.line.id ? MODE_TEAMS : modeGame(this.cfg.mode); }
   // Reachable now (directly, or in a reachable button's links), and its state known.
   live() { return !!(this.state && net.up().length && reach.has(this.id)); }
+  // Its lid is pressed, or was in the last TAPPED_MS: to see which one it is, whether or not the press does anything.
+  tapped() {
+    const h = this.live() && this.r && this.r.holds.length ? this.r.holds[this.r.holds.length - 1] : null;
+    return !!h && (h.b === null || TL.nowPos() - h.b < TAPPED_MS);
+  }
   // How long ago it last logged anything (ms).
   quietFor() { return this.r ? Math.max(0, TL.nowPos() - this.r.last) : Infinity; }
   setStatus(text) { const o = $(this.el, ".owner"); o.textContent = text; o.style.background = ""; o.style.color = ""; }
@@ -2308,7 +2348,7 @@ class Btn {
         case "meshon": return this.send(OP.MESH_ON);
         case "meshoff": if (confirm(`Mesh off for ${this.label()}? It drops its links to the other nodes.`)) this.send(OP.MESH_OFF); return;
         case "factoryoff":
-          if (confirm(`Shipping mode for ${this.label()}? Deep sleep with Bluetooth off, so it leaves the network and this page can't reach it. A press on its lid (or plugging in USB) shows the battery, then it sleeps again; press it twice more to turn it on.`)) this.send(OP.FACTORY_OFF);
+          if (confirm(`Shipping mode for ${this.label()}? Deep sleep with Bluetooth off, so it leaves the network and this page can't reach it. To turn it on: hold its lid 5 s until it says LEt gO, let go, then tap three times.`)) { this.send(OP.FACTORY_OFF); closeLinksSoon(this.link() ? [this.link()] : []); }
           return;
         case "reboot": if (confirm(`Reboot ${this.label()}? The game state is lost; settings are kept.`)) this.send(OP.REBOOT); return;
         case "copyall": return this.copyToAll();
@@ -2504,10 +2544,11 @@ class Btn {
     const heard = !net.up().length ? "nocon" : !this.live() ? "lost" : act ? "direct" : "mesh";
     const mode = !s ? "" : s.power === 2 ? "off" : s.power === 3 ? "auto" : s.power === 1 ? "peek" : s.dimmed ? "dim" : s.sparse ? "half" : "on";
     const alone = c && c.noMesh && !(this.line && this.line.id) ? "alone" : "";
-    const key = [mine, heard, mode, alone].join();
+    const again = !lk && knownDevices.has(this.id);  // (let go of, but this page still has it: a tap connects again)
+    const key = [mine, heard, mode, alone, again].join();
     if (e.dataset.key === key) return;
     e.dataset.key = key;
-    e.innerHTML = icon(mine) + icon(heard) + (alone && icon(alone)) + (mode && icon(mode));
+    e.innerHTML = icon(again ? "again" : mine) + icon(heard) + (alone && icon(alone)) + (mode && icon(mode));
   }
 
   // Its name in a few letters, for the top bar: the id at the end of a default name, else the start of it, with any
@@ -2541,6 +2582,7 @@ class Btn {
     this.renderNav(live);
     e.classList.toggle("off", !live);
     this.icons($(e, ".ics"));
+    for (const x of [e, this.row]) x.classList.toggle("tapped", this.tapped());
     e.classList.toggle("linked", !!this.link());
     $(e, ".net").textContent = this.netText();
     const l = this.link();
@@ -2785,6 +2827,9 @@ document.getElementById("game").addEventListener("click", ev => {
     case "off":
       if (!confirm(`Power off all ${live.length} nodes?`)) return;
       data = cmd(OP.POWER_OFF); closeLinksSoon([...net.links]); break;
+    case "ship":
+      if (!confirm("Shipping for every node? Deep sleep with Bluetooth off: this page can't turn them on again. Each takes a 5 s hold of its lid, let go when it says so, then three taps.")) return;
+      data = cmd(OP.FACTORY_OFF); closeLinksSoon([...net.links]); break;
     case "disconnect": for (const l of [...net.links]) l.close(); return;
     case "meshon": case "meshoff": {
       const v = document.getElementById("mesh-target").value, to = v === "all" ? ALL : +v;

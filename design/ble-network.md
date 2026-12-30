@@ -68,12 +68,12 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     advert said. A node getting that hello powers on, turns its mesh setting on and keeps the link; if it was off, it
     spreads it the same way for 30 s of local time. When the event itself arrives it acts on it as normal (and
     spreads for what's left of its 2 min).
-  - The first connect comes at once: a node just turned on (power, mesh, or by such a hello), or given a new command to
-    turn others on, scans without a pause until it has one to try (up to 30 s), and that one doesn't wait for the
-    growth's pace. The next ones do, but not connects to turn a node on: those go one straight after the other.
-  - A node that's off has only a legacy advert, every 2–2.5 s, so while turning nodes on three in four scans are on
-    1M, without a pause for the first 30 s; the connect to one heard on 1M is on 1M alone, for 5.5 s (two of those
-    adverts), and one that fails is tried again after 1.5–3 s, not 20–40.
+  - The first link comes in a rush: a node just turned on (power, mesh, or by such a hello), or given a new command to
+    turn others on, does one long scan on 1M, up to 6 s. It connects to a node to turn on as soon as it hears one, or at
+    the end to the best of the others. Then Coded for 2 s, 1M again, and so on, with no pause, for up to 30 s. A connect
+    that fails sends it straight back to scanning, for a different node if there is one. The 7–16 s of growth counts
+    from a link that was made, so turning on runs from node to node like a string, and the nodes missed are caught as
+    each one grows.
   - Meanwhile it runs its mesh scans every 3 s, as a node with no links does: a node that's off has only a legacy
     advert every 2–2.5 s to hear. A new command scans at once, and nodes on hold after a failed try may be tried
     again.
