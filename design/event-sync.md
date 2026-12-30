@@ -200,7 +200,12 @@ are gone. "As built" at the end has the values and the choices made while buildi
 ## A page's commands when the nodes aren't linked
 
 A page's events go through its active link, joined on to the newest of them that came back. A node that never had that
-one refuses what follows (as with nodes switched off, each connected to the page but not to each other). So a command
-starts with a snapshot (which joins on to nothing) whenever the active link's node hasn't sent that one back, and is also
-sent straight to each connected node that isn't in the active link's network. (Before 2026-12-30 it wasn't: Shipping
-pressed for four nodes that were off reached none.)
+one refuses what follows (as with nodes switched off, each connected to the page but not to each other). So to a node
+that may not have it, the page sends all its own events in order, from the newest one that node has sent back, or from a
+snapshot over 2 h old. The node takes those it hasn't got, as if they had come through the network. Nothing is skipped:
+once a node has an event, an earlier one of the same origin can't get in any more.
+
+A command to one node also goes on that node's own link when it's connected to the page but not in the active link's
+network. A command to all does too with "Also send straight to each connected node" ticked (Global actions, Advanced; on
+by default). Off, it shows how far the mesh alone carries it. (Before 2026-12-30 neither did: Shipping pressed for four
+nodes that were off reached none.)

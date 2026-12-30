@@ -840,15 +840,8 @@ const map = (() => {
       const f = `style="fill:${fill}"`;
       const shape = q.mode === PLACE_LOCKED ? `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" ${f}/>`
         : q.mode === PLACE_MOBILE ? `<path d="M${x} ${y - 9}L${x + 9} ${y}L${x} ${y + 9}L${x - 9} ${y}Z" ${f}/>` : `<circle cx="${x}" cy="${y}" r="8" ${f}/>`;
-      // Being held (taking it): a ring filling clockwise in the colour of the team taking it, as in the overview.
-      let ring = "";
-      // Its lid pressed, now or just before, whatever it does: which one this is, seen from the page.
-      if (b && b.tapped()) ring = `<circle cx="${x}" cy="${y}" r="17" fill="none" stroke="#fff" stroke-width="4"><animate attributeName="opacity" values="1;.25;1" dur=".5s" repeatCount="indefinite"/></circle>`;
-      if (st && st.held && st.holdStage === 0 && !st.won && !st.gamePaused && st.target >= 0) {
-        const fr = Math.min(1, st.heldMs / b.cfg.holdMs), c = 2 * Math.PI * 13;
-        ring += `<circle class="mring" cx="${x}" cy="${y}" r="13"/><circle class="mring" cx="${x}" cy="${y}" r="13" transform="rotate(-90 ${x} ${y})"
-          style="stroke:${b.cfg.colour[st.target]}" stroke-dasharray="${(fr * c).toFixed(1)} ${c.toFixed(1)}"/>`;
-      }
+      // Its lid pressed, whatever that does: which one this is. (The game itself is the overview's.)
+      const ring = b && b.tapped() ? `<circle cx="${x}" cy="${y}" r="14" fill="none" stroke="#fff" stroke-width="4"/>` : "";
       out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}"><circle class="mhit" cx="${x}" cy="${y}" r="20"/>${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
     }
     out += dd.over || "";

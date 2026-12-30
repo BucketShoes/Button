@@ -27,6 +27,7 @@
   #nav-nodes { display: contents; }
   #nav button.nn { min-width: 46px; height: 36px; padding: 0 2px; font: 700 12px/1.15 system-ui, sans-serif; border-width: 2px; }
   #nav button.nn span { display: block; }
+  #nav button.nn .nv { max-width: 58px; overflow: hidden; white-space: nowrap; }
   #nav button.nn .nt { font: 700 11px/1.15 ui-monospace, Consolas, monospace; }
   #nav button.nn .nt:empty { display: none; }
   #nav button.nn.held { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
@@ -78,7 +79,8 @@
   .lkb.none { border: 1.5px dashed #d8d2e2; color: #d8d2e2; opacity: .6; position: relative; }
   .lkb.none::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; border-top: 2px solid #d8d2e2; transform: rotate(-45deg); }
   .lkb.again { opacity: 1; border-style: solid; cursor: pointer; }
-  .ovr.tapped .n, .card.tapped .name { background: #fff; color: #111; border-radius: 4px; }
+  .tb .pie.lid { background: #fff !important; border-color: #fff; }
+  #nav button.nn.lid { border-color: #fff; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
   /* How this page hears it, and its mode: small line icons (IC). */
   .ic { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
@@ -250,7 +252,10 @@
   .row select { min-width: 0; max-width: 100%; }
   .row.mo { flex-wrap: nowrap; gap: 4px; }
   .row.mo button { padding: 6px 9px; white-space: nowrap; }
-  summary .info { margin-left: 8px; padding: 0 6px; font-size: 15px; line-height: 1.2; background: none; border: none; color: var(--accent); }
+  .sec { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
+  .sech { color: var(--muted); padding: 4px 0; }
+  #ov-help { margin-bottom: 10px; }
+  .sech .info, summary .info { margin-left: 8px; padding: 0 6px; font-size: 15px; line-height: 1.2; background: none; border: none; color: var(--accent); }
   footer { text-align: center; padding: 24px 16px 40px; color: var(--muted); }
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
@@ -293,18 +298,22 @@
     the controls work too. <a href="./">Leave the demo</a></div>
   <section id="game" class="card" hidden>
     <div id="links" class="note linkbar"></div>
-    <div class="gamebar">
-      <button data-all="gpause" id="g-pause">Pause game</button>
-      <button data-all="gresume" id="g-resume">Resume game</button>
-      <span id="g-status"></span>
+    <div class="sec">
+      <div class="sech">Overview <button type="button" class="info" id="ov-i" title="Show or hide the help">ⓘ</button></div>
+      <div id="ov-help" hidden>
+        <p class="note">Tap a node's name to go to it. A node whose lid is pressed shows a white circle here, on its button at the
+          top and on the map, whatever the press does: to see which one it is.</p>
+        <div id="ic-key" class="ic-key"></div>
+      </div>
+      <div class="gamebar">
+        <button data-all="gpause" id="g-pause">Pause game</button>
+        <button data-all="gresume" id="g-resume">Resume game</button>
+        <span id="g-status"></span>
+      </div>
+      <div class="ov" id="ov">
+        <div></div><div class="th" id="th0">Team 1</div><div class="th" id="th1">Team 2</div>
+      </div>
     </div>
-    <div class="ov" id="ov">
-      <div></div><div class="th" id="th0">Team 1</div><div class="th" id="th1">Team 2</div>
-    </div>
-    <details id="ic-d">
-      <summary>What the icons mean</summary>
-      <div id="ic-key" class="ic-key"></div>
-    </details>
     <details id="all-d">
       <summary>Global actions <span id="all-count"></span></summary>
       <div class="row">
@@ -321,14 +330,20 @@
         <button data-all="identify">Identify all</button>
         <button data-all="on">Power on all</button>
         <button data-all="off" class="danger">Power off all</button>
-        <button data-all="ship" class="danger" title="Every node into shipping: deep sleep with Bluetooth off, for carrying them. Each is turned on again by hand: hold its lid 5 s until it says LEt gO, let go, then tap three times">Shipping all</button>
-        <button data-all="disconnect" title="This page lets go of every node it's connected to (they carry on). Reconnect is in each node's Advanced.">Disconnect all</button>
       </div>
-      <div class="row">
-        <select id="mesh-target" title="Every node, or one: any node this page has seen, in the network or not"><option value="all">All nodes</option></select>
-        <button data-all="meshon" title="Links to the other nodes again (and power on, if off). The nodes that hear it look for the ones out of the network.">Mesh on</button>
-        <button data-all="meshoff" class="danger" title="Drops links to the other nodes after a few seconds; they still run as normal. A line overrules it.">Mesh off</button>
-      </div>
+      <details>
+        <summary>Advanced</summary>
+        <label class="row" style="flex-wrap: nowrap" title="Off: only through the active link, and on from node to node, to see how far that gets"><input type="checkbox" id="direct"> Also send straight to each connected node that isn't in the active one's network</label>
+        <div class="row">
+          <select id="mesh-target" title="Every node, or one: any node this page has seen, in the network or not"><option value="all">All nodes</option></select>
+          <button data-all="meshon" title="Links to the other nodes again (and power on, if off). The nodes that hear it look for the ones out of the network.">Mesh on</button>
+          <button data-all="meshoff" class="danger" title="Drops links to the other nodes after a few seconds; they still run as normal. A line overrules it.">Mesh off</button>
+        </div>
+        <div class="row">
+          <button data-all="ship" class="danger" title="Every node into shipping: deep sleep with Bluetooth off, for carrying them. Each is turned on again by hand: hold its lid 5 s until it says LEt gO, let go, then tap three times">Shipping all</button>
+          <button data-all="disconnect" title="This page lets go of every node it's connected to (they carry on). Reconnect is in each node's Advanced.">Disconnect all</button>
+        </div>
+      </details>
       <p class="note">Game pause stops every clock; game resume puts each node back as it was, so one
         that was paused or uncaptured stays that way. While game-paused a node can't be captured; a 6 s hold on it takes it
         out of the game pause into a regular pause. Start all and Pause all are each node's own Start and Pause instead.
@@ -367,7 +382,6 @@
       <svg id="map-svg" class="map-svg"></svg>
       <div id="map-sel"></div>
       <div class="row">
-        <label title="Taken off every FTM range, for every pair alike, as well as each node's own offset (Calibrate, kept on each node). Kept only in this browser.">Range offset (all) <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label>
       </div>
       <div id="map-origin" class="note"></div>
       <div class="row mo" id="map-o">
@@ -393,6 +407,7 @@
       </details>
       <details id="loc-d">
         <summary>Placing devices</summary>
+        <div class="row"><label title="Taken off every FTM range, for every pair alike, as well as each node's own offset (Calibrate, kept on each node). Kept only in this browser.">Range offset (all) <input id="map-offset" type="number" class="num" step="0.1" style="width:5em"> m</label></div>
         <div class="row" id="loc-set"></div>
         <div class="row">
           <button id="loc-def">Defaults</button>
@@ -1086,7 +1101,8 @@ const SILENT_MS = 3000;        // a link that's up but has sent nothing for this
 const SILENT_RECONNECT_MS = 10000;  // ... and is reconnected after this
 const QUIET_MS = 2500;         // the active link has sent nothing for this long: switch
 const ADMIN_RESEND_MS = 2000;  // this page's events not back from the network yet: sent again
-const TAPPED_MS = 2500;
+const TAPPED_MS = 1000;       // a tap is shown this long at least
+const RUN_MS = 2 * 3600e3;    // admin.run
 const RECENT_MS = 2 * 3600e3;  // a button not reachable now is shown only if it logged something this recently
 const FRAME_MAX = 180;
 const newer32 = (a, b) => ((a - b) | 0) > 0;
@@ -1194,25 +1210,35 @@ const admin = {
     let t = Math.max(now, newest + 1, this.mine.length ? this.mine[this.mine.length - 1].t + 1 : 0);
     const lastSnap = [...this.mine].reverse().find(e => e.type === EV.SNAP) || timeline.lastSnap(net.origin);
     // (the first this session too: without an anchor a button can't join it on to what it has)
-    // (and whenever a node it goes to hasn't got the anchor: it would refuse what follows, which until 2026-12-30 it did,
-    // as when the last command had gone through another node and the two weren't linked)
-    const to = type === EV.ACTION ? body[0] | body[1] << 8 : ALL, apart = net.apart().filter(l => to === ALL || l.nodeId === to);
-    let snap = null;
-    if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length) || apart.length || !this.has(net.active)) {
-      this.mine.push(snap = { t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
+    if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length)) {
+      const snap = { t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) };
+      this.mine.push(snap);
+      timeline.addOwn(t, snap.type, snap.body);
       t++;
     }
-    const e = { t, type, body };
-    this.mine.push(e);
-    // Those apart get it on their own links, twice (a passive link sends nothing back to say it's in; a second copy is
-    // ignored).
-    for (const l of apart) {
-      const send = () => { if (l.up) l.write(this.items([snap, e])).catch(x => console.warn("admin events:", x.message)); };
-      send();
-      setTimeout(send, 1000);
-    }
+    this.mine.push({ t, type, body });
     timeline.addOwn(t, type, body);  // (shown at once; the button's echo confirms it)
     this.send(true);
+    // A node this page is connected to that's out of the active link's network gets it on its own link: one to that node
+    // always, one to all with "Also send straight to..." ticked. Twice: a passive link sends nothing back to say it's in.
+    const to = type === EV.ACTION ? body[0] | body[1] << 8 : ALL;
+    if (to === ALL && !direct.on) return;
+    for (const l of net.apart()) if (to === ALL || l.nodeId === to) { this.run(l); setTimeout(() => this.run(l), 1500); }
+  },
+  // This page's events to a node that may not have the newest that came back (so it would refuse the next): all of them, in
+  // order, from one it has, or from a snapshot over RUN_MS ago. It takes those it hasn't got, as if they had come through
+  // the network, so nothing is skipped: once it has a later one, an earlier one can't get in any more.
+  run(link) {
+    const all = (timeline.ev.get(net.origin) || []).map(e => ({ t: e.t, type: e.type, body: e.d })), now = net.now64();
+    let i = link.mineT === null ? -1 : all.findIndex(e => e.t >>> 0 === link.mineT);
+    if (i < 0) for (let k = all.length - 1; k >= 0; k--) if (all[k].type === EV.SNAP) { i = k; if (all[k].t < now - RUN_MS) break; }
+    if (i < 0) return;
+    const send = from => {
+      if (!link.up || from >= all.length) return;
+      const [f, n] = this.items(all.slice(from));
+      link.write(f).then(() => { if (from + n < all.length && n > 1) send(from + n - 1); }, x => console.warn("admin events:", x.message));  // (each frame starts with the last one's last)
+    };
+    send(i);
   },
   // An event of this page's came back from the network: it's in.
   back(t) {
@@ -1234,12 +1260,10 @@ const admin = {
     if (!link || !this.mine.length) return;
     if (!now && performance.now() - this.lastSent < ADMIN_RESEND_MS) return;
     this.lastSent = performance.now();
-    // Not taken in all this time, and it hasn't got the anchor: from a snapshot, which joins on to nothing.
-    if (!now && !this.has(link) && this.mine[0].type !== EV.SNAP && this.mine[0].t - 1 > this.anchor.t)
-      this.mine.unshift({ t: this.mine[0].t - 1, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
-    link.write(this.items([...(this.anchor ? [this.anchor] : []), ...this.mine])).catch(e => console.warn("admin events:", e.message));
+    if (!this.has(link)) { if (!now || link.mineT !== null) this.run(link); return; }  // (just connected: what it has is on its way)
+    link.write(this.items([...(this.anchor ? [this.anchor] : []), ...this.mine])[0]).catch(e => console.warn("admin events:", e.message));
   },
-  // As many of these events as fit in a frame.
+  // As many of these events as fit in a frame: it, and how many.
   items(items) {
     const out = [];
     let size = 6;
@@ -1259,9 +1283,11 @@ const admin = {
       f.set(e.body, o + 9 + (snap ? 5 : 0));
       o += 8 + len;
     }
-    return f;
+    return [f, out.length];
   },
 };
+// "Also send straight to each connected node" (Global actions, Advanced), remembered.
+const direct = { on: (() => { try { return localStorage.getItem("direct") !== "0"; } catch { return true; } })() };
 
 function frame(type, bodyLen) {
   const f = new Uint8Array(6 + bodyLen), dv = new DataView(f.buffer);
@@ -2183,7 +2209,8 @@ class Link {
 
 // ---- a node's icons: [what it means, class, drawing in a 24 x 24 box] ---------------------------
 const LINKED = '<circle class="f" cx="5" cy="18" r="3"/><circle class="f" cx="19" cy="18" r="3"/><circle class="f" cx="12" cy="5" r="3"/>';
-const SUN = r => `<circle cx="12" cy="12" r="${r}"/>`, SCREEN = '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 21h6"/>';
+const LAMPS = f => [0, 1, 2, 3, 4, 5].map(k => `<circle class="f" cx="${(12 + 8.5 * Math.sin(k * Math.PI / 3)).toFixed(1)}" cy="${(12 - 8.5 * Math.cos(k * Math.PI / 3)).toFixed(1)}" r="${f(k)}"/>`).join(""),  // (the six lights round a button)
+   SCREEN = '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 21h6"/>';
 const IC = {
   // this page's connection to it (the Bluetooth mark)
   none: ["You aren't connected to it", "lkb none"],
@@ -2195,19 +2222,18 @@ const IC = {
   direct: ["Heard directly, over your connection to it", "ic good", '<circle class="f" cx="5" cy="12" r="3"/><circle class="f" cx="19" cy="12" r="3"/><path d="M8 12h8"/>'],
   mesh: ["Heard through the mesh", "ic good", LINKED + '<path d="M10.6 7.6L6.4 15.4M13.4 7.6l4.2 7.8M8 18h8"/>'],
   lost: ["Not heard: what's shown is from when it last was", "ic bad", LINKED + '<path d="M3 3l18 18"/>'],
-  nocon: ["You aren't connected to any node", "ic", '<path d="M6 6l12 12M18 6L6 18"/>'],
   alone: ["Its mesh setting is off: it makes no links to other nodes", "ic warn", '<circle class="f" cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 3.3"/>'],
   // its mode, as last heard
-  on: ["On", "ic", SUN(4) + '<path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>'],
-  half: ["On, half the LEDs (idle)", "ic", SUN(8) + '<path class="f" d="M12 4a8 8 0 0 0 0 16z"/>'],
-  dim: ["On, dimmed (idle)", "ic", SUN(4) + '<path d="M12 4v.1M12 20v.1M4 12h.1M20 12h.1M6.3 6.3h.1M17.7 17.7h.1M17.7 6.3h.1M6.3 17.7h.1"/>'],
-  peek: ["Awake for a moment (peek)", "ic", '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>' + SUN(3)],
+  on: ["On", "ic", LAMPS(() => 3.2)],
+  half: ["On, half the lights (idle)", "ic", LAMPS(k => k % 2 ? 0.9 : 3.2)],
+  dim: ["On, dimmed (idle)", "ic", LAMPS(() => 1.4)],
+  peek: ["Awake for a moment (peek)", "ic", '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'],
   auto: ["Auto-off: its screen and lights are off, still in the game", "ic", SCREEN + '<path d="M3 3l18 18"/>'],
   off: ["Off", "ic", '<path d="M12 3v9M6.5 6.5a8 8 0 1 0 11 0"/>'],
 };
 const BT_MARK = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>';
 const icon = k => { const [t, c, d] = IC[k]; return d ? `<svg class="${c}" viewBox="0 0 24 24" role="img" aria-label="${t}"><title>${t}</title>${d}</svg>` : `<span class="${c}" role="img" title="${t}" aria-label="${t}">${BT_MARK}</span>`; };
-document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "again", "none"]], ["How you hear it", ["direct", "mesh", "lost", "nocon", "alone"]],
+document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "again", "none"]], ["How you hear it", ["direct", "mesh", "lost", "alone"]],
   ["Its mode, as last heard", ["on", "half", "dim", "auto", "off", "peek"]]].map(([h, ks]) => `<b>${h}</b>` + ks.map(k => `${icon(k)}<span>${IC[k][0]}</span>`).join("")).join("");
 
 // ---- one button in the network ------------------------------------------------------
@@ -2248,10 +2274,13 @@ class Btn {
   gameMode() { return this.line && this.line.id ? MODE_TEAMS : modeGame(this.cfg.mode); }
   // Reachable now (directly, or in a reachable button's links), and its state known.
   live() { return !!(this.state && net.up().length && reach.has(this.id)); }
-  // Its lid is pressed, or was in the last TAPPED_MS: to see which one it is, whether or not the press does anything.
+  // Its lid is pressed: until it's let go, and TAPPED_MS from when this page heard of it for a short one. (To see which
+  // one it is, whether or not the press does anything.)
   tapped() {
     const h = this.live() && this.r && this.r.holds.length ? this.r.holds[this.r.holds.length - 1] : null;
-    return !!h && (h.b === null || TL.nowPos() - h.b < TAPPED_MS);
+    if (!h) return false;
+    if (this.lidA !== h.a) { this.lidA = h.a; this.lidTill = TL.nowPos() - h.a < 5000 ? performance.now() + TAPPED_MS : 0; }  // (not one from the history)
+    return h.b === null || performance.now() < this.lidTill;
   }
   // How long ago it last logged anything (ms).
   quietFor() { return this.r ? Math.max(0, TL.nowPos() - this.r.last) : Infinity; }
@@ -2533,7 +2562,12 @@ class Btn {
         const deg = Math.min(360, 360 * s.heldMs / c.holdMs);
         pie.style.background = `conic-gradient(${own ? "#111" : col} ${deg}deg, #0006 0)`;
         pie.style.display = "block";
-      } else pie.style.display = "none";
+        pie.classList.remove("lid");
+      } else {
+        const at = s && s.target >= 0 ? s.target : s && s.owner >= 0 ? s.owner : 0, lid = t === at && this.tapped();
+        pie.classList.toggle("lid", lid);
+        pie.style.display = lid ? "block" : "none";
+      }
     });
   }
 
@@ -2541,7 +2575,7 @@ class Btn {
   icons(e) {
     const lk = this.link(), s = this.state, c = this.cfg, act = lk && lk === net.active;
     const mine = !lk ? "none" : !lk.up ? "gone" : act ? "act" : "pass";
-    const heard = !net.up().length ? "nocon" : !this.live() ? "lost" : act ? "direct" : "mesh";
+    const heard = !this.live() ? "lost" : act ? "direct" : "mesh";
     const mode = !s ? "" : s.power === 2 ? "off" : s.power === 3 ? "auto" : s.power === 1 ? "peek" : s.dimmed ? "dim" : s.sparse ? "half" : "on";
     const alone = c && c.noMesh && !(this.line && this.line.id) ? "alone" : "";
     const again = !lk && knownDevices.has(this.id);  // (let go of, but this page still has it: a tap connects again)
@@ -2551,12 +2585,8 @@ class Btn {
     e.innerHTML = icon(again ? "again" : mine) + icon(heard) + (alone && icon(alone)) + (mode && icon(mode));
   }
 
-  // Its name in a few letters, for the top bar: the id at the end of a default name, else the start of it, with any
-  // number it ends in (Tower 1, Tower 2).
-  shortName() {
-    const n = this.label().trim(), id = n.match(/[-_ ]([0-9A-F]{4})$/i), num = n.match(/\D(\d{1,2})$/);
-    return id ? id[1].toUpperCase() : num ? n.slice(0, 4 - num[1].length).trim() + num[1] : n.slice(0, 4).trim();
-  }
+  // Its name for the top bar, cut where it doesn't fit; a default name is its id.
+  shortName() { return this.label().trim().replace(/^Button-(?=[0-9A-F]{4}$)/i, ""); }
   renderNav(live) {
     const s = this.state, c = this.cfg, b = this.nav, known = s && c, who = known ? (s.won ? s.winner : s.owner) : -1;
     // The count that's ticking: in a line, the sooner of the teams' waits to take it; else its owner's clock.
@@ -2567,7 +2597,7 @@ class Btn {
       else if (s.running && s.owner >= 0 && this.gameMode() !== MODE_TEAMS) t = fmtMs(this.liveTime(s.owner), !c.countUp);
     }
     const held = known && live && s.held && s.holdStage === 0 && !s.won && !s.gamePaused && s.target >= 0;
-    b.className = "nn" + (held ? " held" : who >= 0 ? " own" : "") + (live ? "" : " off");
+    b.className = "nn" + (held ? " held" : who >= 0 ? " own" : "") + (this.tapped() && !held ? " lid" : "") + (live ? "" : " off");
     $(b, ".nv").textContent = this.shortName();
     $(b, ".nt").textContent = t;
     b.title = this.label();
@@ -2582,7 +2612,6 @@ class Btn {
     this.renderNav(live);
     e.classList.toggle("off", !live);
     this.icons($(e, ".ics"));
-    for (const x of [e, this.row]) x.classList.toggle("tapped", this.tapped());
     e.classList.toggle("linked", !!this.link());
     $(e, ".net").textContent = this.netText();
     const l = this.link();
@@ -3046,6 +3075,12 @@ function helpify(root) {
   }
 }
 helpify(document);
+document.getElementById("ov-i").addEventListener("click", () => { const h = document.getElementById("ov-help"); h.hidden = !h.hidden; });
+{
+  const c = document.getElementById("direct");
+  c.checked = direct.on;
+  c.addEventListener("change", () => { direct.on = c.checked; try { localStorage.setItem("direct", c.checked ? "1" : "0"); } catch {} });
+}
 new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) helpify(n); }).observe(document.body, { childList: true, subtree: true });
 </script>
 <script src="locate.js"></script>
