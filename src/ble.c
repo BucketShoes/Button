@@ -65,6 +65,8 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 enum { SCAN_NONE = 0, SCAN_CODED, SCAN_TRACK };
 #define PHONE_SLOTS 2  // connections kept free for phones (buttons don't connect out into these)
 #define CONNECT_TIMEOUT_MS 3000
+#define CONNECT_TURN_MS 5500  // to turn a node on (connect_to)
+static uint32_t s_connect_ms = CONNECT_TIMEOUT_MS;  // the pending connect's
 
 // Link-layer data length asked for on every link: a whole 247-byte ATT MTU (244-byte frame) in one
 // packet, instead of 27-byte fragments that each pay the packet overhead (about 720 us on Coded S8).
@@ -660,12 +662,13 @@ void ble_mesh_solo(bool solo)
     s_solo = solo;
 }
 // Just turned on (power or mesh), or told to turn others on: for a few seconds the mesh scans follow each other at
-// once, until there's a connect to wait out, so the first link comes as fast as it can.
-#define EAGER_MS 12000
-#define EAGER_GAP_MS 150
+// once, until there's a connect to wait out, so the first link comes as fast as it can; and on through the connects
+// while turning others on, as those don't wait for each other.
+#define EAGER_MS 30000
+#define EAGER_GAP_MS 30
 static volatile uint32_t s_eager_at;  // host ms (0: not)
 static bool grow_held(void);
-static bool eager(void) { return s_eager_at && host_ms() - s_eager_at < EAGER_MS && !grow_held(); }
+static bool eager(void) { return s_eager_at && host_ms() - s_eager_at < EAGER_MS && (reach(0) || !grow_held()); }
 
 // Starting, solo, or for 3 minutes after either, or while turning nodes on: the mesh scan often, so the mesh fills
 // out quickly (a node that's off has only a slow legacy advert to hear).
@@ -849,7 +852,10 @@ static void scan_start(struct ble_npl_event *ev)
     // with it on, every mesh scan is on Coded. With it off, every other mesh scan is on 1M instead, for the legacy
     // adverts (each button its own phase, picked at random: several in reach of one between them hear it sooner).
     bool track = s_track;
-    bool on_1m = !track && ((s_mesh_scans++ ^ s_scan_phase) & 1);
+    // Turning nodes on: three in four on 1M, device scan or not, as a node that's off has only a legacy advert, every
+    // 2 to 2.5 s. (What a device scan would have heard still goes to it.)
+    uint32_t nth = s_mesh_scans++ ^ s_scan_phase;
+    bool on_1m = reach(0) ? (nth & 3) != 0 : !track && (nth & 1);
     track_stop();
     int rc = ble_gap_ext_disc(s_own_addr_type, SCAN_MS / 10, 0, 0, BLE_HCI_SCAN_FILT_NO_WL, 0,
                               on_1m ? &mesh : track ? &TRACK_PARAMS : NULL, on_1m ? NULL : &mesh, gap_event, NULL);
@@ -897,13 +903,14 @@ static bool adv_wants_mesh(const struct ble_gap_ext_disc_desc *d)
 // they're the ones that need it: one that does is kept for the end of the scan (REACH_LATER), and taken if none of
 // the others was heard by then. (Until 2026-12-30 those weren't taken at all while spreading: nodes just turned on
 // didn't link to each other for 2 minutes after the last Mesh on.)
-enum { REACH_NO, REACH_NOW, REACH_LATER };
+// REACH_TURN: it's to be turned on, which doesn't wait for the growth's pace.
+enum { REACH_NO, REACH_NOW, REACH_LATER, REACH_TURN };
 static int may_reach(const struct ble_gap_ext_disc_desc *d)
 {
     int r = reach(addr_node_id(&d->addr));
-    if (r == 1) return REACH_NOW;
+    if (r == 1) return REACH_TURN;
     if (adv_wants_mesh(d)) return !s_mesh ? REACH_NO : r == 2 ? REACH_LATER : REACH_NOW;
-    return r ? REACH_NOW : REACH_NO;
+    return r ? REACH_TURN : REACH_NO;
 }
 
 // A Coded connectable extended advert carrying our service UUID: another button.
@@ -965,7 +972,8 @@ static bool retry_held(const ble_addr_t *a)
     return false;
 }
 
-static void retry_hold(const ble_addr_t *a)
+// ms: held for that to twice that.
+static void retry_hold_for(const ble_addr_t *a, uint32_t ms)
 {
     uint32_t now = host_ms();
     int k = -1;  // the slot: this button's, else a free or expired one, else the one ending soonest
@@ -979,8 +987,14 @@ static void retry_hold(const ble_addr_t *a)
             if ((int32_t)(s_retry[i].until - s_retry[k].until) < 0) k = i;
     }
     s_retry[k].a = *a;
-    s_retry[k].until = (now + RETRY_MS + esp_random() % (RETRY_MS + 1)) | 1;
+    s_retry[k].until = (now + ms + esp_random() % (ms + 1)) | 1;
 }
+static void retry_hold(const ble_addr_t *a) { retry_hold_for(a, RETRY_MS); }
+// The pending connect failed: one to a node being turned on is tried again soon (it's likely off, with few adverts to
+// catch), any other later.
+#define RETRY_TURN_MS 1500
+static bool s_connect_turn;  // the pending connect is to turn its node on
+static void connect_failed_hold(void) { retry_hold_for(&s_connect_addr, s_connect_turn ? RETRY_TURN_MS : RETRY_MS); }
 
 // Links grow one at a time: an outgoing connect waits GROW_MS to GROW_MS + GROW_JITTER_MS after the last attempt
 // (made or not, so a slow one doesn't hold the next back). By then the last link has usually moved to 2M and
@@ -1003,7 +1017,9 @@ static bool grow_held(void)
     return false;
 }
 
-static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
+// turn: to turn it on. Heard on 1M, such a node is connected to on 1M alone (it may have no other advert, and on both
+// the controller listens to each half the time), for long enough to catch two of an off node's adverts.
+static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy, bool turn)
 {
     int rc = ble_gap_disc_cancel();
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "scan cancel: %d", rc);
@@ -1019,8 +1035,12 @@ static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
         .latency = 0,
         .supervision_timeout = CONN_SUPERVISION,
     };
-    rc = ble_gap_ext_connect(s_own_addr_type, a, CONNECT_TIMEOUT_MS, BLE_GAP_LE_PHY_1M_MASK | BLE_GAP_LE_PHY_CODED_MASK,
-                             &cp, NULL, &cp, gap_event, NULL);
+    bool only_1m = turn && legacy;
+    s_connect_ms = turn ? CONNECT_TURN_MS : CONNECT_TIMEOUT_MS;
+    s_connect_turn = turn;
+    rc = ble_gap_ext_connect(s_own_addr_type, a, (int32_t)s_connect_ms,
+                             only_1m ? BLE_GAP_LE_PHY_1M_MASK : BLE_GAP_LE_PHY_1M_MASK | BLE_GAP_LE_PHY_CODED_MASK,
+                             &cp, NULL, only_1m ? NULL : &cp, gap_event, NULL);
     if (rc) {
         ESP_LOGW(TAG, "connect to button %04X: %d", addr_node_id(a), rc);
         scan_later(scan_gap_ms());
@@ -1049,8 +1069,8 @@ static struct {
 // A node's advert that may_reach allows, with the gates passed: connect, or keep it for the scan's end.
 static void reach_node(const struct ble_gap_ext_disc_desc *d, int when, bool legacy)
 {
-    if (when == REACH_NOW) {
-        connect_to(&d->addr, d->rssi, legacy);
+    if (when != REACH_LATER) {
+        connect_to(&d->addr, d->rssi, legacy, when == REACH_TURN);
         return;
     }
     uint32_t now = host_ms();
@@ -1068,7 +1088,7 @@ static bool reach_later(void)
     s_later.at = 0;
     if (!fresh || !s_mesh || s_slow || s_hold || s_connecting || s_conns >= MAX_CONN - PHONE_SLOTS) return false;
     if (linked_to(&s_later.a) || retry_held(&s_later.a) || grow_held()) return false;
-    connect_to(&s_later.a, s_later.rssi, s_later.legacy);
+    connect_to(&s_later.a, s_later.rssi, s_later.legacy, false);
     return s_connecting;
 }
 
@@ -1169,7 +1189,7 @@ static void scan_chain_check(void)
     if (!s_synced) return;
     uint32_t now = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
     int heal = -1;
-    if (s_connecting && now - s_connecting_at > CONNECT_TIMEOUT_MS + 2000) {
+    if (s_connecting && now - s_connecting_at > s_connect_ms + 2000) {
         int rc = ble_gap_conn_cancel();
         ESP_LOGW(TAG, "scan chain: connect pending %lu ms with no outcome (cancel: %d)", (unsigned long)(now - s_connecting_at), rc);
         s_connecting = false;
@@ -1687,7 +1707,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (was_connecting) {
                 stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->connect.status);
                 air_connect_over();
-                retry_hold(&s_connect_addr);
+                connect_failed_hold();
             }
             s_connecting = false;
             if (was_connecting) scan_later(scan_gap_ms());
@@ -1738,7 +1758,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             // failed connect then, at once (until 2026-12-30 scan_chain_check found it, 5 to 10 s later).
             stats_scanlog(SL_CONNECT_FAIL, (uint8_t)ev->disconnect.reason);
             air_connect_over();
-            retry_hold(&s_connect_addr);
+            connect_failed_hold();
             s_connecting = false;
             scan_later(scan_gap_ms());
             track_start();
@@ -1763,13 +1783,15 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             int when = button && (d->props & BLE_HCI_ADV_CONN_MASK) ? may_reach(d) : REACH_NO;
             if (!when) break;
             if (s_slow || s_hold || s_connecting || s_conns >= MAX_CONN - PHONE_SLOTS) break;
-            if (linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr) || grow_held()) break;
+            if (linked_to(&d->addr) || addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr)) break;
+            if (when != REACH_TURN && grow_held()) break;
             reach_node(d, when, true);
             break;
         }
         int when = is_button_advert(d) ? may_reach(d) : REACH_NO;
         if (s_connecting || !when || linked_to(&d->addr)) break;
-        if (addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr) || grow_held()) break;
+        if (addr_node_id(&d->addr) == s_node_id || retry_held(&d->addr)) break;
+        if (when != REACH_TURN && grow_held()) break;
         reach_node(d, when, false);
         break;
     }

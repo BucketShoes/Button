@@ -69,8 +69,11 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     spreads it the same way for 30 s of local time. When the event itself arrives it acts on it as normal (and
     spreads for what's left of its 2 min).
   - The first connect comes at once: a node just turned on (power, mesh, or by such a hello), or given a new command to
-    turn others on, scans without a pause for up to 12 s until it has one to try, and that one doesn't wait for the
-    growth's pace. The next ones do.
+    turn others on, scans without a pause until it has one to try (up to 30 s), and that one doesn't wait for the
+    growth's pace. The next ones do, but not connects to turn a node on: those go one straight after the other.
+  - A node that's off has only a legacy advert, every 2–2.5 s, so while turning nodes on three in four scans are on
+    1M, without a pause for the first 30 s; the connect to one heard on 1M is on 1M alone, for 5.5 s (two of those
+    adverts), and one that fails is tried again after 1.5–3 s, not 20–40.
   - Meanwhile it runs its mesh scans every 3 s, as a node with no links does: a node that's off has only a legacy
     advert every 2–2.5 s to hear. A new command scans at once, and nodes on hold after a failed try may be tried
     again.
