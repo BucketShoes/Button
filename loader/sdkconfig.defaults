@@ -38,4 +38,5 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 # Room for what arrives while a flash erase or write has the CPU (both run with the cache off).
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48
-CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=48
+# (And for reading a partition out: about 40 KB waiting to go keeps the link busy.)
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=144

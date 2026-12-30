@@ -55,6 +55,18 @@ have an app. Holding BOOT for 3 s starts it.
 The status LED blinks in the loader too (b43's red one inside the case, the XIAO's user LED): slowly while waiting, fast
 while connected.
 
+## Data partitions
+
+The page can also have the loader read the scan log out ("Download its scan log": saved as the control page's own
+download is, `design/logging.md`, but several times faster, or so it should be) and write a sound clip into the audio
+partition (the `.bin` from `tools/make_test_audio.py`, given as a file). Alone, or before a new firmware in the same visit;
+with no firmware to write, the loader starts the app again after. `PARTS` in `loader/src/main.c` says which partitions may
+be read or written; never the app's, the loader's or otadata.
+
+The scan log is read raw and put in order by the page. The loader doesn't know the network time, which turns the log's
+times into clock times, so the page takes it from the app before the restart. The clip is checked by CRC once written, and
+its first 4 bytes go in last, so one that was cut off isn't played.
+
 ## What's kept
 
 Settings, the unit's hardware record, the line and the place (NVS), the timeline and the scan log. As after a USB flash,
@@ -117,8 +129,8 @@ lines 4 to 7.
 
 | Characteristic | | |
 |---|---|---|
-| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29), 1 (it has the app's address; from 2026-12-30), when the app was built. From the app, which has this characteristic too: `app` |
-| 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app. Read or notified: the status |
+| 0x21 info | read | text, one a line: board, node id, loader version, app version (`-`: no whole app), app state (`ok`, `crashed` in its trial, `none`), app partition bytes, this link's MTU, why the loader started (`esp_reset_reason()`: after a failed trial, what reset the app; from 2026-12-29), 1 (it has the app's address; from 2026-12-30), when the app was built, the partitions it reads and writes (`42r:2097152 40w:1048576`: hex subtype, r, w, bytes). From the app, which has this characteristic too: `app` |
+| 0x22 control | write, read, notify | written: 1 begin + u32 image bytes; 2 stop; 3 start the app; 4 read: u8 partition subtype, u32 offset, u32 bytes; 5 write a partition: u8 subtype, u32 bytes, u32 CRC-32, then as an image. Read or notified: the status; notified for a read: 0x80, u32 offset, bytes; 0x82, u32 offset, u32 bytes that are all 0xFF; 0x81, u32 offset reached (all ones: refused) |
 | 0x23 data | write without response | u32 offset, then the bytes there |
 
 **In the app** the same three characteristics write the loader: info reads `app`, the loader partition's bytes and the

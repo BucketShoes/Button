@@ -20,6 +20,7 @@
 #include "esp_mac.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_rom_crc.h"
 #include "esp_rom_sys.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
@@ -62,8 +63,22 @@ enum {
     E_STOPPED = 7,     // the page stopped it, or the link went
     E_TIMEOUT = 8,     // no data for DATA_IDLE_MS
 };
-enum { OP_BEGIN = 1, OP_STOP = 2, OP_START_APP = 3 };
-enum { REQ_NONE = 0, REQ_BEGIN, REQ_STOP, REQ_START_APP };
+enum { OP_BEGIN = 1, OP_STOP = 2, OP_START_APP = 3, OP_READ = 4, OP_WRITE = 5 };
+enum { REQ_NONE = 0, REQ_BEGIN, REQ_STOP, REQ_START_APP, REQ_READ, REQ_WRITE };
+
+// The data partitions the page may read (OP_READ) or write (OP_WRITE), by subtype. Never the app's, the loader's own or
+// otadata: a mistake there would leave nothing that starts.
+static const struct {
+    uint8_t sub;
+    bool read, write;
+} PARTS[] = {
+    {0x42, true, false},  // scanlog (src/slog.c)
+    {0x40, false, true},  // audio (src/audio.c): one clip
+};
+// What's sent back for a read, notified on the control characteristic beside the status (whose first byte is its state,
+// under 0x80): u8 FR_DATA, u32 offset, bytes; u8 FR_BLANK, u32 offset, u32 bytes that are all 0xFF; u8 FR_END, u32
+// offset reached (all ones: refused).
+enum { FR_DATA = 0x80, FR_END = 0x81, FR_BLANK = 0x82 };
 
 typedef struct {
     uint8_t state, err;
@@ -79,6 +94,8 @@ static SemaphoreHandle_t s_mu;
 static status_t s_st;                  // under s_mu
 static uint8_t s_req;                  // under s_mu: the last thing asked, for the main task
 static uint32_t s_req_size;            // under s_mu
+static uint8_t s_req_sub;              // under s_mu: OP_READ, OP_WRITE: which partition
+static uint32_t s_req_arg;             // under s_mu: OP_READ's offset, OP_WRITE's CRC-32
 static bool s_asked;                   // under s_mu: this gap in the data has had its resend
 static volatile uint32_t s_last_ms;    // the last data, command, connection or disconnection
 static StreamBufferHandle_t s_rx;
@@ -135,8 +152,17 @@ static void notify(void)
     ESP_LOGW(TAG, "a status didn't go out");
 }
 
-// What the page shows and checks: one value a line. (The last two: it has the app's address; when
-// its app was built.)
+// A data partition from PARTS that allows what's asked, or NULL.
+static const esp_partition_t *part_of(uint8_t sub, bool read, bool write)
+{
+    for (int i = 0; i < (int)(sizeof PARTS / sizeof PARTS[0]); i++)
+        if (PARTS[i].sub == sub && (!read || PARTS[i].read) && (!write || PARTS[i].write))
+            return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)sub, NULL);
+    return NULL;
+}
+
+// What the page shows and checks: one value a line. (The last three: it has the app's address; when
+// its app was built; the partitions it reads and writes, as subtype, r, w and size.)
 static int info_text(uint16_t conn, char *b, size_t max)
 {
     esp_app_desc_t d;
@@ -144,9 +170,13 @@ static int info_text(uint16_t conn, char *b, size_t max)
     lock();
     bool ok = s_st.app_ok;
     unlock();
-    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d\n1\n%s %s", BOARD_ENV, s_node, esp_app_get_description()->version,
+    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d\n1\n%s %s\n", BOARD_ENV, s_node, esp_app_get_description()->version,
                      have && ok ? d.version : "-", !ok ? "none" : s_crashed ? "crashed" : "ok", (unsigned long)s_app->size,
                      ble_att_mtu(conn), (int)esp_reset_reason(), have && ok ? d.date : "", have && ok ? d.time : "");
+    for (int i = 0; i < (int)(sizeof PARTS / sizeof PARTS[0]) && n < (int)max; i++) {
+        const esp_partition_t *p = part_of(PARTS[i].sub, false, false);
+        if (p) n += snprintf(b + n, max - n, "%02x%s%s:%lu ", PARTS[i].sub, PARTS[i].read ? "r" : "", PARTS[i].write ? "w" : "", (unsigned long)p->size);
+    }
     return n < (int)max ? n : (int)max - 1;
 }
 
@@ -178,16 +208,24 @@ static int on_data(struct os_mbuf *om)
 
 static int on_ctl(struct os_mbuf *om)
 {
-    uint8_t b[8];
+    uint8_t b[16];
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(om, b, sizeof b, &n) || n < 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-    uint8_t req = b[0] == OP_BEGIN && n == 5 ? REQ_BEGIN : b[0] == OP_STOP ? REQ_STOP : b[0] == OP_START_APP ? REQ_START_APP : REQ_NONE;
+    uint8_t req = b[0] == OP_BEGIN && n == 5 ? REQ_BEGIN : b[0] == OP_STOP ? REQ_STOP : b[0] == OP_START_APP ? REQ_START_APP
+                  : b[0] == OP_READ && n == 10 ? REQ_READ : b[0] == OP_WRITE && n == 10 ? REQ_WRITE : REQ_NONE;
     if (!req) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     s_last_ms = now_ms();
     lock();
     s_req = req;
-    if (req == REQ_BEGIN) {
-        s_req_size = get32(b + 1);
+    if (req == REQ_READ) {  // u8 subtype, u32 offset, u32 bytes
+        s_req_sub = b[1];
+        s_req_arg = get32(b + 2);
+        s_req_size = get32(b + 6);
+    }
+    if (req == REQ_BEGIN || req == REQ_WRITE) {  // u32 bytes; a partition's: u8 subtype, u32 bytes, u32 CRC-32
+        s_req_size = get32(b + (req == REQ_WRITE ? 2 : 1));
+        s_req_sub = req == REQ_WRITE ? b[1] : 0;
+        s_req_arg = req == REQ_WRITE ? get32(b + 6) : 0;
         // From here no data is taken until the main task is ready for it (its notify says so).
         s_st = (status_t){.state = ST_STARTING, .resend = s_st.resend, .app_ok = s_st.app_ok, .size = s_req_size};
     }
@@ -208,7 +246,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) return which == CHR_LDR_DATA ? on_data(ctxt->om) : on_ctl(ctxt->om);
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
-    static char b[160];  // (host task only)
+    static char b[256];  // (host task only)
     int n = STATUS_LEN;
     if (which == CHR_LDR_INFO) n = info_text(conn, b, sizeof b);
     else status_bytes((uint8_t *)b);
@@ -360,6 +398,11 @@ static esp_ota_handle_t s_ota;
 static bool s_ota_open;
 static uint8_t s_block[BLOCK];
 static size_t s_block_n;
+static const esp_partition_t *s_part;  // being written: a data partition, or NULL for the app
+static uint32_t s_part_crc;            // what it should come to
+static uint8_t s_part_head[4];         // its first bytes, written last: cut off part way, it has no header
+
+static void tend(void);
 
 static void finish(uint8_t state, uint8_t err)
 {
@@ -383,7 +426,9 @@ static void begin(void)
     s_block_n = 0;
     lock();
     uint32_t size = s_req_size;
-    bool fits = size >= BLOCK && size <= s_app->size;
+    s_part_crc = s_req_arg;
+    s_part = s_req_sub ? part_of(s_req_sub, false, true) : NULL;
+    bool fits = s_req_sub ? s_part && size > sizeof s_part_head && size <= s_part->size : size >= BLOCK && size <= s_app->size;
     if (fits) {
         // (state is ST_STARTING, so the host task isn't writing to it)
         xStreamBufferReset(s_rx);
@@ -401,6 +446,99 @@ static void begin(void)
     notify();
 }
 
+// A block for a data partition. The whole is read back at the end.
+static esp_err_t part_write(uint32_t at, bool last)
+{
+    esp_err_t err = esp_partition_erase_range(s_part, at, BLOCK);
+    size_t skip = 0;
+    if (at == 0) {
+        skip = sizeof s_part_head;
+        memcpy(s_part_head, s_block, skip);
+    }
+    if (err == ESP_OK) err = esp_partition_write(s_part, at + skip, s_block + skip, s_block_n - skip);
+    if (err == ESP_OK && last) err = esp_partition_write(s_part, 0, s_part_head, sizeof s_part_head);
+    return err;
+}
+static bool part_check(uint32_t size)
+{
+    uint32_t crc = 0;
+    for (uint32_t at = 0; at < size; at += BLOCK) {
+        size_t n = size - at < BLOCK ? size - at : BLOCK;
+        if (esp_partition_read(s_part, at, s_block, n) != ESP_OK) return false;
+        crc = esp_rom_crc32_le(crc, s_block, n);
+    }
+    if (crc == s_part_crc) return true;
+    ESP_LOGW(TAG, "read back as %08lx, not %08lx", (unsigned long)crc, (unsigned long)s_part_crc);
+    esp_partition_erase_range(s_part, 0, BLOCK);
+    return false;
+}
+
+// Reads a partition out to the page, as fast as the link takes it.
+static bool send_frame(const uint8_t *b, size_t n)
+{
+    for (uint32_t t0 = now_ms(); now_ms() - t0 < 5000;) {
+        int conn = s_conn;
+        if (conn < 0) return false;
+        if (os_msys_num_free() > 16) {  // (some left for what comes in)
+            struct os_mbuf *om = ble_hs_mbuf_from_flat(b, (uint16_t)n);
+            if (om && ble_gatts_notify_custom((uint16_t)conn, gatt_h[CHR_LDR_CTL], om) == 0) return true;
+        }
+        vTaskDelay(1);
+    }
+    return false;
+}
+static void read_out(void)
+{
+    lock();
+    uint32_t at = s_req_arg, end = s_req_arg + s_req_size;
+    const esp_partition_t *p = part_of(s_req_sub, true, false);
+    unlock();
+    static uint8_t f[512];
+    int conn = s_conn;
+    if (conn < 0) return;
+    if (!p || end < at || end > p->size || s_ota_open) {
+        f[0] = FR_END;
+        put32(f + 1, UINT32_MAX);
+        send_frame(f, 5);
+        return;
+    }
+    // 495: with its headers, exactly two full radio packets.
+    size_t room = ble_att_mtu((uint16_t)conn) - 3;
+    if (room > 495) room = 495;
+    room -= 5;
+    while (at < end) {
+        tend();
+        lock();
+        bool other = s_req != REQ_NONE;
+        unlock();
+        if (other || s_conn != conn) return;  // (stopped, or asked for something else)
+        size_t n = BLOCK - at % BLOCK;
+        if (n > end - at) n = end - at;
+        if (esp_partition_read(p, at, s_block, n) != ESP_OK) break;
+        size_t k = 0;
+        while (k < n && s_block[k] == 0xFF) k++;
+        if (k == n) {
+            f[0] = FR_BLANK;
+            put32(f + 1, at);
+            put32(f + 5, n);
+            if (!send_frame(f, 9)) return;
+        } else {
+            for (k = 0; k < n; k += room) {
+                size_t m = n - k < room ? n - k : room;
+                f[0] = FR_DATA;
+                put32(f + 1, at + k);
+                memcpy(f + 5, s_block + k, m);
+                if (!send_frame(f, 5 + m)) return;
+            }
+        }
+        at += n;
+        s_last_ms = now_ms();
+    }
+    f[0] = FR_END;
+    put32(f + 1, at);
+    send_frame(f, 5);
+}
+
 // Writes what has come. Called while receiving.
 static void receive(void)
 {
@@ -413,7 +551,7 @@ static void receive(void)
         if (now_ms() - s_last_ms > DATA_IDLE_MS) finish(ST_FAILED, E_TIMEOUT);
         return;
     }
-    if (!s_ota_open) {
+    if (!s_part && !s_ota_open) {
         uint8_t bad = check_head(s_block, s_block_n);
         if (bad) {
             finish(ST_FAILED, bad);
@@ -433,7 +571,7 @@ static void receive(void)
         s_st.app_ok = false;
         unlock();
     }
-    esp_err_t err = esp_ota_write(s_ota, s_block, s_block_n);
+    esp_err_t err = s_part ? part_write(written, written + s_block_n == size) : esp_ota_write(s_ota, s_block, s_block_n);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "write at %lu: %s", (unsigned long)written, esp_err_to_name(err));
         finish(ST_FAILED, E_FLASH);
@@ -448,6 +586,11 @@ static void receive(void)
     unlock();
     notify();
     if (!all) return;
+    if (s_part) {
+        bool ok = part_check(size);
+        finish(ok ? ST_DONE : ST_FAILED, ok ? E_OK : E_VERIFY);
+        return;
+    }
     err = esp_ota_end(s_ota);  // (checks the image: its SHA-256 and layout)
     s_ota_open = false;
     if (err != ESP_OK) {
@@ -693,8 +836,10 @@ void app_main(void)
         uint8_t req = s_req, state = s_st.state;
         s_req = REQ_NONE;
         unlock();
-        if (req == REQ_BEGIN) {
+        if (req == REQ_BEGIN || req == REQ_WRITE) {
             begin();
+        } else if (req == REQ_READ && state != ST_RECEIVING) {
+            read_out();
         } else if (req == REQ_STOP) {
             if (state == ST_STARTING || state == ST_RECEIVING) finish(ST_FAILED, E_STOPPED);
         } else if (req == REQ_START_APP) {

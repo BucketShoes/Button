@@ -59,7 +59,7 @@
     <div class="row"><input id="file" type="file" accept=".bin" multiple aria-label="Firmware and loader files"></div>
     <div class="note">The firmware (<code>button-&lt;board&gt;-&lt;version&gt;.bin</code>), the update loader
       (<code>loader-&lt;board&gt;-&lt;version&gt;.bin</code>, rarely changes), or both together. Every build leaves them in
-      <code>update-files/</code>.</div>
+      <code>update-files/</code>. Or a sound clip (<code>.bin</code>, as <code>tools/make_test_audio.py</code> makes them).</div>
     <dl id="file-info" hidden></dl>
     <div id="file-msg" class="msg" role="status" hidden></div>
   </section>
@@ -69,12 +69,13 @@
     <div class="row">
       <button id="add" class="primary">+ Add a node</button>
       <button id="all" hidden>Update all</button>
-      <label class="tick"><input id="auto" type="checkbox" checked> Update each one as soon as it's added</label>
+      <label class="tick"><input id="auto" type="checkbox" checked> Start each one as soon as it's added</label>
+      <label class="tick"><input id="log" type="checkbox"> Download its scan log</label>
     </div>
     <div id="add-msg" class="msg" role="status" hidden></div>
     <div id="nodes"></div>
     <div class="note">Add as many as you like: they update side by side. The loader is written while the node runs as normal.
-      While its firmware updates, a node is out of the game and the
+      For the rest it restarts into its loader: meanwhile a node is out of the game and the
       network. It comes back on, with a fresh game. Settings, the timeline and the scan log are kept; the crash diagnostics
       are cleared. If one is cut off part way, it waits 3 min to be written again, then switches off: press its lid and
       add it again.</div>
