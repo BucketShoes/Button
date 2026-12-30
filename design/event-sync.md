@@ -199,13 +199,9 @@ are gone. "As built" at the end has the values and the choices made while buildi
 
 ## A page's commands when the nodes aren't linked
 
-A page's events go through its active link, joined on to the newest of them that came back. A node that never had that
-one refuses what follows (as with nodes switched off, each connected to the page but not to each other). So to a node
-that may not have it, the page sends all its own events in order, from the newest one that node has sent back, or from a
-snapshot over 2 h old. The node takes those it hasn't got, as if they had come through the network. Nothing is skipped:
-once a node has an event, an earlier one of the same origin can't get in any more.
-
-A command to one node also goes on that node's own link when it's connected to the page but not in the active link's
-network. A command to all does too with "Also send straight to each connected node" ticked (Global actions, Advanced; on
-by default). Off, it shows how far the mesh alone carries it. (Before 2026-12-30 neither did: Shipping pressed for four
-nodes that were off reached none.)
+A page's events go through its active link only, joined on to the newest of them that came back. A node that never had
+that one refuses what follows, so a command doesn't reach nodes the active one has no path to: Shipping pressed for four
+nodes that were off, each connected to the page but not to each other, reached none (2026-12-30). Making such a node
+the active one doesn't help by itself: the page doesn't send it the earlier ones. The page doesn't get a node's list of
+what it has, as nodes give each other. (Sending on the passive links was tried that day and taken out: a page can't
+know who is in the active link's network, only who was, and it hid how far the mesh alone carries a command.)

@@ -139,8 +139,11 @@ from an origin that only each phone keeps (localStorage), so a log or a timeline
 away a position within a cell of the grid below, not which cell (about 135,000 of them within 50 km). The frame is
 flat (metres east and north of the origin), so the layout needs no spherical maths and any size of network works.
 
-- **Worked out again** when the nodes heard now come out more than 4 km from the phone (it's connected to one of them,
-  so the origin is an old one). "Bring nodes here" moves the origin to the phone, and those nodes' places to around it.
+- **Never moved by itself near things:** while the phone is within 4 km of the origin or of any placed node, the origin
+  stays, however long ago it was set. A network can be kilometres across, and an origin that moved while someone walked
+  round it would put the nodes placed after wrong to the ones before.
+- **Worked out again** when the phone is further than that from all of them (it's connected to a node, so the origin is
+  one from another place). "Bring nodes here" moves the origin to the phone, and those nodes' places to around it.
 - **Never far from the nodes:** a place counts only if it's within 2 km of the origin or of another place that does. One
   further off (left from another field) is ignored, and none is saved: it would say where the origin, maybe someone's
   home, is on the earth to anyone who knows where the node stands.
@@ -149,9 +152,8 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
 - **Elsewhere,** a point on a 0.002° grid (about 220 m north-south, 185 m east-west here): the grid point that puts
   the nodes' middle nearest the phone, so everyone within about 100 m of the nodes gets the same one wherever the
   grid lines fall (the phone's own grid point when no node has a place).
-- **Kept 4 hours** from when it was set, then worked out again the first time the page connects to a button (with
-  the location only if the browser already allows it, never asking). So a phone used at home and then at the field
-  doesn't keep the home origin.
+- **Checked every 4 hours,** the first time the page connects to a button after that, with the location only if the
+  browser already allows it (never asking). Without a location the one there is stays.
 - **By hand:** arrows step it by one grid step (the nodes then sit obviously on the right ground or obviously not),
   "From my location" works it out again (asking for the location), and "Field" sets the field's.
 - The satellite view and this phone's dot are the only things that use it.

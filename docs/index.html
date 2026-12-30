@@ -79,7 +79,7 @@
   .lkb.none { border: 1.5px dashed #d8d2e2; color: #d8d2e2; opacity: .6; position: relative; }
   .lkb.none::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; border-top: 2px solid #d8d2e2; transform: rotate(-45deg); }
   .lkb.again { opacity: 1; border-style: solid; cursor: pointer; }
-  .tb .pie.lid { background: #fff !important; border-color: #fff; }
+  .tb .pie.lid { background: none !important; border-color: #fff; }
   #nav button.nn.lid { border-color: #fff; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
   /* How this page hears it, and its mode: small line icons (IC). */
@@ -333,7 +333,6 @@
       </div>
       <details>
         <summary>Advanced</summary>
-        <label class="row" style="flex-wrap: nowrap" title="Off: only through the active link, and on from node to node, to see how far that gets"><input type="checkbox" id="direct"> Also send straight to each connected node that isn't in the active one's network</label>
         <div class="row">
           <select id="mesh-target" title="Every node, or one: any node this page has seen, in the network or not"><option value="all">All nodes</option></select>
           <button data-all="meshon" title="Links to the other nodes again (and power on, if off). The nodes that hear it look for the ones out of the network.">Mesh on</button>
@@ -1102,7 +1101,6 @@ const SILENT_RECONNECT_MS = 10000;  // ... and is reconnected after this
 const QUIET_MS = 2500;         // the active link has sent nothing for this long: switch
 const ADMIN_RESEND_MS = 2000;  // this page's events not back from the network yet: sent again
 const TAPPED_MS = 1000;       // a tap is shown this long at least
-const RUN_MS = 2 * 3600e3;    // admin.run
 const RECENT_MS = 2 * 3600e3;  // a button not reachable now is shown only if it logged something this recently
 const FRAME_MAX = 180;
 const newer32 = (a, b) => ((a - b) | 0) > 0;
@@ -1141,9 +1139,6 @@ const net = {
     return newest + ((n - (newest >>> 0)) | 0);
   },
   up() { return [...this.links].filter(l => l.up); },
-  // Linked directly, but not in the active link's network (off, its mesh off, or out of the others' range): nothing sent
-  // through the active link gets there.
-  apart() { return this.up().filter(l => l !== this.active && l.gotHello && l.nodeId !== null && !reach.has(l.nodeId)); },
 
   pickActive(force) {
     const up = this.up(), t = performance.now();
@@ -1211,34 +1206,12 @@ const admin = {
     const lastSnap = [...this.mine].reverse().find(e => e.type === EV.SNAP) || timeline.lastSnap(net.origin);
     // (the first this session too: without an anchor a button can't join it on to what it has)
     if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length)) {
-      const snap = { t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) };
-      this.mine.push(snap);
-      timeline.addOwn(t, snap.type, snap.body);
+      this.mine.push({ t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
       t++;
     }
     this.mine.push({ t, type, body });
     timeline.addOwn(t, type, body);  // (shown at once; the button's echo confirms it)
     this.send(true);
-    // A node this page is connected to that's out of the active link's network gets it on its own link: one to that node
-    // always, one to all with "Also send straight to..." ticked. Twice: a passive link sends nothing back to say it's in.
-    const to = type === EV.ACTION ? body[0] | body[1] << 8 : ALL;
-    if (to === ALL && !direct.on) return;
-    for (const l of net.apart()) if (to === ALL || l.nodeId === to) { this.run(l); setTimeout(() => this.run(l), 1500); }
-  },
-  // This page's events to a node that may not have the newest that came back (so it would refuse the next): all of them, in
-  // order, from one it has, or from a snapshot over RUN_MS ago. It takes those it hasn't got, as if they had come through
-  // the network, so nothing is skipped: once it has a later one, an earlier one can't get in any more.
-  run(link) {
-    const all = (timeline.ev.get(net.origin) || []).map(e => ({ t: e.t, type: e.type, body: e.d })), now = net.now64();
-    let i = link.mineT === null ? -1 : all.findIndex(e => e.t >>> 0 === link.mineT);
-    if (i < 0) for (let k = all.length - 1; k >= 0; k--) if (all[k].type === EV.SNAP) { i = k; if (all[k].t < now - RUN_MS) break; }
-    if (i < 0) return;
-    const send = from => {
-      if (!link.up || from >= all.length) return;
-      const [f, n] = this.items(all.slice(from));
-      link.write(f).then(() => { if (from + n < all.length && n > 1) send(from + n - 1); }, x => console.warn("admin events:", x.message));  // (each frame starts with the last one's last)
-    };
-    send(i);
   },
   // An event of this page's came back from the network: it's in.
   back(t) {
@@ -1253,19 +1226,12 @@ const admin = {
     }
   },
   pending() { return this.mine.length; },
-  // The node on this link has the newest event that came back, so ones after it join on there.
-  has(link) { return !this.anchor || !!link && link.mineT !== null && ((link.mineT - (this.anchor.t >>> 0)) | 0) >= 0; },
   send(now) {
     const link = net.active && net.active.up ? net.active : null;
     if (!link || !this.mine.length) return;
     if (!now && performance.now() - this.lastSent < ADMIN_RESEND_MS) return;
     this.lastSent = performance.now();
-    if (!this.has(link)) { if (!now || link.mineT !== null) this.run(link); return; }  // (just connected: what it has is on its way)
-    link.write(this.items([...(this.anchor ? [this.anchor] : []), ...this.mine])[0]).catch(e => console.warn("admin events:", e.message));
-  },
-  // As many of these events as fit in a frame: it, and how many.
-  items(items) {
-    const out = [];
+    const items = [...(this.anchor ? [this.anchor] : []), ...this.mine], out = [];
     let size = 6;
     for (const e of items) {
       const len = 1 + (e.type === EV.SNAP ? 5 : 0) + e.body.length;
@@ -1283,11 +1249,9 @@ const admin = {
       f.set(e.body, o + 9 + (snap ? 5 : 0));
       o += 8 + len;
     }
-    return [f, out.length];
+    link.write(f).catch(e => console.warn("admin events:", e.message));
   },
 };
-// "Also send straight to each connected node" (Global actions, Advanced), remembered.
-const direct = { on: (() => { try { return localStorage.getItem("direct") !== "0"; } catch { return true; } })() };
 
 function frame(type, bodyLen) {
   const f = new Uint8Array(6 + bodyLen), dv = new DataView(f.buffer);
@@ -2016,7 +1980,6 @@ class Link {
     this.lastRx = 0;
     this.info = null;
     this.error = "";
-    this.mineT = null;  // the newest of this page's own events the node has sent back, low 32 bits (null: none yet)
     device.addEventListener("gattserverdisconnected", () => this.onDisconnect());
     net.links.add(this);
     this.connect();
@@ -2053,7 +2016,6 @@ class Link {
         this.chr.addEventListener("characteristicvaluechanged", e => this.onFrame(e.target.value));
         this.listenChr = this.chr;
       }
-      this.mineT = null;
       await this.chr.startNotifications();
       this.up = true;
       this.retry = 0;
@@ -2107,8 +2069,6 @@ class Link {
         }
         break;
       case F_ITEMS:
-        for (let o = 6; o + 8 <= dv.byteLength; o += 8 + dv.getUint8(o + 7))  // (this page's own newest that it has)
-          if (dv.getUint16(o, true) === net.origin && (this.mineT === null || newer32(dv.getUint32(o + 3, true), this.mineT))) this.mineT = dv.getUint32(o + 3, true);
         if (this === net.active) net.onItems(dv);
         break;
       case F_SCAN:
@@ -2221,7 +2181,10 @@ const IC = {
   // how this page hears it
   direct: ["Heard directly, over your connection to it", "ic good", '<circle class="f" cx="5" cy="12" r="3"/><circle class="f" cx="19" cy="12" r="3"/><path d="M8 12h8"/>'],
   mesh: ["Heard through the mesh", "ic good", LINKED + '<path d="M10.6 7.6L6.4 15.4M13.4 7.6l4.2 7.8M8 18h8"/>'],
-  lost: ["Not heard: what's shown is from when it last was", "ic bad", LINKED + '<path d="M3 3l18 18"/>'],
+  wait: ["In the network, but nothing from it has come in yet", "ic warn", '<circle class="f" cx="5" cy="12" r="1.6"/><circle class="f" cx="12" cy="12" r="1.6"/><circle class="f" cx="19" cy="12" r="1.6"/>'],
+  quiet: ["You're connected to it, but it has sent nothing for a few seconds", "ic warn", '<circle class="f" cx="5" cy="12" r="3"/><circle class="f" cx="19" cy="12" r="3"/><path d="M10 12h.1M14 12h.1"/>'],
+  out: ["You're connected to it, but it isn't in the active node's network, so nothing new about it comes in: make it the active one to see it", "ic warn", '<circle class="f" cx="5" cy="12" r="3"/><circle class="f" cx="19" cy="12" r="3"/><path d="M8 12h2M14 12h2M12 7v10"/>'],
+  lost: ["Not heard now: it has been before, and this is how it was then", "ic bad", LINKED + '<path d="M3 3l18 18"/>'],
   alone: ["Its mesh setting is off: it makes no links to other nodes", "ic warn", '<circle class="f" cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 3.3"/>'],
   // its mode, as last heard
   on: ["On", "ic", LAMPS(() => 3.2)],
@@ -2233,7 +2196,7 @@ const IC = {
 };
 const BT_MARK = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>';
 const icon = k => { const [t, c, d] = IC[k]; return d ? `<svg class="${c}" viewBox="0 0 24 24" role="img" aria-label="${t}"><title>${t}</title>${d}</svg>` : `<span class="${c}" role="img" title="${t}" aria-label="${t}">${BT_MARK}</span>`; };
-document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "again", "none"]], ["How you hear it", ["direct", "mesh", "lost", "alone"]],
+document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "again", "none"]], ["How you hear it", ["direct", "mesh", "wait", "quiet", "out", "lost", "alone"]],
   ["Its mode, as last heard", ["on", "half", "dim", "auto", "off", "peek"]]].map(([h, ks]) => `<b>${h}</b>` + ks.map(k => `${icon(k)}<span>${IC[k][0]}</span>`).join("")).join("");
 
 // ---- one button in the network ------------------------------------------------------
@@ -2575,7 +2538,8 @@ class Btn {
   icons(e) {
     const lk = this.link(), s = this.state, c = this.cfg, act = lk && lk === net.active;
     const mine = !lk ? "none" : !lk.up ? "gone" : act ? "act" : "pass";
-    const heard = !this.live() ? "lost" : act ? "direct" : "mesh";
+    const up = lk && lk.up, inNet = net.up().length && reach.has(this.id);
+    const heard = up && performance.now() - lk.lastRx > SILENT_MS ? "quiet" : inNet ? (!s ? "wait" : act ? "direct" : "mesh") : up ? "out" : "lost";
     const mode = !s ? "" : s.power === 2 ? "off" : s.power === 3 ? "auto" : s.power === 1 ? "peek" : s.dimmed ? "dim" : s.sparse ? "half" : "on";
     const alone = c && c.noMesh && !(this.line && this.line.id) ? "alone" : "";
     const again = !lk && knownDevices.has(this.id);  // (let go of, but this page still has it: a tap connects again)
@@ -3076,11 +3040,6 @@ function helpify(root) {
 }
 helpify(document);
 document.getElementById("ov-i").addEventListener("click", () => { const h = document.getElementById("ov-help"); h.hidden = !h.hidden; });
-{
-  const c = document.getElementById("direct");
-  c.checked = direct.on;
-  c.addEventListener("change", () => { direct.on = c.checked; try { localStorage.setItem("direct", c.checked ? "1" : "0"); } catch {} });
-}
 new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) helpify(n); }).observe(document.body, { childList: true, subtree: true });
 </script>
 <script src="locate.js"></script>

@@ -20,11 +20,11 @@ const map = (() => {
   const M_PER_DEG = 111320;
   const RANGE_FRESH_MS = 20 * 60e3, MOBILE_FRESH_MS = 60e3;
   // The origin: a game field's point within FIELD_KM of it (the first field without a location), otherwise a point
-  // on a ORIGIN_STEP-degree grid (about 220 m) worked out from the phone's location and the nodes' places. Kept
-  // ORIGIN_KEEP_MS from when it was set, then worked out again on connecting to a button.
+  // on a ORIGIN_STEP-degree grid (about 220 m) worked out from the phone's location and the nodes' places. Checked again
+  // ORIGIN_KEEP_MS on, when connecting to a button: moved only if the phone is far from it and from every node (nearThings).
   const FIELDS = [{ name: "the field", lat: -33.722, lon: 150.894 }];
   const ORIGIN_STEP = 0.002, FIELD_KM = 2, ORIGIN_KEEP_MS = 4 * 3600e3;
-  const FAR_KM = 4;  // nodes further than this from the phone that's connected to one: the origin is wrong (Bluetooth doesn't reach)
+  const FAR_KM = 4;  // the phone further than this from the origin and every placed node: the origin is from another place
   const MIN_SCALE = 1e-9;  // pixels per metre: as far out as anyone likes
   // No place further than this from the nearest other thing, node or origin, on a chain back to the origin. A place far
   // from the origin gives away where the origin is on the earth (someone's home, say) to anyone who knows where the node
@@ -144,11 +144,12 @@ const map = (() => {
     return (here.length ? here : all).map(([, p]) => p.pos);
   }
   const middle = ps => ps.length ? { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length } : { x: 0, y: 0 };
-  // The phone has come a long way since the origin was set (it's kept for hours).
+  // This phone is within FAR_KM of the origin or of any placed node: the origin fits here, and moving it would put every
+  // node placed from then on wrong to the ones placed before (a network can be kilometres across).
+  const nearThings = (phone, pl) => { const p = toXY(phone.lat, phone.lon); return [{ x: 0, y: 0 }, ...chain(pl).values()].some(q => Math.hypot(p.x - q.x, p.y - q.y) < FAR_KM * 1000); };
+  // It isn't: the origin is one from another place.
   function originFar(pl) {
-    if (!me || !origin || drag) return false;
-    const c = middle(placed(pl)), ll = toLL(c.x, c.y);
-    if (kmBetween(me, ll) < FAR_KM) return false;
+    if (!me || !origin || drag || nearThings(me, pl)) return false;
     const o = originFor(me, pl);
     return Math.abs(o.lat - origin.lat) > 1e-6 || Math.abs(o.lon - origin.lon) > 1e-6;
   }
@@ -178,7 +179,11 @@ const map = (() => {
     if (origin && Date.now() - origin.at < ORIGIN_KEEP_MS) return;
     if (![...pl.values()].some(p => p.pos) && performance.now() - connectedAt < 10000) return;
     originBusy = true;
-    const done = phone => { originBusy = false; setOrigin(originFor(phone, places())); };
+    const done = phone => {
+      originBusy = false;
+      if (origin && (!phone || nearThings(phone, places()))) { origin.at = Date.now(); lsSet("mapOrigin", origin); return; }  // (still the right one, as far as anyone can tell)
+      setOrigin(originFor(phone, places()));
+    };
     if (perm === "granted" && navigator.geolocation)
       navigator.geolocation.getCurrentPosition(p => done({ lat: p.coords.latitude, lon: p.coords.longitude }), () => done(null), { timeout: 15000, maximumAge: 60000 });
     else done(null);
@@ -841,7 +846,7 @@ const map = (() => {
       const shape = q.mode === PLACE_LOCKED ? `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" ${f}/>`
         : q.mode === PLACE_MOBILE ? `<path d="M${x} ${y - 9}L${x + 9} ${y}L${x} ${y + 9}L${x - 9} ${y}Z" ${f}/>` : `<circle cx="${x}" cy="${y}" r="8" ${f}/>`;
       // Its lid pressed, whatever that does: which one this is. (The game itself is the overview's.)
-      const ring = b && b.tapped() ? `<circle cx="${x}" cy="${y}" r="14" fill="none" stroke="#fff" stroke-width="4"/>` : "";
+      const ring = b && b.tapped() ? `<circle cx="${x}" cy="${y}" r="12" style="fill:none;stroke:#fff;stroke-width:1.5"/>` : "";
       out += `<g class="mnode${id === sel ? " sel" : ""}${q.flags & CAN_FTM ? "" : " noftm"}" data-id="${id}"><circle class="mhit" cx="${x}" cy="${y}" r="20"/>${ring}${shape}<text x="${x + 11}" y="${y + 4}">${escHtml(name(id))}</text></g>`;
     }
     out += dd.over || "";
@@ -970,7 +975,11 @@ const map = (() => {
       try {
         const c = await askLocation();
         if (!confirm(`Lock it at your position (to about ${Math.round(c.accuracy)} m)? Stand by it first.`)) return;
-        if (!nearEnough(sel, toXY(c.latitude, c.longitude))) setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, new Map()));
+        const ph = { lat: c.latitude, lon: c.longitude };
+        if (!nearEnough(sel, toXY(ph.lat, ph.lon))) {
+          if (origin && nearThings(ph, places())) return alert("That's over 2 km from the map's origin and from every other node. Place one in between first.");
+          setOrigin(originFor(ph, new Map()));
+        }
         setPlace(sel, PLACE_LOCKED, toXY(c.latitude, c.longitude));
       } catch (e) { alert("No location: " + e.message); }
     }
