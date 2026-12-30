@@ -180,7 +180,8 @@ flat (metres east and north of the origin), so the layout needs no spherical mat
 - **Satellite view:** Esri World Imagery tiles (needs internet), placed by the origin. (Tile requests tell Esri
   roughly where the map is, as any map does.)
 - **Nodes are drawn** in their owner's colour (light grey uncaptured, dark not heard from), with a ring filling
-  round one being taken (the target team's colour, as the overview's timers), and Identify in a selected node's
+  round one being taken (the target team's colour, as the overview's timers), a thin white circle instead round one pressed
+  but not being taken (locked out, say), and Identify in a selected node's
   buttons, to tell which is which on the ground.
 - **Between nodes** (`links` in `docs/map.js`; kept in the browser): what the lines show. Ranges (red when the map has
   the pair more than 3 m off its measured range), the distance (and, 1 m or more off it, the distance that fits), how many of the last 20
