@@ -4,7 +4,7 @@
 #   it to what Upload and Upload All write, at the partition table's "loader" offset.
 # - Writes otadata as "start the app" in place of PlatformIO's blank ota_data_initial.bin, which would start the loader.
 # - After each firmware build, copies the image to update-files/button-<board>-<version>.bin, for docs/update.html,
-#   and removes that board's older ones.
+#   and removes that board's older ones. The loader's too, as loader-<board>-<version>.bin: the app can write that one.
 #
 # Before tools/upload_all.py in extra_scripts (that reads the list of images to write).
 Import("env")  # noqa: F821  (provided by PlatformIO)
@@ -136,6 +136,16 @@ def update_file(source, target, env):
             os.remove(old)
     shutil.copyfile(img, new)
     print("Update file for the page: %s" % os.path.relpath(new, project))
+    with open(ldr_bin, "rb") as f:
+        head = f.read(UPDATE_DESC + 32)
+    if head[UPDATE_DESC:UPDATE_DESC + 8] != b"CAPTLDR\0":
+        print("Loader file: the image doesn't say what it is (loader/src/main.c, LOADER_DESC), not made")
+        return 1
+    new = os.path.join(out, "loader-%s-%s.bin" % (board, head[48:80].split(b"\0")[0].decode("ascii", "replace")))
+    for old in glob.glob(os.path.join(out, "loader-%s-*.bin" % board)):
+        if old != new:
+            os.remove(old)
+    shutil.copyfile(ldr_bin, new)
     return 0
 
 

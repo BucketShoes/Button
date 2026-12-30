@@ -57,7 +57,7 @@ enum { ADV_LEGACY = 0, ADV_CODED = 1, ADV_SETS };
 // often for the first minute after boot, then every 15 s or so. Not while powered off.
 #define SCAN_MS 600
 #define SCAN_EARLY_EVERY_MS 3000
-#define SCAN_EARLY_FOR_MS 60000
+#define SCAN_EARLY_FOR_MS 180000
 #define SCAN_EVERY_MS 15000
 // Scanning for devices (trackers, phones; scan.c): passive, on 1M, the window the whole interval, with no
 // end of its own. It stops for a Coded scan or a connect attempt and starts again after.
@@ -114,6 +114,7 @@ typedef struct {
     uint8_t req_lv;         // the level (LV_*) our pending request asked for
     bool req_faster;        // and it was a move faster
     bool phone_prefs;       // ask_coded set this link's preference to Coded only (cleared if it's a button)
+    bool up;                // (central) set up: the hellos can go
     bool phone_fast;        // the page wants this link fast (ble_phone_fast)
     bool fast_expired;      // ... and has for PHONE_FAST_MAX_MS: Coded until it asks again
     uint32_t fast_at;       // host ms it asked
@@ -265,13 +266,70 @@ static void link_info(uint16_t conn, uint8_t *buf)
     buf[8] = (uint8_t)rssi;
 }
 
+// The loader's service, in the app: the same exchange writes the loader itself (update.h), as the loader's writes the
+// app. Its data goes from the mbufs it came in to the flash, here on the host task: no buffer of its own.
+static volatile int s_ldr_conn = -1;  // the page writing it
+void ble_ldr_status(void)
+{
+    int conn = s_ldr_conn;
+    if (conn < 0) return;
+    uint8_t b[UPDATE_STATUS_LEN];
+    update_ldr_status(b);
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(b, sizeof b);
+    if (om) ble_gatts_notify_custom((uint16_t)conn, gatt_h[CHR_LDR_CTL], om);  // (one that's lost: the page asks)
+}
+static int ldr_access(uint16_t conn, int which, struct ble_gatt_access_ctxt *ctxt)
+{
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        char t[40];
+        if (which == CHR_LDR_INFO) {  // "app": this isn't the loader; then the loader's room, and the MTU
+            int n = snprintf(t, sizeof t, "app\n%lu\n%u", (unsigned long)update_ldr_room(), ble_att_mtu(conn));
+            return os_mbuf_append(ctxt->om, t, (uint16_t)n) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        update_ldr_status((uint8_t *)t);
+        return os_mbuf_append(ctxt->om, t, UPDATE_STATUS_LEN) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
+    uint16_t n = OS_MBUF_PKTLEN(ctxt->om);
+    if (which == CHR_LDR_CTL) {
+        uint8_t b[UPDATE_LDR_BEGIN_LEN];
+        if (n < 1 || n > sizeof b || ble_hs_mbuf_to_flat(ctxt->om, b, sizeof b, &n)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (s_ldr_conn >= 0 && s_ldr_conn != conn) return BLE_ATT_ERR_UNLIKELY;  // (another page is at it)
+        if (!update_ldr_ctl(b, n)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        bool on = update_ldr_busy();
+        conn_t *c = conn_get(conn);
+        if (on && c && !c->central) c->kind = LINK_PHONE;  // (an update page says no hello)
+        ble_phone_fast(conn, on);
+        s_ldr_conn = conn;
+        ble_ldr_status();
+        if (!on) s_ldr_conn = -1;
+        return 0;
+    }
+    uint8_t o[4];
+    if (which != CHR_LDR_DATA || n < 5 || os_mbuf_copydata(ctxt->om, 0, 4, o)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    if (s_ldr_conn != conn) return 0;
+    bool tell = update_ldr_data_at(o[0] | o[1] << 8 | o[2] << 16 | (uint32_t)o[3] << 24, n - 4u);
+    size_t skip = 4;
+    for (struct os_mbuf *m = ctxt->om; m; m = SLIST_NEXT(m, om_next)) {
+        if (m->om_len > skip) tell |= update_ldr_data(m->om_data + skip, m->om_len - skip);
+        skip = m->om_len > skip ? 0 : skip - m->om_len;
+    }
+    if (tell) ble_ldr_status();
+    if (s_notify_task && update_ldr_checking()) xTaskNotifyGive(s_notify_task);  // (update_tick does the rest)
+    return 0;
+}
+void ble_ldr_done(void)
+{
+    int conn = s_ldr_conn;
+    ble_ldr_status();
+    if (conn >= 0) ble_phone_fast((uint16_t)conn, false);
+    s_ldr_conn = -1;
+}
+
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     int which = (int)(intptr_t)arg;
-    if (which >= CHR_LDR_INFO) {  // the loader's service: this is the app
-        if (which != CHR_LDR_INFO || ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
-        return os_mbuf_append(ctxt->om, "app", 3) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
-    }
+    if (which >= CHR_LDR_INFO) return ldr_access(conn, which, ctxt);
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         static uint8_t buf[READ_MAX];  // host task only
         size_t n = 0;
@@ -601,16 +659,25 @@ void ble_mesh_solo(bool solo)
     if (solo || s_solo) s_solo_at = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
     s_solo = solo;
 }
-// Starting, solo, or for a minute after either, or while turning nodes on: the mesh scan often, so the mesh fills
+// Just turned on (power or mesh), or told to turn others on: for a few seconds the mesh scans follow each other at
+// once, until there's a connect to wait out, so the first link comes as fast as it can.
+#define EAGER_MS 12000
+#define EAGER_GAP_MS 150
+static volatile uint32_t s_eager_at;  // host ms (0: not)
+static bool grow_held(void);
+static bool eager(void) { return s_eager_at && host_ms() - s_eager_at < EAGER_MS && !grow_held(); }
+
+// Starting, solo, or for 3 minutes after either, or while turning nodes on: the mesh scan often, so the mesh fills
 // out quickly (a node that's off has only a slow legacy advert to hear).
 static bool scan_early(void)
 {
     uint32_t t = ble_npl_time_ticks_to_ms32(ble_npl_time_get());
-    return s_solo || reach(0) || t - s_synced_at < SCAN_EARLY_FOR_MS || t - s_solo_at < SCAN_EARLY_FOR_MS;
+    return s_solo || reach(0) || eager() || t - s_synced_at < SCAN_EARLY_FOR_MS || t - s_solo_at < SCAN_EARLY_FOR_MS;
 }
 
 static uint32_t scan_gap_ms(void)
 {
+    if (eager()) return EAGER_GAP_MS + esp_random() % EAGER_GAP_MS;
     uint32_t base = scan_early() ? SCAN_EARLY_EVERY_MS : SCAN_EVERY_MS;
     return base - base / 5 + esp_random() % (base * 2 / 5 + 1);  // +-20 %, so buttons don't stay in step
 }
@@ -768,7 +835,8 @@ static void scan_start(struct ble_npl_event *ev)
         stats_scan_skip(skip);
         stats_scanlog(SL_SKIP, (uint8_t)skip);
         ESP_LOGI(TAG, "scan due, skipped (%s)", (const char *[]){"off or mesh off", "connecting", "connections full", "scan active"}[skip]);
-        scan_later(scan_gap_ms());
+        uint32_t gap = scan_gap_ms();
+        scan_later(gap < 1000 ? 1000 : gap);  // (eager: not again and again while a connect is out, which schedules the next)
         return;
     }
     struct ble_gap_ext_disc_params mesh = {
@@ -922,8 +990,13 @@ static void retry_hold(const ble_addr_t *a)
 #define GROW_MS 7000
 #define GROW_JITTER_MS 9000
 static uint32_t s_grow_at;  // host ms: no outgoing connect before this (while linked to a node)
+static volatile bool s_grow_clear;  // (from the game loop) turned on, or a new turn on: the next connect needn't wait
 static bool grow_held(void)
 {
+    if (s_grow_clear) {
+        s_grow_clear = false;
+        s_grow_at = host_ms();
+    }
     if ((int32_t)(s_grow_at - host_ms()) <= 0) return false;
     for (int i = 0; i < MAX_CONN; i++)
         if (s_conn[i].used && (s_conn[i].central || s_conn[i].kind == LINK_BUTTON)) return true;
@@ -939,9 +1012,11 @@ static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy)
     struct ble_gap_conn_params cp = {
         .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
         .scan_window = BLE_GAP_SCAN_WIN_MS(100),
-        .itvl_min = s_stress ? 24 : BTN_ITVL_MIN,  // (stress: 30-50 ms)
-        .itvl_max = s_stress ? 40 : BTN_ITVL_MAX,
-        .latency = BTN_LATENCY,
+        // 30-50 ms while the link is set up (some 5 exchanges before the hellos: at the usual interval those took 2 to
+        // 3 s), then the usual one (settle_params).
+        .itvl_min = CONN_ITVL_1M_MIN,
+        .itvl_max = CONN_ITVL_1M_MAX,
+        .latency = 0,
         .supervision_timeout = CONN_SUPERVISION,
     };
     rc = ble_gap_ext_connect(s_own_addr_type, a, CONNECT_TIMEOUT_MS, BLE_GAP_LE_PHY_1M_MASK | BLE_GAP_LE_PHY_CODED_MASK,
@@ -1014,6 +1089,8 @@ static int on_cccd(uint16_t h, const struct ble_gatt_error *err, struct ble_gatt
     }
     ESP_LOGI(TAG, "conn %d: network link up (central)", h);
     post_ev(BLE_EV_UP, h, true, NULL);
+    conn_t *c = conn_get(h);
+    if (c) c->up = true;  // (settled in the next param_check, once the hellos have gone)
     return 0;
 }
 
@@ -1082,6 +1159,7 @@ static void request_params(uint16_t conn, bool coded)
 // event doesn't come). A few tries per change of speed, so a central that won't is left alone.
 #define PARAM_CHECK_MS 5000
 #define PARAM_TRIES 3
+#define SETTLE_MS 3000  // a button link we made keeps its quick set-up interval this long at least
 
 // The scan chain (scan, connect, scan again later) only goes on when one of its events comes back. If
 // one never does, nothing ever starts a scan again, and the button stops finding buttons. Put it right
@@ -1134,6 +1212,19 @@ static void phy_retry(void)
     }
 }
 
+// A link we made, set up: from the quick interval it was made with to the button links' own. Asked again if it didn't
+// take (each param_check).
+static void settle_params(conn_t *c)
+{
+    if (!c->used || !c->central || !c->up || s_stress || host_ms() - c->up_at < SETTLE_MS) return;
+    struct ble_gap_conn_desc d;
+    if (ble_gap_conn_find(c->h, &d) || d.conn_itvl >= BTN_ITVL_MIN) return;
+    struct ble_gap_upd_params u = {
+        .itvl_min = BTN_ITVL_MIN, .itvl_max = BTN_ITVL_MAX, .latency = BTN_LATENCY, .supervision_timeout = CONN_SUPERVISION};
+    int rc = ble_gap_update_params(c->h, &u);
+    if (rc && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "conn %d: settling its interval: %d", c->h, rc);
+}
+
 static void param_check(struct ble_npl_event *ev)
 {
     static uint32_t dropped_logged;
@@ -1146,6 +1237,7 @@ static void param_check(struct ble_npl_event *ev)
     phy_retry();
     for (int i = 0; i < MAX_CONN; i++) {
         conn_t *c = &s_conn[i];
+        settle_params(c);
         // Phone links only, once the phone has said so (a button's link keeps the button parameters).
         if (!c->used || c->kind != LINK_PHONE || c->param_tries >= PARAM_TRIES) continue;
         struct ble_gap_conn_desc d;
@@ -1393,7 +1485,7 @@ static void phy_policy(conn_t *c, int a, uint32_t now)
 // A phone transmits weaker than a button (and hears worse, likely), the RSSI here is of the phone, and a phone that
 // drops can only come back through a legacy advert in 1M range: so slower much sooner than a button link (at
 // once, while the link still works: a PHY change is agreed on the old PHY), and never S2 (it can't go to S8 later
-// without going through a worse PHY). Faster only after PHONE_UP_HOLD_MS of good RSSI and PHONE_MOVE_GAP_MS since
+// without going through a worse PHY). Faster only after PHONE_UP_HOLD_MS of good RSSI (HOLD_FIRST_MS for its first move) and PHONE_MOVE_GAP_MS since
 // the last move: browsers take PHY changes badly, and may not take one at all: it's asked again,
 // a slower move once PHY_REQ_WAIT_MS has passed with no outcome, a faster one after PHONE_MOVE_GAP_MS.
 // After PHONE_FAST_MAX_MS fast, Coded until the page asks again (a phone in a pocket, a page that never says it's
@@ -1430,7 +1522,7 @@ static void phone_policy(conn_t *c, int rx, uint32_t now)
         return;
     }
     if (!c->good_since) c->good_since = now | 1;
-    if (now - c->good_since < PHONE_UP_HOLD_MS) return;
+    if (now - c->good_since < (c->last_faster_at || c->last_slower_at ? PHONE_UP_HOLD_MS : HOLD_FIRST_MS)) return;
     if ((c->last_faster_at && now - c->last_faster_at < PHONE_MOVE_GAP_MS) ||
         (c->last_slower_at && now - c->last_slower_at < PHONE_MOVE_GAP_MS))
         return;
@@ -1627,6 +1719,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t h = ev->disconnect.conn.conn_handle;
         conn_t *c = conn_get(h);
+        if (s_ldr_conn == h) {
+            s_ldr_conn = -1;
+            update_ldr_gone();
+        }
         if (c) {
             if (c->phy == BLE_GAP_LE_PHY_CODED && c->s2 && ev->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO)) {
                 ESP_LOGW(TAG, "conn %d: lost on Coded S2: S8 with this node from now on", h);
@@ -1980,6 +2076,7 @@ void ble_set_slow(bool slow)
     if (slow == s_slow) return;
     s_slow = slow;
     restart_adverts();
+    if (!slow && s_mesh) ble_reach_again();
 }
 
 // ---- network transport, for mesh.c --------------------------------------------
@@ -2053,11 +2150,12 @@ void ble_set_mesh(bool on)
     // The adverts again, for the flag (want_mesh): advertise() alone only starts sets that aren't going, so until
     // 2026-12-30 the flag stayed as it was at the last restart of the adverts (power on or off, a restart).
     restart_adverts();
-    if (on) ble_coded_scan_now();  // (and look for the others at once)
+    if (on) ble_reach_again();  // (and look for the others at once)
 }
 void ble_reach_again(void)
 {
-    s_retry_clear = true;
+    s_retry_clear = s_grow_clear = true;
+    s_eager_at = host_ms() | 1;
     ble_coded_scan_now();
 }
 uint16_t ble_link_node_id(uint16_t conn)

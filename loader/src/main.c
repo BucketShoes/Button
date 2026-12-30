@@ -135,7 +135,8 @@ static void notify(void)
     ESP_LOGW(TAG, "a status didn't go out");
 }
 
-// What the page shows and checks: one value a line. (The last: it has the app's address.)
+// What the page shows and checks: one value a line. (The last two: it has the app's address; when
+// its app was built.)
 static int info_text(uint16_t conn, char *b, size_t max)
 {
     esp_app_desc_t d;
@@ -143,9 +144,9 @@ static int info_text(uint16_t conn, char *b, size_t max)
     lock();
     bool ok = s_st.app_ok;
     unlock();
-    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d\n1", BOARD_ENV, s_node, esp_app_get_description()->version,
+    int n = snprintf(b, max, "%s\n%04X\n%s\n%s\n%s\n%lu\n%u\n%d\n1\n%s %s", BOARD_ENV, s_node, esp_app_get_description()->version,
                      have && ok ? d.version : "-", !ok ? "none" : s_crashed ? "crashed" : "ok", (unsigned long)s_app->size,
-                     ble_att_mtu(conn), (int)esp_reset_reason());
+                     ble_att_mtu(conn), (int)esp_reset_reason(), have && ok ? d.date : "", have && ok ? d.time : "");
     return n < (int)max ? n : (int)max - 1;
 }
 

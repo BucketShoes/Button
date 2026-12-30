@@ -108,7 +108,11 @@ void ble_set_mesh(bool on);
 // Asked at each node's advert (mesh.c): 0 nothing, 1 connect to this node whatever its advert's flag, 2 connect to
 // every node, those whose advert has no "want mesh" flag first. id 0: is anything wanted at all (scans).
 void ble_set_reach_fn(int (*fn)(uint16_t id));
-void ble_reach_again(void);  // a new turn on: a scan at once, and nodes on hold after a failed try may be tried again
+// Turned on, or a new turn on to spread: scans one after another until the first connect, which needn't wait for the
+// growth's pace, and nodes on hold after a failed try may be tried again.
+void ble_reach_again(void);
+void ble_ldr_status(void);  // the loader's being written (update.h): how it stands, to the page doing it
+void ble_ldr_done(void);    // ... and it's over
 uint16_t ble_link_node_id(uint16_t conn);  // the node id a link's peer address gives (0: not connected)  // this node's place mode is mobile (links to it move onto Coded as S8, not S2)
 bool ble_link_report(uint16_t conn, uint8_t *out);
 void ble_link_peer(uint16_t conn, const uint8_t *in);

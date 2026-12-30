@@ -1354,7 +1354,10 @@ static void on_hello(link_t *l, const uint8_t *p, size_t n, uint32_t net_lo)  //
             if (s_turn_on_fn) s_turn_on_fn();  // (power on and the mesh setting on, now: so the link stays)
             // (Only a node this turned on tells others from the hello: one that was on hears of a recent action from
             // its links' events anyway, and hellos between nodes that are on would keep the spreading going.)
-            if ((p[3] & HELLO_SPREAD) && was_off) spread_from(mesh_net_ms64(), s_now + SPREAD_HELLO_MS);
+            if ((p[3] & HELLO_SPREAD) && was_off) {
+                spread_from(mesh_net_ms64(), s_now + SPREAD_HELLO_MS);
+                ble_reach_again();  // (its first connect at once)
+            }
         }
         if (links_dropped()) {
             ESP_LOGI(TAG, "conn %d: button %04X while %s, dropping", l->conn, id, s_off ? "off" : "the mesh is off");
