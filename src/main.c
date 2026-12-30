@@ -3798,6 +3798,7 @@ static void handle_op(const uint8_t *d, int n, uint32_t now)
         power_set(PWR_PEEK, now);
     switch (d[0]) {
     case OP_POWER_ON:
+        s_factory_off_at = 0;  // (a Shipping just before it, both come late together: this one is what's wanted)
         power_set(PWR_ON, now);
         break;
     case OP_MESH_ON:
