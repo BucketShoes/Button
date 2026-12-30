@@ -24,6 +24,8 @@ const map = (() => {
   // ORIGIN_KEEP_MS from when it was set, then worked out again on connecting to a button.
   const FIELDS = [{ name: "the field", lat: -33.722, lon: 150.894 }];
   const ORIGIN_STEP = 0.002, FIELD_KM = 5, ORIGIN_KEEP_MS = 4 * 3600e3;
+  const FAR_KM = 2;  // nodes further than this from the phone that's connected to one: the origin is wrong (Bluetooth doesn't reach)
+  const MIN_SCALE = 0.0005;  // pixels per metre: a phone's width is 750 km
   const XY = 4;  // place flags: the position is cm from the origin (PLACE_XY, src/ftm.h)
   const TILE = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
   const KIND_COL = ["#999", "#e33", "#fff", "#4af", "#4af", "#4af", "#4af", "#bbb"];
@@ -120,12 +122,25 @@ const map = (() => {
   // lines fall), or the phone's own grid point with no nodes placed.
   const snap = v => Math.round(v / ORIGIN_STEP) * ORIGIN_STEP;
   const kmBetween = (a, b) => Math.hypot((a.lat - b.lat) * 111.32, (a.lon - b.lon) * 111.32 * Math.cos(a.lat * Math.PI / 180));
+  // The places of the nodes that are here now (none of those placed: of any), and their middle.
+  function placed(pl) {
+    const all = [...pl].filter(([, p]) => p.pos), here = all.filter(([id]) => { const b = buttons.get(id); return b && b.live(); });
+    return (here.length ? here : all).map(([, p]) => p.pos);
+  }
+  const middle = ps => ps.length ? { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length } : { x: 0, y: 0 };
+  // The phone has come a long way since the origin was set (it's kept for hours).
+  function originFar(pl) {
+    if (!me || !origin || drag) return false;
+    const c = middle(placed(pl)), ll = toLL(c.x, c.y);
+    if (kmBetween(me, ll) < FAR_KM) return false;
+    const o = originFor(me, pl);
+    return Math.abs(o.lat - origin.lat) > 1e-6 || Math.abs(o.lon - origin.lon) > 1e-6;
+  }
   function originFor(phone, pl) {
     if (!phone) return { ...FIELDS[0], how: "field (no location)" };
     const f = FIELDS.find(x => kmBetween(phone, x) < FIELD_KM);
     if (f) return { lat: f.lat, lon: f.lon, how: f.name };
-    const ps = [...pl.values()].filter(p => p.pos).map(p => p.pos);
-    const c = ps.length ? { x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length } : { x: 0, y: 0 };
+    const ps = placed(pl), c = middle(ps);
     const lat = phone.lat - c.y / M_PER_DEG, lon = phone.lon - c.x / (M_PER_DEG * Math.cos(phone.lat * Math.PI / 180));
     return { lat: +snap(lat).toFixed(3), lon: +snap(lon).toFixed(3), how: ps.length ? "from your location and the nodes" : "from your location" };
   }
@@ -142,7 +157,9 @@ const map = (() => {
     const up = typeof net !== "undefined" && net.up().length > 0;
     if (!up) { connectedAt = 0; return; }
     if (!connectedAt) connectedAt = performance.now();
-    if (originBusy || (origin && Date.now() - origin.at < ORIGIN_KEEP_MS)) return;
+    if (originBusy) return;
+    if (originFar(pl)) return setOrigin(originFor(me, pl));
+    if (origin && Date.now() - origin.at < ORIGIN_KEEP_MS) return;
     if (![...pl.values()].some(p => p.pos) && performance.now() - connectedAt < 10000) return;
     originBusy = true;
     const done = phone => { originBusy = false; setOrigin(originFor(phone, places())); };
@@ -696,8 +713,14 @@ const map = (() => {
   let W = 300, H = 300;
   const sx = x => (x - view.cx) * view.scale + W / 2, sy = y => (view.cy - y) * view.scale + H / 2;
   const mx = px => (px - W / 2) / view.scale + view.cx, my = py => view.cy - (py - H / 2) / view.scale;
+  // The nodes that are here now (none: all there are), and this phone if it's near them.
   function fit(ids) {
-    const ps = ids.map(id => pos.get(id)).filter(Boolean);
+    const live = ids.filter(id => { const b = buttons.get(id); return b && b.live() && pos.has(id); });
+    const ps = (live.length ? live : ids).map(id => pos.get(id)).filter(Boolean);
+    if (me) {
+      const m = toXY(me.lat, me.lon), c = middle(ps);
+      if (!ps.length || Math.hypot(m.x - c.x, m.y - c.y) < 500) ps.push(m);
+    }
     if (!ps.length) return;
     const xs = ps.map(p => p.x), ys = ps.map(p => p.y);
     view.cx = (Math.min(...xs) + Math.max(...xs)) / 2;
@@ -777,12 +800,13 @@ const map = (() => {
     checkOrigin(pl);
     const ids = nodes(pl), es = edges(ids, pl);
     solve(ids, pl, es);
+    fillPick(ids);
     if (view.fit) fit(ids);
     const name = id => { const b = buttons.get(id); return b ? b.label() : hex4(id); };
     let out = tiles();
     // Scale bar: 10, 20, 50 or 100 m, whichever is about 80 px.
-    const bar = [5, 10, 20, 50, 100, 200, 500].find(m => m * view.scale > 60) || 500;
-    out += `<g class="mbar"><line x1="10" y1="${H - 12}" x2="${10 + bar * view.scale}" y2="${H - 12}"/><text x="10" y="${H - 18}">${bar} m</text></g>`;
+    const bar = [5, 10, 20, 50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5].find(m => m * view.scale > 60) || 2e5;
+    out += `<g class="mbar"><line x1="10" y1="${H - 12}" x2="${10 + bar * view.scale}" y2="${H - 12}"/><text x="10" y="${H - 18}">${bar < 1000 ? `${bar} m` : `${bar / 1000} km`}</text></g>`;
     let labels = "";  // (over the devices, under the nodes)
     for (const l of links(ids, es, name)) {
       const a = pos.get(l.i), b = pos.get(l.j), x1 = sx(a.x), y1 = sy(a.y), x2 = sx(b.x), y2 = sy(b.y);
@@ -964,6 +988,43 @@ const map = (() => {
     return (2 * n + 1) * slot;
   }
 
+  // The nodes that are here now, moved to where this phone is: as they lie to each other, or in a ring round it when
+  // that's no use (old places far apart). Locked ones stay locked, at the new place.
+  async function bringHere() {
+    let c;
+    try { c = await askLocation(); } catch (e) { return alert("No location: " + e.message); }
+    const pl = places(), ids = nodes(pl).filter(id => { const b = buttons.get(id); return b && b.live(); });
+    if (!ids.length) return alert("No nodes heard now. Connect to one first.");
+    if (!confirm(`Put ${ids.length === 1 ? "the node" : `all ${ids.length} nodes`} heard now around where you are, on every node's own record too?`)) return;
+    if (!origin) setOrigin(originFor({ lat: c.latitude, lon: c.longitude }, new Map()));
+    const m = toXY(c.latitude, c.longitude), at = new Map(ids.map(id => [id, pos.get(id) || (pl.get(id) || {}).pos || null]));
+    const mid = middle([...at.values()].filter(Boolean));
+    const ring = [...at.values()].some(p => !p || Math.hypot(p.x - mid.x, p.y - mid.y) > 500);
+    ids.forEach((id, k) => {
+      const a = 2 * Math.PI * k / ids.length, p = at.get(id);
+      const q = ring ? { x: m.x + 10 * Math.sin(a), y: m.y + 10 * Math.cos(a) } : { x: p.x - mid.x + m.x, y: p.y - mid.y + m.y };
+      pos.set(id, q); sol.set(id, { ...q });
+      heldAt.set(id, { ...q, until: performance.now() + 60000 });
+      setPlace(id, (pl.get(id) || {}).mode || PLACE_FREE, q);
+    });
+    view.fit = true;
+    render();
+  }
+  async function showMe() {
+    if (!me) try { await askLocation(); } catch (e) { return alert("No location: " + e.message); }
+    const p = toXY(me.lat, me.lon);
+    view = { ...view, cx: p.x, cy: p.y, scale: Math.max(view.scale, 1), fit: false };
+    render();
+  }
+  // Every node on the map by name, to select one that can't be tapped.
+  function fillPick(ids) {
+    const e = el("map-node"), opts = ids.map(id => { const b = buttons.get(id); return [id, (b ? b.label() : hex4(id)) + (b && b.live() ? "" : " (not heard)")]; });
+    const key = JSON.stringify(opts);
+    if (e.dataset.key !== key) { e.dataset.key = key; e.replaceChildren(new Option("Select a node…", ""), ...opts.map(([id, n]) => new Option(n, id))); }
+    const v = sel === null ? "" : String(sel);
+    if (e.value !== v && document.activeElement !== e) e.value = v;
+  }
+
   // ---- pointer: pan, pinch, drag a node ----------------------------------------------------------------
   const ptrs = new Map();
   let drag = null;  // {id, moved} or {pan}
@@ -981,7 +1042,7 @@ const map = (() => {
     if (!ptrs.has(e.pointerId) || !drag) return;
     const p = local(e);
     ptrs.set(e.pointerId, p);
-    if (drag.pinch && ptrs.size === 2) { view.scale = Math.max(0.05, Math.min(200, drag.scale * dist() / drag.d)); view.fit = false; render(); return; }
+    if (drag.pinch && ptrs.size === 2) { view.scale = Math.max(MIN_SCALE, Math.min(200, drag.scale * dist() / drag.d)); view.fit = false; render(); return; }
     if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 10) drag.moved = true;  // (less: a tap, which wobbles)
     if (!drag.moved) return;
     if (drag.pan) { view.cx = drag.cx - (p.x - drag.start.x) / view.scale; view.cy = drag.cy + (p.y - drag.start.y) / view.scale; view.fit = false; render(); }
@@ -1013,7 +1074,7 @@ const map = (() => {
   function wheel(e) {
     e.preventDefault();
     const p = local(e), x = mx(p.x), y = my(p.y);
-    view.scale = Math.max(0.05, Math.min(200, view.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    view.scale = Math.max(MIN_SCALE, Math.min(200, view.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
     view.cx = x - (p.x - W / 2) / view.scale; view.cy = y + (p.y - H / 2) / view.scale;
     view.fit = false;
     render();
@@ -1029,6 +1090,15 @@ const map = (() => {
     el("map-sel").addEventListener("click", e => { const b = e.target.closest("button[data-place]"); if (b) onSelAction(b.dataset.place); });
     el("map-sat").addEventListener("click", toggleSat);
     el("map-fit").addEventListener("click", () => { view.fit = true; render(); });
+    el("map-me").addEventListener("click", showMe);
+    el("map-bring").addEventListener("click", bringHere);
+    el("map-node").addEventListener("change", () => {
+      const v = el("map-node").value, p = v && pos.get(+v);
+      sel = v ? +v : null; selDev = null;
+      if (p) view = { ...view, cx: p.x, cy: p.y, fit: false };
+      el("map-node").blur();
+      render();
+    });
     el("map-rot").addEventListener("click", () => transform((x, y) => { const a = Math.PI / 12; return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) }; }));
     el("map-flip").addEventListener("click", () => transform((x, y) => ({ x: -x, y })));
     el("map-save").addEventListener("click", saveLayout);
