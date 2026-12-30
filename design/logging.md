@@ -65,7 +65,10 @@ Every frame the page receives, from any link, with the wall-clock time and the l
 until cleared (on by default; Logs section). "Save recording" makes one file, of the last few hours or all of it, gzipped: `PAGEREC1`, then per frame f64 ms,
 u16 node, u16 length, the frame. It covers only what reaches the page while it's connected, but includes the
 timeline as it arrived. At the end, as JSON in frames of
-type 255: the timeline's events of that time, the nodes' latest settings and places, and the browser's map settings.
+type 255: the timeline's events of that time, the nodes' latest settings and places, the browser's map settings, and the
+notes. "With my position": where the phone is and faces, once a second while it changes, as frames of type 254 (u8 1,
+u8 254, i32 x and i32 y in cm east and north of the map's origin, u16 accuracy in 0.1 m, i16 heading in 0.1 degrees from
+north or -1, u16 a number for the origin). The origin itself isn't in the file; with none set, no position is recorded.
 
 ## Later
 

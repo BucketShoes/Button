@@ -32,7 +32,24 @@
   #nav button.nn.held { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   #nav button.nn.own { color: #111; }
   #nav button.nn.off { opacity: .45; }
-  #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; margin-left: auto; }
+  #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; }
+  .clk { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  #notes-b { padding: 5px; line-height: 0; }
+  #notes-b svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+  #notes-b.has { color: var(--accent); }
+  dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; width: min(560px, 94vw); max-height: 86vh; }
+  dialog::backdrop { background: #000a; }
+  dialog h2 { font-size: 17px; margin: 0; }
+  .nt-list { max-height: 50vh; overflow-y: auto; }
+  .nt > button { display: flex; gap: 10px; width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--line); border-radius: 0; padding: 9px 2px; }
+  .nt .tl-t { flex: none; }
+  .nt .nt-x { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .nt.open { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .nt textarea { width: 100%; font: inherit; color: var(--text); background: #2d2738; border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-top: 4px; }
+  .nt-new { min-width: 0; }
+  .tl-svg .tl-note { cursor: pointer; }
+  .tl-svg .tl-note path { fill: var(--accent); stroke: #000; stroke-width: .8; }
+  .tl-svg .tl-note rect { fill: transparent; }
   main { max-width: 760px; margin: 0 auto; padding: 12px 16px 24px; }
   button, select, input { font: inherit; color: var(--text); background: #2d2738; border: 1px solid var(--line);
            border-radius: 8px; padding: 8px 10px; }
@@ -58,12 +75,22 @@
   /* Connected to this page: a Bluetooth mark, filled for the active link, an outline for a passive one, amber while reconnecting. */
   .lkb { flex: none; width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--ok); color: var(--ok); }
   .lkb.act { background: var(--ok); color: #111; }
+  .lkb.none { border-color: var(--line); color: var(--line); }
   .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
-  .lkb[hidden] { display: none; }
+  /* How this page hears it, and its mode: small line icons (IC). */
+  .ic { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+  .ic .f { fill: currentColor; stroke: none; }
+  .ic.good { color: var(--ok); }
+  .ic.warn { color: var(--warn); }
+  .ic.bad { color: var(--bad); }
+  .ics { display: inline-flex; gap: 4px; align-items: center; flex: none; }
+  .ovr .ics { display: flex; margin: 2px 0; }
+  .ovr .lkb, .ovr .ic { width: 16px; height: 16px; }
+  .ovr .lkb { border-radius: 5px; }
+  .ic-key { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; font-size: 13px; }
+  .ic-key b { grid-column: 1 / -1; margin-top: 4px; }
   .lkb svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linejoin: round; }
   .card h2 { font-size: 17px; margin: 0; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); display: inline-block; }
-  .dot.ok { background: var(--ok); }
   .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; vertical-align: -1px; border: 1px solid #0006; }
   .swatch.ln-c { width: 22px; height: 22px; vertical-align: -5px; }  /* a line's colours: big enough to see both */
   .tl-list { max-height: 60vh; overflow-y: auto; font-size: 13px; }
@@ -225,7 +252,7 @@
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
   footer a, .note a { color: var(--accent); }
-  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
+  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } .clk { flex-direction: column; align-items: flex-end; gap: 3px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
 </style>
 </head>
 <body>
@@ -236,8 +263,18 @@
     <button data-to="tl-d" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></button>
     <span id="nav-nodes"></span>
   </nav>
-  <div id="wall" title="Wall clock">--:--:--</div>
+  <div class="clk">
+    <button id="notes-b" title="Notes" aria-label="Notes"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19z"/><path d="M14 6l4 4"/></svg></button>
+    <div id="wall" title="Wall clock">--:--:--</div>
+  </div>
 </header>
+<dialog id="notes">
+  <div class="row"><h2 class="grow">Notes</h2><button class="nt-close" aria-label="Close">✕</button></div>
+  <form class="row"><input class="nt-new grow" placeholder="Add a note…" aria-label="New note" autocomplete="off"><button class="primary">Add</button></form>
+  <div class="nt-list"></div>
+  <p class="note">Each is stamped with the moment you began typing it. Tap one to change it. Kept in this browser, marked on the
+    timeline, and saved with its Export and with the recording.</p>
+</dialog>
 <main>
   <div id="unsupported">
     Your browser can't use Bluetooth. For Android use Chrome; For iPhone/iPad use Bluefy; For macOS or Windows use Chrome or Edge.
@@ -261,6 +298,10 @@
     <div class="ov" id="ov">
       <div></div><div class="th" id="th0">Team 1</div><div class="th" id="th1">Team 2</div>
     </div>
+    <details id="ic-d">
+      <summary>What the icons mean</summary>
+      <div id="ic-key" class="ic-key"></div>
+    </details>
     <details id="all-d">
       <summary>Global actions <span id="all-count"></span></summary>
       <div class="row">
@@ -394,6 +435,7 @@
         <summary>Logs</summary>
         <div class="row">
           <label title="Keeps every frame this page receives (events, devices heard, ranges), as it comes, in this browser until cleared: to replay and tune from later"><input type="checkbox" id="rec-on"> Record what this page receives</label>
+          <label title="Where this phone is on the map and which way it faces, once a second while connected, into the recording: metres from the map's origin, not where that is on the earth. Uses the phone's location, once it's allowed"><input type="checkbox" id="rec-pos"> with my position</label>
           <span id="rec-size" class="note"></span>
         </div>
         <div class="row">
@@ -465,9 +507,8 @@
 <template id="card-tpl">
   <section class="card">
     <div class="row head">
-      <span class="dot"></span>
       <h2 class="name grow">Button</h2>
-      <span class="lkb" role="img" hidden><svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg></span>
+      <span class="ics"></span>
       <span class="lineb muted"></span>
       <span class="batt muted"></span>
     </div>
@@ -1464,7 +1505,7 @@ const timeline = {
       ev[o] = l.map(e => [e.t, e.type, [...e.d].map(b => b.toString(16).padStart(2, "0")).join("")]);
       n += l.length;
     }
-    const blob = new Blob([JSON.stringify({ format: "capture-buttons-timeline", version: 1, exported: new Date().toISOString(), ev })],
+    const blob = new Blob([JSON.stringify({ format: "capture-buttons-timeline", version: 1, exported: new Date().toISOString(), ev, notes: notes.list() })],
       { type: "application/json" });
     const a = document.createElement("a"), t = new Date();
     a.href = URL.createObjectURL(blob);
@@ -1493,6 +1534,7 @@ const timeline = {
       this.unsaved.add(o);
       if (all.some(e => this.isAdminEv(e))) this.admins.add(o);
     }
+    added += notes.merge(j.notes);
     this.saveSoon();
     this.changed();
     return added;
@@ -2103,6 +2145,34 @@ class Link {
   }
 }
 
+// ---- a node's icons: [what it means, class, drawing in a 24 x 24 box] ---------------------------
+const LINKED = '<circle class="f" cx="5" cy="18" r="3"/><circle class="f" cx="19" cy="18" r="3"/><circle class="f" cx="12" cy="5" r="3"/>';
+const SUN = r => `<circle cx="12" cy="12" r="${r}"/>`, SCREEN = '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 21h6"/>';
+const IC = {
+  // this page's connection to it (the Bluetooth mark)
+  none: ["You aren't connected to it", "lkb none"],
+  gone: ["Your connection to it is lost: reconnecting", "lkb gone"],
+  pass: ["You're connected to it, passive: ready to take over (make it the active one at the top)", "lkb"],
+  act: ["You're connected to it, active: everything comes in through this node", "lkb act"],
+  // how this page hears it
+  direct: ["Heard directly, over your connection to it", "ic good", '<circle class="f" cx="5" cy="12" r="3"/><circle class="f" cx="19" cy="12" r="3"/><path d="M8 12h8"/>'],
+  mesh: ["Heard through the mesh", "ic good", LINKED + '<path d="M10.6 7.6L6.4 15.4M13.4 7.6l4.2 7.8M8 18h8"/>'],
+  lost: ["Not heard: what's shown is from when it last was", "ic bad", LINKED + '<path d="M3 3l18 18"/>'],
+  nocon: ["You aren't connected to any node", "ic", '<path d="M6 6l12 12M18 6L6 18"/>'],
+  alone: ["Its mesh setting is off: it makes no links to other nodes", "ic warn", '<circle class="f" cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9" stroke-dasharray="3 3.3"/>'],
+  // its mode, as last heard
+  on: ["On", "ic", SUN(4) + '<path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>'],
+  half: ["On, half the LEDs (idle)", "ic", SUN(8) + '<path class="f" d="M12 4a8 8 0 0 0 0 16z"/>'],
+  dim: ["On, dimmed (idle)", "ic", SUN(4) + '<path d="M12 4v.1M12 20v.1M4 12h.1M20 12h.1M6.3 6.3h.1M17.7 17.7h.1M17.7 6.3h.1M6.3 17.7h.1"/>'],
+  peek: ["Awake for a moment (peek)", "ic", '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>' + SUN(3)],
+  auto: ["Auto-off: its screen and lights are off, still in the game", "ic", SCREEN + '<path d="M3 3l18 18"/>'],
+  off: ["Off", "ic", '<path d="M12 3v9M6.5 6.5a8 8 0 1 0 11 0"/>'],
+};
+const BT_MARK = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>';
+const icon = k => { const [t, c, d] = IC[k]; return d ? `<svg class="${c}" viewBox="0 0 24 24" role="img" aria-label="${t}"><title>${t}</title>${d}</svg>` : `<span class="${c}" role="img" title="${t}" aria-label="${t}">${BT_MARK}</span>`; };
+document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "none"]], ["How you hear it", ["direct", "mesh", "lost", "nocon", "alone"]],
+  ["Its mode, as last heard", ["on", "half", "dim", "auto", "off", "peek"]]].map(([h, ks]) => `<b>${h}</b>` + ks.map(k => `${icon(k)}<span>${IC[k][0]}</span>`).join("")).join("");
+
 // ---- one button in the network ------------------------------------------------------
 class Btn {
   constructor(id) {
@@ -2117,7 +2187,7 @@ class Btn {
     // Overview row: name and battery, then one box per team.
     this.row = document.createElement("div");
     this.row.className = "ovr";
-    this.row.innerHTML = `<div class="nm"><div class="n"></div><div class="b"></div></div>` +
+    this.row.innerHTML = `<div class="nm"><div class="n"></div><div class="ics"></div><div class="b"></div></div>` +
       [0, 1].map(t => `<div class="tb" data-team="${t}"><span class="tv"></span><span class="pie"></span></div>`).join("");
     const show = () => {
       $(this.el, "details").open = false;
@@ -2389,10 +2459,8 @@ class Btn {
     const r = this.row, s = this.state, c = this.cfg, live = !!(this.live() && c);
     $(r, ".n").textContent = this.label();
     const b = $(r, ".b");
-    b.textContent = !net.up().length ? "not connected" : !s || !c ? "waiting…" : !live ? (this.link() ? "direct link, not in the network" : "not heard from")
-      : s.power === 2 ? "off" + (s.usb ? " ⚡" : "") + (s.battMv ? ` ${s.batt}%` : "")
-      : s.power === 3 ? "auto-off" + (s.usb ? " ⚡" : "") + (s.battMv ? ` ${s.batt}%` : "") + (s.gamePaused ? " ⏸" : "")
-      : (s.usb ? "⚡" : "") + battIcon(s) + `${s.batt}%` + (s.power === 1 ? " peek" : "") + (s.gamePaused ? " ⏸" : "");
+    this.icons($(r, ".ics"));
+    b.textContent = !s || !c ? "waiting…" : (s.usb ? "⚡" : "") + (s.battMv ? `${battIcon(s)}${s.batt}%` : "") + (s.gamePaused ? " ⏸" : "");
     b.classList.toggle("low", live && s.battLow);
     r.classList.toggle("dim", !live);  // faded means out of date, nothing else
     [0, 1].forEach(t => {
@@ -2426,6 +2494,19 @@ class Btn {
     });
   }
 
+  // Its icons: this page's connection to it, how this page hears it, and its mode (as last heard).
+  icons(e) {
+    const lk = this.link(), s = this.state, c = this.cfg, act = lk && lk === net.active;
+    const mine = !lk ? "none" : !lk.up ? "gone" : act ? "act" : "pass";
+    const heard = !net.up().length ? "nocon" : !this.live() ? "lost" : act ? "direct" : "mesh";
+    const mode = !s ? "" : s.power === 2 ? "off" : s.power === 3 ? "auto" : s.power === 1 ? "peek" : s.dimmed ? "dim" : s.sparse ? "half" : "on";
+    const alone = c && c.noMesh && !(this.line && this.line.id) ? "alone" : "";
+    const key = [mine, heard, mode, alone].join();
+    if (e.dataset.key === key) return;
+    e.dataset.key = key;
+    e.innerHTML = icon(mine) + icon(heard) + (alone && icon(alone)) + (mode && icon(mode));
+  }
+
   // Its name in a few letters, for the top bar: the id at the end of a default name, else the start of it, with any
   // number it ends in (Tower 1, Tower 2).
   shortName() {
@@ -2455,16 +2536,9 @@ class Btn {
     this.renderRow();
     const live = this.live();
     this.renderNav(live);
-    $(e, ".dot").classList.toggle("ok", live);
     e.classList.toggle("off", !live);
-    const lk = this.link(), lkb = $(e, ".lkb"), act = lk && lk === net.active;
-    lkb.hidden = !lk;
-    if (lk) {
-      lkb.className = "lkb" + (!lk.up ? " gone" : act ? " act" : "");
-      lkb.title = !lk.up ? "Connected, reconnecting…" : act ? "Connected, active: this page's link to the network, everything comes in through this node" : "Connected, passive: ready to take over (make it the active one at the top)";
-      lkb.setAttribute("aria-label", lkb.title);
-    }
-    e.classList.toggle("linked", !!lk);
+    this.icons($(e, ".ics"));
+    e.classList.toggle("linked", !!this.link());
     $(e, ".net").textContent = this.netText();
     const l = this.link();
     $(e, '[data-op="disconnect"]').disabled = !l;
@@ -2896,6 +2970,7 @@ if (new URLSearchParams(location.search).has("demo")) {  // simulated buttons, s
 }
 </script>
 <!-- A new page file is also listed in sw.js (FILES), for the offline copy. -->
+<script src="notes.js"></script>
 <script src="timeline.js"></script>
 <script src="battery.js"></script>
 <script>

@@ -68,6 +68,9 @@ This covers admin one-to-many control and game state. Player tracking comes at t
     advert said. A node getting that hello powers on, turns its mesh setting on and keeps the link; if it was off, it
     spreads it the same way for 30 s of local time. When the event itself arrives it acts on it as normal (and
     spreads for what's left of its 2 min).
+  - The first connect comes at once: a node just turned on (power, mesh, or by such a hello), or given a new command to
+    turn others on, scans without a pause for up to 12 s until it has one to try, and that one doesn't wait for the
+    growth's pace. The next ones do.
   - Meanwhile it runs its mesh scans every 3 s, as a node with no links does: a node that's off has only a legacy
     advert every 2–2.5 s to hear. A new command scans at once, and nodes on hold after a failed try may be tried
     again.
@@ -81,6 +84,10 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   - Links grow one at a time: an outgoing connect waits a random 7–16 s after the last attempt (none while the
     node has no link to another node). The newest link has usually reached 2M and brought most of what was missing
     by then, so later links repeat little of it: catch-up needs no choosing of a source, and no mute.
+  - A node with no link scans every 3 s for as long as it has none, and for 3 min after its first; then every 15 s, or
+    by the radio schedule.
+  - A link is made with a 30–50 ms interval, for the exchanges before the hellos (at the usual one they took 2–3 s), and
+    goes to the usual 225–275 ms 3–8 s later.
   - With the device scan off, every other mesh scan is on 1M, for the legacy adverts (each button's phase is
     random); with it on, that scan hears them anyway and every mesh scan stays on Coded.
 - **Link PHY and TX power, automatic** (`link_tick` in `src/ble.c`; the comment there has the thresholds):

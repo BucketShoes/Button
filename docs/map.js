@@ -867,9 +867,9 @@ const map = (() => {
       navigator.geolocation.getCurrentPosition(p => ok(p.coords), e => no(e), { enableHighAccuracy: true, timeout: 20000 });
     });
   }
-  // A location fix: this phone's dot (it only ever stays in this page).
+  // A location fix: this phone's dot (it only ever stays in this page, and in the recording as metres from the origin).
   function onFix(c) {
-    me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy };
+    me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, at: Date.now() };
     if (c.heading !== null && c.heading !== undefined && !isNaN(c.heading) && c.speed > 1 && !compass) heading = c.heading;
   }
   // Following the location while the map is open (and the browser allows it).
@@ -877,6 +877,19 @@ const map = (() => {
     if (!navigator.geolocation) return;
     if (on && watchId === null) watchId = navigator.geolocation.watchPosition(p => { onFix(p.coords); render(); }, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
     else if (!on && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  }
+  // Followed while the map is open, and while what the page receives is being recorded (Logs), with a node connected.
+  let recPos = ls("recPos", true), wrote = null;
+  const wanted = () => perm === "granted" && (el("map-d").open || (recPos && typeof rec !== "undefined" && rec.on() && net.up().length > 0));
+  // Once a second: each new fix, and each turn of 5 degrees or more, into the recording.
+  function record() {
+    watch(wanted());
+    if (!origin) return;  // (from a field's own point instead, it would say where on the earth)
+    if (!recPos || !me || watchId === null || Date.now() - me.at > 30000) return;
+    const turned = heading !== null && (!wrote || wrote.h === null || Math.abs((heading - wrote.h + 540) % 360 - 180) >= 5);
+    if (wrote && wrote.at === me.at && !turned) return;
+    wrote = { at: me.at, h: heading };
+    rec.where({ ...toXY(me.lat, me.lon), acc: me.acc, heading, origin: Math.floor(origin.at / 1000) & 0xffff });
   }
   // Which way the phone faces: Chrome on Android gives an absolute (north-referenced) orientation without asking;
   // Safari gives webkitCompassHeading after asking, which needs a tap (asked along with the location).
@@ -898,7 +911,8 @@ const map = (() => {
     askCompass();
     const c = await gps();
     onFix(c);
-    watch(el("map-d").open);
+    perm = "granted";
+    watch(wanted());
     return c;
   }
   async function onSelAction(what) {
@@ -930,7 +944,7 @@ const map = (() => {
   function checkPerm() {
     if (!navigator.permissions || !navigator.permissions.query) return;
     navigator.permissions.query({ name: "geolocation" }).then(st => {
-      const apply = () => { perm = st.state; watch(perm === "granted" && el("map-d").open); render(); };
+      const apply = () => { perm = st.state; watch(wanted()); render(); };
       st.onchange = apply;
       apply();
     }).catch(() => {});
@@ -1047,7 +1061,15 @@ const map = (() => {
     const off = el("map-offset");
     off.value = offsetM;
     off.addEventListener("change", () => { offsetM = +off.value || 0; lsSet("mapOffset", offsetM); render(); });
-    el("map-d").addEventListener("toggle", () => { view.fit = true; watch(perm === "granted" && el("map-d").open); render(); });
+    el("map-d").addEventListener("toggle", () => { view.fit = true; watch(wanted()); render(); });
+    const rp = el("rec-pos");
+    rp.checked = recPos;
+    rp.addEventListener("change", () => {
+      lsSet("recPos", recPos = rp.checked);
+      if (recPos && perm !== "granted") askLocation().catch(e => alert("No location: " + e.message));
+      else watch(wanted());
+    });
+    setInterval(record, 1000);
     addEventListener("deviceorientationabsolute", onOrient);
     checkPerm();
     setInterval(render, 200);  // (5 a second: devices ease between places)

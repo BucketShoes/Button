@@ -179,3 +179,9 @@ items replaced.
   its mode.
 - **Line lockouts are game time:** they count the time the button has been owned by its owner while running, like a
   clock, so they hold while it's stopped or game-paused, and a rewind sets them as it sets the clocks.
+
+## Notes (docs/notes.js)
+
+Free text at a moment, from the pencil by the clock: stamped when typing began, and when last changed. They're the
+page's, not events: kept in the browser, drawn as pencils on the timeline (by wall-clock time), saved with its Export and
+with the recording, and merged by Import (the later version of each). Clearing the timeline leaves them.

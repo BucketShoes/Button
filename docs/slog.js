@@ -361,6 +361,23 @@ const rec = (() => {
     pend.push(e);
     bytes += e.length;
   }
+  // Where this phone is and faces (map.js), as a frame of type 254, which the replay skips: u8 1, u8 254, i32 x, i32 y
+  // (cm east and north of the map's origin: not where that is on the earth), u16 accuracy (0.1 m), i16 heading (0.1
+  // degrees from north, -1: not known), u16 which origin (it changes with the map's).
+  function where(p) {
+    if (!on || !p) return;
+    const e = new Uint8Array(12 + 16), v = new DataView(e.buffer);
+    v.setFloat64(0, Date.now(), true);
+    v.setUint16(10, 16, true);
+    e[12] = 1; e[13] = 254;
+    v.setInt32(14, Math.round(p.x * 100), true);
+    v.setInt32(18, Math.round(p.y * 100), true);
+    v.setUint16(22, Math.min(65535, Math.round(p.acc * 10)), true);
+    v.setInt16(24, p.heading === null ? -1 : Math.round(p.heading * 10) % 3600, true);
+    v.setUint16(26, p.origin, true);
+    pend.push(e);
+    bytes += e.length;
+  }
   async function flush() {
     if (!pend.length) return;
     const n = pend.reduce((a, e) => a + e.length, 0), chunk = new Uint8Array(n);
@@ -409,7 +426,7 @@ const rec = (() => {
   // and place (they can be older), this browser's map settings (not the map's origin: it's a place on the earth), and
   // which version of the page is in its cache.
   async function extras(hours) {
-    const st = { saved: Date.now(), hours, map: {}, caches: [], events: {} };
+    const st = { saved: Date.now(), hours, map: {}, caches: [], events: {}, notes: notes.list().filter(n => !hours || Math.max(n.t, n.u) >= Date.now() - hours * 3600e3) };
     for (const k of ["locateSet", "trackerLevels", "mapOffset"]) try { st.map[k] = JSON.parse(localStorage.getItem(k)); } catch {}
     try { st.caches = await caches.keys(); } catch {}
     const end = timeline.newestAll(), hex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
@@ -470,5 +487,5 @@ const rec = (() => {
     setInterval(() => { if (document.getElementById("logs-d").open) show(); }, 10000);
   }
   init();
-  return { add, flush, saveFile };
+  return { add, flush, saveFile, where, on: () => on };
 })();

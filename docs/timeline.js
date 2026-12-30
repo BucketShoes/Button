@@ -220,6 +220,15 @@
       }
     });
 
+    // Notes (notes.js), by their wall-clock time: a pencil on the axis, tapped to open it.
+    for (const n of notes.list()) {
+      const p = B.nowPos - (Date.now() - n.t);
+      if (p < view.t0 || p > view.t1) continue;
+      const px = x(p), tip = escHtml(n.text.split("\n")[0].slice(0, 80));
+      out.push(`<g class="tl-note" data-note="${escHtml(n.id)}"><title>${tip}</title><line x1="${px}" y1="${AXIS}" x2="${px}" y2="${H}" stroke="var(--accent)" stroke-dasharray="1 4"/>
+        <rect x="${px - 11}" y="${AXIS - 8}" width="22" height="24"/><path d="M${px} ${AXIS + 9}l1.5-4.5 6-6 3 3-6 6z"/></g>`);
+    }
+
     // The moment picked.
     if (view.cursor !== null) out.push(`<line x1="${x(view.cursor)}" y1="${AXIS - 4}" x2="${x(view.cursor)}" y2="${H}" class="tl-cur"/>`);
 
@@ -345,6 +354,8 @@
       view.more = setTimeout(() => { view.more = 0; render(); }, 50);
   });
   svg.addEventListener("click", e => {
+    const n = e.target.closest("[data-note]");
+    if (n) return notes.open(n.dataset.note);
     const r = svg.getBoundingClientRect();
     view.cursor = view.t0 + (e.clientX - r.left) / view.scale;
     render();
