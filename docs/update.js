@@ -132,17 +132,24 @@ function showFile() {
     .flatMap(kv => ["dt", "dd"].map((t, i) => { const e = document.createElement(t); e.textContent = kv[i]; return e; })));
   $("file-info").hidden = !file && !ldrFile && !clip;
 }
-const GET = ["slog", "tline", "crash", "dump"];  // (steps too, in this order)
+const GET = ["slog", "tline", "crash", "rtc", "dump"];  // (steps too, in this order)
 const wants = () => GET.filter(k => $("get").querySelector(`[value=${k}]`).checked);
 const chosen = () => !!(file || ldrFile || clip || wants().length);
-$("get").addEventListener("change", () => { for (const n of nodes) if (!n.running) n.fresh(); render(); });
+let picked = false;  // (what to download was ticked by hand: as it comes, it isn't enough to restart a node by itself, see add)
+$("get").addEventListener("click", e => {
+  const b = e.target.closest("[data-get]");
+  if (!b) return;
+  for (const k of GET) $("get").querySelector(`[value=${k}]`).checked = b.dataset.get.split(" ").includes(k);
+  b.dispatchEvent(new Event("change", { bubbles: true }));
+});
+$("get").addEventListener("change", () => { picked = true; for (const n of nodes) if (!n.running) n.fresh(); render(); });
 
 // ---- a node ------------------------------------------------------------------------
 
 // What a node goes through: looked at, then its loader's steps if there's a loader to write (while its firmware runs, so
 // before it restarts, or after if only the new firmware can), and its firmware's.
 const STEPS = { look: "Connect", lwrite: "Write the update loader", lcheck: "Check the loader", restart: "Restart into the loader",
-  loader: "Connect to the loader", slog: "Download the scan log", tline: "Download the timeline", crash: "Download the crash dumps", dump: "Download everything", clip: "Write the sound clip", leave: "Start its firmware again", write: "Write the firmware", check: "Check it", start: "Start the new firmware",
+  loader: "Connect to the loader", slog: "Download the scan log", tline: "Download the timeline", crash: "Download the crash dumps", rtc: "Download the RTC memory", dump: "Download the raw image", clip: "Write the sound clip", leave: "Start its firmware again", write: "Write the firmware", check: "Check it", start: "Start the new firmware",
   confirm: "Connect and confirm the version" };
 const LDR_STEPS = ["lwrite", "lcheck"], APP_STEPS = ["write", "check", "start", "confirm"];
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, "");
@@ -325,6 +332,7 @@ class Node {
     case "slog": await this.readLog(); this.at++; return;
     case "tline": await this.readRaw([["timeline", TIMELINE]]); this.at++; return;
     case "crash": await this.readRaw([["coredump", COREDUMP], ["wdtdump", WDTDUMP]]); this.at++; return;
+    case "rtc": await this.readRaw([["rtc", RTC]]); this.at++; return;
     case "dump": await this.readAll(); this.at++; return;
     case "clip": await this.writeClip(); this.at++; return;
     case "leave": {
@@ -365,8 +373,8 @@ class Node {
   fits() {
     for (const f of [file, ldrFile]) if (f && this.board && this.board !== f.board) throw new Error(`The file is for ${f.board}, and this is a ${this.board}.`);
     const pt = this.link?.parts;
-    const need = { slog: SCANLOG, tline: TIMELINE, crash: COREDUMP, dump: FLASH };
-    if (pt && wants().some(k => !pt[need[k]]?.r)) throw new Error("Its loader can't download that yet: replace it first (the loader file).");
+    const need = { slog: SCANLOG, tline: TIMELINE, crash: COREDUMP, rtc: RTC, dump: FLASH };
+    if (pt && wants().some(k => !pt[need[k]]?.r)) throw new Error("Its loader can't download all of that yet: choose its loader file too, or untick what to download.");
     if (pt && clip && !pt[AUDIO]?.w) throw new Error("Its loader can't write a sound clip, or the board has no room for one.");
     if (pt && clip && clip.bytes.length > pt[AUDIO].size) throw new Error(`The clip is larger than its ${kb(pt[AUDIO].size)}.`);
     if (file && this.link?.room && file.bytes.length > this.link.room) throw new Error(`The file is larger than the app's ${kb(this.link.room)}.`);
@@ -521,7 +529,7 @@ class Node {
       else this.keep(`${name}-${this.id}-${stamp()}.bin`, u);
     }
   }
-  // Everything: the files tools/bench/dumpall.py makes, zipped.
+  // The raw image: the files tools/bench/dumpall.py makes, zipped.
   async readAll() {
     const rtc = await this.readPart(RTC, "RTC memory"), u = await this.readPart(FLASH, "Flash");
     const files = [["lp_ram.bin", rtc], ["flash_full.bin", u]], dv = new DataView(u.buffer);
@@ -841,7 +849,7 @@ $("add").onclick = async () => {
   if (!n) nodes.push(n = new Node(device));
   if (n.running) return;
   if (n.done || n.failed) n.fresh();
-  n.whole = $("auto").checked;
+  n.whole = $("auto").checked && !!(file || ldrFile || clip || picked);  // (nothing chosen: only looked at)
   n.run(n.whole, true);
 };
 $("all").onclick = () => { for (const n of waiting()) { n.whole = true; n.run(true, true); } };

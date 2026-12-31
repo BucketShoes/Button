@@ -57,7 +57,8 @@ while connected.
 
 ## Data partitions
 
-The page can also have the loader read data out: the timeline and the crash dumps as they are in flash, everything (the
+The page can also have the loader read data out: the timeline and the crash dumps as they are in flash, the RTC memory
+(16 KB: the latest starts, faults, wakes and power changes; `tools/diag_read.py` reads it), the raw image (the whole
 flash and the RTC memory, with the files `tools/bench/dumpall.py` makes, in a zip), and the scan log (saved as the control page's own
 download is, `design/logging.md`, but several times faster, or so it should be) and write a sound clip into the audio
 partition (the `.bin` from `tools/make_test_audio.py`, given as a file). Alone, or before a new firmware in the same visit;

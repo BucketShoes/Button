@@ -72,10 +72,12 @@
       <label class="tick"><input id="auto" type="checkbox" checked> Start each one as soon as it's added</label>
     </div>
     <div class="row" id="get">Download from it:
-      <label class="tick"><input type="checkbox" value="slog"> scan log</label>
-      <label class="tick"><input type="checkbox" value="tline"> timeline</label>
-      <label class="tick"><input type="checkbox" value="crash"> crash dumps</label>
-      <label class="tick" title="The whole flash and the RTC memory, with the parts cut out of it, as tools/bench/dumpall.py makes them, in one zip: everything on the node, its settings too"><input type="checkbox" value="dump"> everything</label>
+      <label class="tick"><input type="checkbox" value="slog" checked> scan log</label>
+      <label class="tick"><input type="checkbox" value="tline" checked> timeline</label>
+      <label class="tick"><input type="checkbox" value="crash" checked> crash dumps</label>
+      <label class="tick" title="The 16 KB kept through restarts: the latest starts, faults, wakes and power changes. Lost when it has no power"><input type="checkbox" value="rtc" checked> RTC memory</label>
+      <label class="tick" title="The whole flash (8 MB) and the RTC memory, with the parts cut out of it, as tools/bench/dumpall.py makes them, in one zip: the parts above, the firmware and its settings"><input type="checkbox" value="dump"> raw image</label>
+      <span class="row"><button type="button" data-get="">None</button><button type="button" data-get="slog tline crash rtc">Default</button><button type="button" data-get="slog tline crash rtc dump">All</button></span>
     </div>
     <div id="add-msg" class="msg" role="status" hidden></div>
     <div id="nodes"></div>
