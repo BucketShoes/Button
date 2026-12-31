@@ -19,6 +19,12 @@
            padding: 10px 16px; background: #120f17ee; border-bottom: 1px solid var(--line); }
   /* The section links and Notes, under the clock. */
   #nav { display: flex; gap: 4px; }
+  .wl { display: flex; align-items: center; gap: 6px; }
+  #gp-b { padding: 3px; line-height: 0; }
+  #gp-b[hidden] { display: none; }
+  #gp-b svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  #gp-b .pl, #gp-b.primary .pz { display: none; }
+  #gp-b.primary .pl { display: inline; fill: currentColor; stroke-width: 2; }
   #nav button { padding: 5px; line-height: 0; }
   #nav button[hidden] { display: none; }
   #nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -270,7 +276,8 @@
 <header>
   <div id="nav-nodes" aria-label="Nodes" hidden></div>
   <div class="clk">
-    <div id="wall" title="Wall clock">--:--:--</div>
+    <div class="wl"><button id="gp-b" type="button" hidden><svg viewBox="0 0 24 24"><path class="pz" d="M8 5v14M16 5v14"/><path class="pl" d="M7 4l13 8-13 8z"/></svg></button>
+      <div id="wall" title="Wall clock">--:--:--</div></div>
     <nav id="nav" aria-label="Sections">
       <button data-to="game" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4"/><rect x="3" y="10" width="18" height="4"/><rect x="3" y="16" width="18" height="4"/></svg></button>
       <button data-to="map-d" title="Map" aria-label="Map"><svg viewBox="0 0 24 24"><path d="M12 21c-4-5-6.5-8-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 13 16 16 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></svg></button>
@@ -311,20 +318,20 @@
           edge is your active connection, green on the left only a passive one; nodes in a line are together on its colours.</p>
         <div id="ic-key" class="ic-key"></div>
       </div>
-      <div class="gamebar">
-        <button data-all="gpause" id="g-pause">Pause game</button>
-        <button data-all="gresume" id="g-resume">Resume game</button>
-        <span id="g-status"></span>
-      </div>
       <div class="ov" id="ov">
         <div></div><div class="th" id="th0">Team 1</div><div class="th" id="th1">Team 2</div>
       </div>
     </div>
     <details id="all-d">
       <summary>Global actions <span id="all-count"></span></summary>
+      <div class="gamebar">
+        <button data-all="gpause" id="g-pause" title="As the pause button by the clock">Pause game</button>
+        <button data-all="gresume" id="g-resume" title="As the play button by the clock">Resume game</button>
+        <span id="g-status"></span>
+      </div>
       <div class="row">
         <button data-all="start" title="Every node's own Start: clocks run, for whoever owns each one. Also ends a game pause">Start all</button>
-        <button data-all="pause" title="Every node's own Pause: it stays paused until its Start or the next capture (Pause game, above, puts each one back as it was instead)">Pause all</button>
+        <button data-all="pause" title="Every node's own Pause: it stays paused until its Start or the next capture (Pause game puts each one back as it was instead)">Pause all</button>
         <button data-all="reset" class="danger" title="Every node back to uncaptured, with full clocks">Reset all</button>
       </div>
       <div class="row">
@@ -2906,6 +2913,11 @@ document.getElementById("game").addEventListener("click", ev => {
   net.command(ALL, CMD_KIND_OP, data);  // one command; every button passes it on and acts on it
 });
 
+// Pause and play by the clock: the same as Pause game and Resume game.
+document.getElementById("gp-b").addEventListener("click", ev => {
+  document.getElementById(ev.currentTarget.classList.contains("primary") ? "g-resume" : "g-pause").click();
+});
+
 // ---- the radio schedule (one for the network: config_t version 11, design/map.md "Radio schedule") -----------------
 // Every node keeps the newest change any of them has made (by schedMs, then schedBy). Shown from the newest copy the
 // page has; saved on the node that has it, with its own stamp, so it takes it as an edit and stamps it now.
@@ -3000,6 +3012,10 @@ function tick() {
   document.getElementById("g-status").textContent = !gp ? "" : gp === live.length ? "Game paused" : `Game paused on ${gp} of ${live.length}`;
   document.getElementById("g-resume").classList.toggle("primary", gp > 0);
   document.getElementById("g-pause").classList.toggle("primary", gp === 0 && live.length > 0);
+  const gb = document.getElementById("gp-b"), gt = !gp ? "Pause game" : gp === live.length ? "Resume game" : `Resume game (paused on ${gp} of ${live.length})`;
+  gb.hidden = !live.length;
+  gb.classList.toggle("primary", gp > 0);
+  if (gb.title !== gt) { gb.title = gt; gb.setAttribute("aria-label", gt); }
   const first = all.find(x => x.cfg);
   for (const t of [0, 1]) document.getElementById("th" + t).style.borderBottomColor = first ? first.cfg.colour[t] : "";
   for (const b of all) { b.now(); b.render(); }
