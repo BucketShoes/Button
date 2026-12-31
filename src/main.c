@@ -31,9 +31,8 @@
 //   several held together to the reset: they form a line; one alone leaves its
 //   BOOT 3 s      power off ("HoLd" "oFF", falling tone; no need to let go)
 //   auto-off      any press: straight back on, and it's a game press as usual
-//   when off      a hold of 3 s peeks (battery shown), dark until then; then
-//                 3 presses, or a new hold of 3 s: on
-//   shipping      a hold of 5 s, let go, 3 taps, each step prompted: on
+//   when off      a hold of 3 s, dark until then; "LEt gO": let go; "tAP" 3, 2, 1: on
+//   shipping      the same after a hold of 5 s
 //   BOOT 8 s      restore default settings
 //
 // BLE is on, also while off (slow adverts). Wi-Fi only for ranging (ftm.c).
@@ -1722,11 +1721,11 @@ static bool lid_wait(bool pressed, uint32_t ms)
 //       the network exactly as when on. A tap or any command is back on at once, as if it had stayed
 //       on; so is a countdown reaching AUTO_WAKE_TO_WIN_MS. The displays flash every AUTO_FLASH_EVERY_MS.
 //       After a longer idle time it becomes OFF (not while a countdown runs).
-// PEEK  woken from OFF (or a low battery's deep sleep) by a hold of OFF_PEEK_HOLD_MS, or by the page: battery shown
-//       for a few seconds. (The switches are light: a bump or a weight shifting mustn't light it.)
-//       Turns on only on a clear intent: PEEK_ON_PRESSES presses during the peek, or a press started
-//       during it held for POWER_ON_HOLD_MS (the waking hold doesn't count).
-//       Otherwise back to where it was when the battery display ends.
+// PEEK  woken from OFF (or a low battery's deep sleep) by a hold of OFF_PEEK_HOLD_MS: says how to turn it on ("LEt gO",
+//       then "tAP" 3, 2, 1: s_ask), and dark again if that isn't done in time. Or by the page or USB: battery shown for
+//       a few seconds, and PEEK_ON_PRESSES presses, or one held for POWER_ON_HOLD_MS, turn it on.
+//       (The switches are light: a bump or a weight shifting mustn't light it.)
+//       Otherwise back to where it was.
 // OFF   switched off: PWR_EN low, light sleep, slow legacy BLE adverts so the page can still find it.
 //       Battery checked hourly.
 // Deep sleeps (everything unpowered, the game state in RTC RAM and flash): shipping (a choice), and
@@ -1737,6 +1736,29 @@ static const char *const PWR_NAME[] = {"on", "peek", "off", "auto-off"};
 #define OFF_PEEK_HOLD_MS   3000  // off: held this long (dark until then), it peeks
 #define POWER_ON_HOLD_MS   3000  // a hold that starts during a peek turns it on
 #define PEEK_ON_PRESSES    3     // ... or this many presses during the peek
+// Turning it on by the lid, from off, low or shipping, once held long enough: "LEt gO" till it's let go, then ASK_TAPS taps.
+#define ASK_GO_MS       2000   // to let go in (held on past it: dark, until it's pressed anew)
+#define ASK_GO_MIN_MS   800    // "LEt gO" shown at least this long: let go just as it lights, it would go by unseen
+#define ASK_TAPS_MS     3000   // from letting go to the last tap
+#define ASK_ALL_MS      4000   // from "LEt gO" to the last tap
+#define ASK_TAPS        3
+// In the peek a hold woke: when "LEt gO" came up, when it was let go (0: not yet), the taps so far. (Shipping's is
+// ship_handshake, before the main loop.)
+static struct {
+    bool on, went;
+    uint32_t from, go;
+    int taps;
+} s_ask;
+static void ask_start(uint32_t now)
+{
+    memset(&s_ask, 0, sizeof s_ask);
+    s_ask.on = true;
+    s_ask.from = now;
+}
+static bool ask_late(uint32_t now)
+{
+    return now - s_ask.from >= (s_ask.went ? ASK_ALL_MS : ASK_GO_MS) || (s_ask.went && now - s_ask.go >= ASK_TAPS_MS);
+}
 // Presses during the current peek (the press that woke it doesn't count), and
 // whether the current press started during the peek.
 static int s_peek_presses;
@@ -1844,7 +1866,7 @@ static RTC_NOINIT_ATTR uint32_t s_deep_kind, s_deep_check;
 // s_over_prob: just out of overdischarge (over_wake), not yet a reading at or over BATT_OVER_MV: one
 // reading under it goes straight back, as before the run existed.
 static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_over_prob, s_over_check;
-// Shipping: turning it on takes a hold of SHIP_HOLD_MS, a prompt let-go, then SHIP_TAPS taps (ship_wake,
+// Shipping: turning it on takes a hold of SHIP_HOLD_MS, a prompt let-go, then ASK_TAPS taps (ship_wake,
 // ship_handshake), asleep for nearly all of the hold. The step it's at, the lid switches that were closed when it went
 // to sleep (their wake is on opening, not on closing: these also for the low battery's sleep), how often the lid
 // bounced in this hold, and the LP time (ms) the step ends.
@@ -1855,10 +1877,6 @@ static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_ove
 //   SHIP_NUMB   the same, for a lid that bounces while held down: afterwards it has to be let go first
 typedef enum { SHIP_WAIT, SHIP_HOLD, SHIP_DEAF, SHIP_NUMB } ship_t;
 #define SHIP_HOLD_MS    5000
-#define SHIP_GO_MS      3000   // "LEt gO": to let go
-#define SHIP_GO_MIN_MS  800    // (shown at least this long: let go as it starts up, it would go by unseen)
-#define SHIP_TAP_MS     2000   // for each tap
-#define SHIP_TAPS       3
 #define SHIP_BOUNCES    3
 static RTC_NOINIT_ATTR uint32_t s_lid_step, s_lid_closed, s_lid_bounces, s_lid_until, s_lid_check;
 #define LID_CHECK 0x5A1DB0C5u
@@ -2632,7 +2650,7 @@ static bool ship_wake(void)
     if (s_lid_closed & (uint32_t)esp_sleep_get_ext1_wakeup_status()) ship_sleep(down ? SHIP_NUMB : SHIP_WAIT, t + SHIP_HOLD_MS, 0);
     return false;
 }
-// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", each done in its time or it's dark again.
+// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", all done in time (ASK_*) or it's dark again.
 static void show_text(const char *a, const char *b)
 {
     uint8_t seg[4];
@@ -2646,14 +2664,18 @@ static bool ship_handshake(void)
     periph_power(true);
     show_text(" LEt", " gO ");
     uint32_t from = now_ms();
-    if (!lid_wait(false, SHIP_GO_MS)) return false;
-    uint32_t ms = now_ms() - from;
-    if (ms < SHIP_GO_MIN_MS) vTaskDelay(pdMS_TO_TICKS(SHIP_GO_MIN_MS - ms));
-    for (int left = SHIP_TAPS; left > 0; left--) {
+    if (!lid_wait(false, ASK_GO_MS)) return false;
+    uint32_t go = now_ms(), end = go + ASK_TAPS_MS;
+    if ((int32_t)(end - (from + ASK_ALL_MS)) > 0) end = from + ASK_ALL_MS;
+    if (go - from < ASK_GO_MIN_MS) lid_wait(true, ASK_GO_MIN_MS - (go - from));  // (or till the first tap)
+    for (int left = ASK_TAPS; left > 0; left--) {
         char b[5] = "    ";
         b[3] = (char)('0' + left);
         show_text(" tAP", b);
-        if (!lid_wait(true, SHIP_TAP_MS) || !lid_wait(false, SHIP_TAP_MS)) return false;
+        for (int k = 0; k < 2; k++) {  // pressed, let go
+            int32_t ms = (int32_t)(end - now_ms());
+            if (ms <= 0 || !lid_wait(k == 0, (uint32_t)ms)) return false;
+        }
     }
     return true;
 }
@@ -2714,6 +2736,7 @@ static void power_set(pwr_t to, uint32_t now)
 {
     if (to == s_pwr && !s_pwr_unset) return;
     pwr_t from = s_pwr;
+    s_ask.on = false;
     // Dead (0 %): it won't turn on, only peek.
     if ((to == PWR_ON || to == PWR_AUTO) && batt_level() >= BATT_DEAD) {
         ESP_LOGW(TAG, "battery %d mV: too low to turn on", s_batt_mv);
@@ -2805,7 +2828,12 @@ static void power_tick_on(uint32_t now)
 {
     if (s_periph_on) batt_loaded(s_vsys_mv, now);
     if (s_pwr == PWR_PEEK) {
-        // Hold to turn on (a second press also does, in the main loop);
+        // Asked to let go and tap: the taps are counted in the main loop.
+        if (s_ask.on && !s_ask.went && !s_face.state) {
+            s_ask.went = true;
+            s_ask.go = now;
+        }
+        // Without that: hold to turn on (PEEK_ON_PRESSES also do, in the main loop);
         // otherwise drop back once the battery display ends.
         if (s_peek_hold && s_face.state && input_held_ms(&s_face) >= POWER_ON_HOLD_MS) {
             rec_user_on();
@@ -2814,7 +2842,7 @@ static void power_tick_on(uint32_t now)
         }
         // (Not for a lid still held from before the peek: stuck down, it mustn't keep it lit.)
         if ((s_face.state && s_peek_hold) || audio_pcm_playing() || (int32_t)(s_ident_until - now) > 0) s_batt_until = now + 1000;
-        if ((int32_t)(now - s_batt_until) >= 0) {
+        if (s_ask.on ? ask_late(now) : (int32_t)(now - s_batt_until) >= 0) {
             // Back to what it was left in: off, or deep sleep for shipping (or off with a low cell).
             power_set(PWR_OFF, now);
             batt_check_rest(now);
@@ -4308,6 +4336,12 @@ static void render_displays(uint32_t now)
         } else if (identifying(now)) {
             memset(seg, 0xFF, sizeof segs[t]);
             bright = ident_lit(now) ? DISP_FULL : 0;
+        } else if (s_ask.on && s_pwr == PWR_PEEK) {
+            char b[5] = "    ";
+            b[3] = (char)('0' + ASK_TAPS - s_ask.taps);
+            bool go = !s_ask.went || (!s_ask.taps && now - s_ask.from < ASK_GO_MIN_MS);
+            display_text(seg, go ? (t == 0 ? " LEt" : " gO ") : t == 0 ? " tAP" : b);
+            bright = DISP_FULL;
         } else if (batt_showing(now)) {
             if (t == 0) {
                 display_text(seg, "bAtt");
@@ -5208,6 +5242,7 @@ void app_main(void)
             s_face.state = true;
             s_face.press_ms = s_face.last_active_ms = now_ms();
         }
+        if (s_pwr == PWR_PEEK && press) ask_start(now_ms());  // (held long enough: low; not on USB's peek)
     } else {
         bool coming_on = restored >= 0 ? restored != PWR_OFF : new_firmware || s_intent == INTENT_ON;
         if (rec_blocked()) coming_on = false;  // third radio fault in a run: off (the low sleep), no radio
@@ -5370,7 +5405,12 @@ void app_main(void)
             s_ship_bounces = 0;
             deep_sleep(DEEP_SHIP);
         }
-        if (fe > 0 && s_pwr == PWR_PEEK) {
+        if (s_ask.on && s_pwr == PWR_PEEK) {
+            if (fe > 0 && s_ask.went && ++s_ask.taps >= ASK_TAPS) {
+                rec_user_on();
+                power_set(PWR_ON, now);  // (too low to: the battery shows)
+            }
+        } else if (fe > 0 && s_pwr == PWR_PEEK) {
             s_peek_hold = true;
             if (++s_peek_presses >= PEEK_ON_PRESSES) {  // tapping away: wants it on
                 rec_user_on();
@@ -5388,6 +5428,7 @@ void app_main(void)
         if (s_off_press && input_held_ms(&s_face) >= OFF_PEEK_HOLD_MS) {
             s_off_press = false;
             power_set(PWR_PEEK, now);
+            ask_start(now);
         }
         if (s_pwr == PWR_ON && pwr_before == PWR_ON) {
             if (fe > 0) {
