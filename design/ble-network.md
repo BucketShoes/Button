@@ -33,7 +33,7 @@ This covers admin one-to-many control and game state. Player tracking comes at t
 ## Radio plan
 
 - **Two advertising sets** (needs NimBLE 5.0 / extended advertising):
-  - **Legacy 1M connectable**, at about 100–150 ms. Chrome can only connect through this one.
+  - **Legacy 1M connectable**, at about 100–150 ms (500–550 ms with the mesh setting off, like the Coded one). Chrome can only connect through this one.
     It's a single `ADV_IND` on each of the 3 primary channels, plus a scan response when asked.
   - **Extended connectable, primary and secondary Coded S=8**, at about 500 ms. Buttons and a future app connect
     through this one.

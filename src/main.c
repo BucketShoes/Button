@@ -32,7 +32,7 @@
 //   BOOT 3 s      power off ("HoLd" "oFF", falling tone; no need to let go)
 //   auto-off      any press: straight back on, and it's a game press as usual
 //   when off      a hold of 3 s, dark until then; "LEt gO": let go; "tAP" 3, 2, 1: on
-//   shipping      the same after a hold of 5 s
+//   shipping      the same after a hold of 7 s, with less time for it
 //   BOOT 8 s      restore default settings
 //
 // BLE is on, also while off (slow adverts). Wi-Fi only for ranging (ftm.c).
@@ -1736,7 +1736,7 @@ static const char *const PWR_NAME[] = {"on", "peek", "off", "auto-off"};
 #define OFF_PEEK_HOLD_MS   3000  // off: held this long (dark until then), it peeks
 #define POWER_ON_HOLD_MS   3000  // a hold that starts during a peek turns it on
 #define PEEK_ON_PRESSES    3     // ... or this many presses during the peek
-// Turning it on by the lid, from off, low or shipping, once held long enough: "LEt gO" till it's let go, then ASK_TAPS taps.
+// Turning it on by the lid, from off or low (shipping: SHIP_*), once held long enough: "LEt gO" till it's let go, then ASK_TAPS taps.
 #define ASK_GO_MS       2000   // to let go in (held on past it: dark, until it's pressed anew)
 #define ASK_GO_MIN_MS   800    // "LEt gO" shown at least this long: let go just as it lights, it would go by unseen
 #define ASK_TAPS_MS     3000   // from letting go to the last tap
@@ -1876,7 +1876,10 @@ static RTC_NOINIT_ATTR uint32_t s_over_n, s_over_first_ms, s_over_last_ms, s_ove
 //               a moving car) costs a few short wakes every SHIP_HOLD_MS and never lights it
 //   SHIP_NUMB   the same, for a lid that bounces while held down: afterwards it has to be let go first
 typedef enum { SHIP_WAIT, SHIP_HOLD, SHIP_DEAF, SHIP_NUMB } ship_t;
-#define SHIP_HOLD_MS    5000
+#define SHIP_HOLD_MS    7000
+#define SHIP_GO_MS      2000   // its ASK_*: a little tighter, as it's to stay off while it's carried
+#define SHIP_TAPS_MS    2500
+#define SHIP_ALL_MS     3000
 #define SHIP_BOUNCES    3
 static RTC_NOINIT_ATTR uint32_t s_lid_step, s_lid_closed, s_lid_bounces, s_lid_until, s_lid_check;
 #define LID_CHECK 0x5A1DB0C5u
@@ -2650,7 +2653,7 @@ static bool ship_wake(void)
     if (s_lid_closed & (uint32_t)esp_sleep_get_ext1_wakeup_status()) ship_sleep(down ? SHIP_NUMB : SHIP_WAIT, t + SHIP_HOLD_MS, 0);
     return false;
 }
-// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", all done in time (ASK_*) or it's dark again.
+// Held for long enough: "LEt gO", then "tAP 3", "tAP 2", "tAP 1", all done in time (SHIP_*) or it's dark again.
 static void show_text(const char *a, const char *b)
 {
     uint8_t seg[4];
@@ -2664,9 +2667,9 @@ static bool ship_handshake(void)
     periph_power(true);
     show_text(" LEt", " gO ");
     uint32_t from = now_ms();
-    if (!lid_wait(false, ASK_GO_MS)) return false;
-    uint32_t go = now_ms(), end = go + ASK_TAPS_MS;
-    if ((int32_t)(end - (from + ASK_ALL_MS)) > 0) end = from + ASK_ALL_MS;
+    if (!lid_wait(false, SHIP_GO_MS)) return false;
+    uint32_t go = now_ms(), end = go + SHIP_TAPS_MS;
+    if ((int32_t)(end - (from + SHIP_ALL_MS)) > 0) end = from + SHIP_ALL_MS;
     if (go - from < ASK_GO_MIN_MS) lid_wait(true, ASK_GO_MIN_MS - (go - from));  // (or till the first tap)
     for (int left = ASK_TAPS; left > 0; left--) {
         char b[5] = "    ";

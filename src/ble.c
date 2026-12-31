@@ -534,8 +534,9 @@ static void adv_configure(void)
     p.own_addr_type = s_own_addr_type;
     p.primary_phy = BLE_HCI_LE_PHY_1M;
     p.secondary_phy = BLE_HCI_LE_PHY_1M;
-    p.itvl_min = s_slow ? BLE_GAP_ADV_ITVL_MS(2000) : s_stress ? BLE_GAP_ADV_ITVL_MS(30) : BLE_GAP_ADV_ITVL_MS(100);
-    p.itvl_max = s_slow ? BLE_GAP_ADV_ITVL_MS(2500) : s_stress ? BLE_GAP_ADV_ITVL_MS(40) : BLE_GAP_ADV_ITVL_MS(150);
+    // (The mesh setting off: only phones, and a node turning it on, are to find it, so as seldom as on Coded.)
+    p.itvl_min = s_slow ? BLE_GAP_ADV_ITVL_MS(2000) : s_stress ? BLE_GAP_ADV_ITVL_MS(30) : !s_mesh ? BLE_GAP_ADV_ITVL_MS(500) : BLE_GAP_ADV_ITVL_MS(100);
+    p.itvl_max = s_slow ? BLE_GAP_ADV_ITVL_MS(2500) : s_stress ? BLE_GAP_ADV_ITVL_MS(40) : !s_mesh ? BLE_GAP_ADV_ITVL_MS(550) : BLE_GAP_ADV_ITVL_MS(150);
     p.tx_power = pwr;
     p.sid = ADV_LEGACY;
     s_adv_period_ms[ADV_LEGACY] = (p.itvl_min + p.itvl_max) * 5 / 16 + 5;  // mean interval + mean 0-10 ms delay
