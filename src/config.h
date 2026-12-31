@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 #define CONFIG_VERSION 11
+// For the next time the settings change (the user's list; add to it):
+//  - whether auto-off shows the displays every 20 s or stays dark until a tap (a flag; scan_flags bits 5-7 are free, and
+//    0 there must mean "as now". config_sanitise clears bits it doesn't know).
 // Idle times can't be longer than this: idle_ms() is a signed 32-bit ms difference (24.8 days).
 #define CONFIG_IDLE_MAX_MIN (24 * 24 * 60)  // 24 days
 

@@ -239,6 +239,8 @@ top of their section. The detailed designs are in `design/`: `ble-network.md`, `
 
 ## Smaller ideas
 
+- **Auto-off without the display flash every 20 s**, as a setting (the user, 2026-12-31): not worth a settings change by
+  itself; do it with the next one. Noted by `CONFIG_VERSION` in `src/config.h`.
 - **Admin interference:** a hardcoded game PIN only if cheating becomes a problem. A PIN set from the page could lock one admin out by another. The audit log covers "you will be caught".
 - **Remember paired buttons** (`navigator.bluetooth.getDevices()`, where Chrome supports it) and reconnect on page load.
 - **The speaker is good enough for music and voice:** voice lines for capture ("Purple has taken the gate") or lore cues from the audio partition.
