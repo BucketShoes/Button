@@ -666,7 +666,7 @@ void ble_mesh_solo(bool solo)
 // The rush for the first link: just turned on (power or mesh, or by a hello), or told to turn others on. One long scan on
 // 1M, which every node adverts on: a node to turn on is connected to as soon as it's heard, and at the scan's end the
 // best of the others. Then Coded, then 1M again, and so on, one straight after the other. A connect that fails sends it
-// straight back to scanning, for a different node if there is one (s_last_fail). A link that's made ends it: the next
+// straight back to scanning, for the nodes that haven't failed first (s_fail). A link that's made ends it: the next
 // ones come at the growth's pace, while that one brings the events. So turning on runs from node to node like a string,
 // and the nodes that were missed are caught, and the mesh filled in, as each grows.
 #define EAGER_MS 30000
@@ -998,15 +998,39 @@ static void retry_hold(const ble_addr_t *a)
     s_retry[k].a = *a;
     s_retry[k].until = (now + RETRY_MS + esp_random() % (RETRY_MS + 1)) | 1;
 }
-// A try that failed. In the rush, or to turn a node on, that node isn't held off but comes last: any other heard first is
-// taken, and it again only at the end of a scan that heard nobody else.
-static ble_addr_t s_last_fail;
-static bool s_have_fail;
+// A try that failed. In the rush, or to turn a node on, that node isn't held off but comes after the others: any that
+// hasn't failed is taken as soon as it's heard, and of those that have, the one that failed least, only at the end of a
+// scan that heard no other. (So with one that never answers, all the rest get their try before it's tried again.)
+#define FAIL_N 8
+#define FAIL_FOR_MS 60000  // forgotten this long after its last
+static struct {
+    ble_addr_t a;
+    uint32_t at;  // host ms (0: free)
+    uint8_t n;
+} s_fail[FAIL_N];
+static int fails(const ble_addr_t *a)
+{
+    for (int i = 0; i < FAIL_N; i++)
+        if (s_fail[i].at && host_ms() - s_fail[i].at < FAIL_FOR_MS && ble_addr_cmp(&s_fail[i].a, a) == 0) return s_fail[i].n;
+    return 0;
+}
 static void failed(const ble_addr_t *a, bool turn)
 {
-    s_have_fail = in_rush() || turn;
-    s_last_fail = *a;
-    if (!s_have_fail) retry_hold(a);
+    if (!in_rush() && !turn) {
+        retry_hold(a);
+        return;
+    }
+    int n = fails(a), k = 0;  // its slot, else a free one, else the oldest
+    for (int i = 0; i < FAIL_N; i++) {
+        if (s_fail[i].at && ble_addr_cmp(&s_fail[i].a, a) == 0) {
+            k = i;
+            break;
+        }
+        if (s_fail[k].at && (!s_fail[i].at || (int32_t)(s_fail[i].at - s_fail[k].at) < 0)) k = i;
+    }
+    s_fail[k].a = *a;
+    s_fail[k].at = host_ms() | 1;
+    s_fail[k].n = (uint8_t)(n < 255 ? n + 1 : n);
 }
 static bool s_connect_turn;  // the pending connect is to turn its node on
 static void connect_failed_hold(void) { failed(&s_connect_addr, s_connect_turn); }
@@ -1071,11 +1095,13 @@ static void connect_to(const ble_addr_t *a, int8_t rssi, bool legacy, bool turn)
     ESP_LOGI(TAG, "connecting to button %04X (%d dBm, heard on %s)", addr_node_id(a), rssi, legacy ? "1M" : "Coded");
 }
 
-// The REACH_LATER node heard in this scan (the loudest), for its end.
+// The node kept for this scan's end: one that comes after the others (REACH_LATER, or it failed), the one that failed
+// least, then the loudest.
 #define LATER_MS 8000
 static struct {
     ble_addr_t a;
     uint32_t at;  // host ms (0: none)
+    int fails;
     int8_t rssi;
     bool legacy, turn;
 } s_later;
@@ -1083,17 +1109,18 @@ static struct {
 // A node's advert that may_reach allows, with the gates passed: connect, or keep it for the scan's end.
 static void reach_node(const struct ble_gap_ext_disc_desc *d, int when, bool legacy)
 {
-    bool last = s_have_fail && ble_addr_cmp(&d->addr, &s_last_fail) == 0;  // (the one that just failed: others first)
-    if (when != REACH_LATER && !last) {
+    int bad = fails(&d->addr);  // (failed lately: the others first)
+    if (when != REACH_LATER && !bad) {
         connect_to(&d->addr, d->rssi, legacy, when == REACH_TURN);
         return;
     }
     uint32_t now = host_ms();
-    int8_t rssi = last ? -127 : d->rssi;
-    if (s_later.at && now - s_later.at < LATER_MS && s_later.rssi >= rssi) return;
+    if (s_later.at && now - s_later.at < LATER_MS &&
+        (s_later.fails < bad || (s_later.fails == bad && s_later.rssi >= d->rssi))) return;
+    s_later.fails = bad;
     s_later.a = d->addr;
     s_later.at = now | 1;
-    s_later.rssi = rssi;
+    s_later.rssi = d->rssi;
     s_later.legacy = legacy;
     s_later.turn = when == REACH_TURN;
 }
@@ -1738,7 +1765,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (ble_gap_conn_find(h, &d) == 0 && d.role == BLE_GAP_ROLE_MASTER) {
             if (s_connecting) stats_connect(true);
             s_grow_at = host_ms() + GROW_MS + esp_random() % (GROW_JITTER_MS + 1);
-            s_have_fail = false;
+            for (int i = 0; i < FAIL_N; i++)
+                if (ble_addr_cmp(&s_fail[i].a, &d.peer_id_addr) == 0) s_fail[i].at = 0;
             stats_scanlog(SL_CONNECTED, 0);
             air_connect_over();
             s_connecting = false;

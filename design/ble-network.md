@@ -71,7 +71,7 @@ This covers admin one-to-many control and game state. Player tracking comes at t
   - The first link comes in a rush: a node just turned on (power, mesh, or by such a hello), or given a new command to
     turn others on, does one long scan on 1M, up to 6 s. It connects to a node to turn on as soon as it hears one, or at
     the end to the best of the others. Then Coded for 2 s, 1M again, and so on, with no pause, for up to 30 s. A connect
-    that fails sends it straight back to scanning, for a different node if there is one. The 7–16 s of growth counts
+    that fails sends it straight back to scanning: any node that hasn't failed first, then the one that failed least. The 7–16 s of growth counts
     from a link that was made, so turning on runs from node to node like a string, and the nodes missed are caught as
     each one grows.
   - Meanwhile it runs its mesh scans every 3 s, as a node with no links does: a node that's off has only a legacy
