@@ -168,9 +168,9 @@ are gone. "As built" at the end has the values and the choices made while buildi
 - **Links:** each side lists what it has when a link comes up; the heartbeat carries a hash of the list, and the
   lists are exchanged again only after 30 s of disagreement. The old relay rule is gone: every event goes over every
   link.
-- **A page's events** enter at the active link with an anchor (the newest of its own it has seen come back), so a
-  button takes them only joined on to what it has; the page sends them again every 2 s until they come back. Its
-  origin id is kept across reloads; its first event each session is a snapshot (cause 7), so any button can place it.
+- **A page's events** enter at the active link, joined on to the newest of them that node has sent back, so a button takes
+  them only in order; the page sends the rest again every 2 s until they come back too (below). Its origin id and its own
+  events are kept across reloads; the first, and one every half hour, is a snapshot (cause 7), so any button can place them.
 - **Deadlines:** none, except identifying one button: 3 s. An action from before a button's current start (less a
   minute, moved on with its network time jumps) is history and isn't carried out: a button that joins mid-game
   doesn't replay the evening's actions, while one that was out of range (still running) or restarted gets what it
@@ -199,9 +199,14 @@ are gone. "As built" at the end has the values and the choices made while buildi
 
 ## A page's commands when the nodes aren't linked
 
-A page's events go through its active link only, joined on to the newest of them that came back. A node that never had
-that one refuses what follows, so a command doesn't reach nodes the active one has no path to: Shipping pressed for four
-nodes that were off, each connected to the page but not to each other, reached none (2026-12-30). Making such a node
-the active one doesn't help by itself: the page doesn't send it the earlier ones. The page doesn't get a node's list of
-what it has, as nodes give each other. (Sending on the passive links was tried that day and taken out: a page can't
-know who is in the active link's network, only who was, and it hid how far the mesh alone carries a command.)
+A page's events go through its active link only. On becoming the active one, a node sends back the ones of this page's it
+has, as the page's list says nothing of them. From there the page sends it all the later ones, in order (`admin.rest`). So a
+node that missed some, being off or out of the others' reach, gets those before the next, and nothing is cut off: a node
+never takes an event from before its newest. A node that has none is given time to say so, then gets them from the snapshot
+before the first that's not in yet.
+
+Until 2026-12-31 the page joined them on to the newest that had come back from any node, and one without that refused all
+that followed: Shipping, pressed for four nodes that were off, reached none (2026-12-30: the Power off before it had only
+gone to one of them). Nodes the active one has no path to still get a command only once they're the active one themselves,
+or meet a node that has it. A command missed long ago is carried out then, as when it comes from another node, unless the
+node has started since.

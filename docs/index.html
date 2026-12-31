@@ -17,26 +17,30 @@
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
   header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;
            padding: 10px 16px; background: #120f17ee; border-bottom: 1px solid var(--line); }
-  /* The section links: on a phone they take two rows, so each is still big enough to tap and the clock keeps its size. */
-  #nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
-  #nav[hidden] { display: none; }
+  /* The section links and Notes, under the clock. */
+  #nav { display: flex; gap: 4px; }
   #nav button { padding: 5px; line-height: 0; }
-  #nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  /* One per node: a short name over the count that's ticking, in its owner's colour, faint when it isn't heard; being
-     taken, that team's colour fills it clockwise. */
-  #nav-nodes { display: contents; }
-  #nav button.nn { width: 46px; height: 36px; padding: 0 2px; overflow: hidden; font: 700 12px/1.15 system-ui, sans-serif; border-width: 2px; }
-  #nav button.nn span { display: block; }
-  #nav button.nn .nv { overflow: hidden; white-space: nowrap; }  /* (cut at the edge: the name never changes the size) */
-  #nav button.nn .nt { font: 700 11px/1.15 ui-monospace, Consolas, monospace; }
-  #nav button.nn .nt:empty { display: none; }
-  #nav button.nn.held { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
-  #nav button.nn.own { color: #111; }
-  #nav button.nn.off { opacity: .45; }
+  #nav button[hidden] { display: none; }
+  #nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  /* One per node: its name over its timer, in its owner's colour, faint when it isn't heard; being taken, that team's colour
+     fills it clockwise. The lid pressed, whatever that does: the letters the other way round. A green edge: this page's
+     active link; green on the left only: a passive one. A line's are together on its colours, in its order. */
+  #nav-nodes { display: flex; flex-wrap: wrap; align-content: center; gap: 4px; flex: 1; min-width: 0; }
+  #nav-nodes[hidden] { display: none; }
+  #nav-nodes .pill { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; margin: -3px 0; border-radius: 11px; }
+  button.nn { flex: none; width: 46px; height: 36px; padding: 0 1px; overflow: hidden; font: 700 12px/1.15 system-ui, sans-serif; border: 2px solid var(--line); color: #fff; }
+  button.nn span { display: block; }
+  button.nn .nv { overflow: hidden; white-space: nowrap; }  /* (cut at the edge: the name never changes the size) */
+  button.nn .nt { font: 700 11px/1.15 ui-monospace, Consolas, monospace; }
+  button.nn .nt:empty { display: none; }
+  button.nn.own { color: #111; }
+  button.nn.lid { color: #111; text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 0 4px #fff; }
+  button.nn.own.lid { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
+  button.nn.lk-pass { border-left: 4px solid var(--ok); padding-right: 3px; }
+  button.nn.lk-act { border: 3px solid var(--ok); padding: 0; }
+  button.nn.off { opacity: .45; }
   #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; }
   .clk { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-left: auto; }
-  #notes-b { padding: 5px; line-height: 0; }
-  #notes-b svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
   #notes-b.has { color: var(--accent); }
   dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; width: min(560px, 94vw); max-height: 86vh; }
   dialog::backdrop { background: #000a; }
@@ -80,7 +84,6 @@
   .lkb.none::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; border-top: 2px solid #d8d2e2; transform: rotate(-45deg); }
   .lkb.again { opacity: 1; border-style: solid; cursor: pointer; }
   .tb .pie.lid, .tb.own .pie.lid { background: none !important; border-color: #fff; }
-  #nav button.nn.lid { border-color: #fff; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
   /* How this page hears it, and its mode: small line icons (IC). */
   .ic { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
@@ -260,26 +263,27 @@
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
   footer a, .note a { color: var(--accent); }
-  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
+  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } button.nn { height: 34px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
 </style>
 </head>
 <body>
 <header>
-  <nav id="nav" aria-label="Sections" hidden>
-    <button data-to="game" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4"/><rect x="3" y="10" width="18" height="4"/><rect x="3" y="16" width="18" height="4"/></svg></button>
-    <button data-to="map-d" title="Map" aria-label="Map"><svg viewBox="0 0 24 24"><path d="M12 21c-4-5-6.5-8-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 13 16 16 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></svg></button>
-    <button data-to="tl-d" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></button>
-    <span id="nav-nodes"></span>
-  </nav>
+  <div id="nav-nodes" aria-label="Nodes" hidden></div>
   <div class="clk">
     <div id="wall" title="Wall clock">--:--:--</div>
-    <button id="notes-b" title="Notes" aria-label="Notes"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19z"/><path d="M14 6l4 4"/></svg></button>
+    <nav id="nav" aria-label="Sections">
+      <button data-to="game" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4"/><rect x="3" y="10" width="18" height="4"/><rect x="3" y="16" width="18" height="4"/></svg></button>
+      <button data-to="map-d" title="Map" aria-label="Map"><svg viewBox="0 0 24 24"><path d="M12 21c-4-5-6.5-8-6.5-11.5a6.5 6.5 0 0 1 13 0C18.5 13 16 16 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></svg></button>
+      <button data-to="tl-d" title="Timeline" aria-label="Timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></button>
+      <button id="notes-b" title="Notes" aria-label="Notes"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19z"/><path d="M14 6l4 4"/></svg></button>
+    </nav>
   </div>
 </header>
 <dialog id="notes">
   <div class="row"><h2 class="grow">Notes</h2><button class="nt-close" aria-label="Close">✕</button></div>
   <form class="row"><input class="nt-new grow" placeholder="Add a note…" aria-label="New note" autocomplete="off"><button class="primary">Add</button></form>
   <div class="nt-list"></div>
+  <div class="row"><button class="nt-clear danger" title="Deletes every note from this browser. Export and Save recording keep a copy of them first">Clear all</button></div>
   <p class="note">Each is stamped with the moment you began typing it. Tap one to change it. Kept in this browser, marked on the
     timeline, and saved with its Export and with the recording.</p>
 </dialog>
@@ -303,7 +307,8 @@
       <div id="ov-help" hidden>
         <p class="note">Tap a node's name to go to it. A node being captured shows a ring filling in that team's colour, here,
           on its button at the top and on the map. A press that isn't capturing (it's locked out or paused, say) shows a white
-          circle in its place: to see which one it is.</p>
+          circle in its place: to see which one it is. At the top, any press turns the name's black and white round; a green
+          edge is your active connection, green on the left only a passive one; nodes in a line are together on its colours.</p>
         <div id="ic-key" class="ic-key"></div>
       </div>
       <div class="gamebar">
@@ -340,7 +345,7 @@
           <button data-all="meshoff" class="danger" title="Drops links to the other nodes after a few seconds; they still run as normal. A line overrules it.">Mesh off</button>
         </div>
         <div class="row">
-          <button data-all="ship" class="danger" title="Every node into shipping: deep sleep with Bluetooth off, for carrying them. Each is turned on again by hand: hold its lid 5 s until it says LEt gO, let go, then tap three times">Shipping all</button>
+          <button data-all="ship" class="danger" title="Every node into shipping: deep sleep with Bluetooth off, for carrying them. Each is turned on again by hand: hold its lid 7 s until it says LEt gO, let go, then tap three times">Shipping all</button>
           <button data-all="disconnect" title="This page lets go of every node it's connected to (they carry on). Reconnect is in each node's Advanced.">Disconnect all</button>
         </div>
       </details>
@@ -623,7 +628,7 @@
         <span class="btns">
           <button data-op="on" class="pw-on">On</button>
           <button data-op="off" class="pw-off danger">Off</button>
-          <button data-op="factoryoff" class="danger" title="Shipping mode: deep sleep with Bluetooth off, kept through resets. To turn it on: hold the lid 5 s until it says LEt gO, let go, then tap three times as it counts down.">Shipping</button>
+          <button data-op="factoryoff" class="danger" title="Shipping mode: deep sleep with Bluetooth off, kept through resets. To turn it on: hold the lid 7 s until it says LEt gO, let go, then tap three times as it counts down.">Shipping</button>
           <button data-op="reboot" class="danger">Reboot</button>
         </span>
       </div>
@@ -1163,6 +1168,8 @@ const net = {
   // What this page already has, so the button sends only what's missing; then this page's own events
   // that haven't come back yet.
   sendSummary(link) {
+    link.has = null;  // (it says again: admin)
+    link.since = link.lastItems = performance.now();
     timeline.sendSummary(link);
     timeline.histStart(link);
     admin.send(true);
@@ -1193,49 +1200,66 @@ const net = {
 };
 
 // ---- this page's own events (admin actions) --------------------------------------------
-// Logged here first, then sent through the active link until they come back from the network (the button
-// it reached passes them on, and back to this page). Each frame starts with the newest of them that has come
-// back (the anchor), so a button takes them only in order, joined on to what it has; a page's first event
-// each session, and the first after half an hour, is a snapshot (SNAP_ADMIN), so a button can place them in time.
+// Logged here first (timeline.ev, kept across reloads), then sent through the active link. The node on it sends back the
+// ones of this page's it has, on becoming the active one and as it takes new ones (link.has: the newest of them), and gets
+// the rest from there, in order, each frame starting with one it has so it can join them on. So one that missed some (it
+// was off, or out of the others' reach) gets those first: a node never takes an event from before its newest, so a later
+// one given to it alone would cut the others off for good. The first ever, and the first after half an hour, is a snapshot
+// (SNAP_ADMIN), so a button can place them in time.
+// A new active link that hasn't sent any of this page's back has none: when it has said nothing for OWN_QUIET_MS and has been
+// the active one for OWN_WAIT_MS, or for OWN_MOST_MS whatever it's still sending.
+const OWN_QUIET_MS = 1500, OWN_WAIT_MS = 5000, OWN_MOST_MS = 30000;
 const admin = {
-  mine: [],      // [{t, type, body}], oldest first, not yet back from the network (the first may be the anchor)
-  anchor: null,  // the newest of them that has come back
+  mine: [],      // [{t, type, body}], oldest first, not yet back from any node
   lastSent: 0,
   put(type, body) {
     const now = net.now64(), newest = timeline.newest(net.origin);
     let t = Math.max(now, newest + 1, this.mine.length ? this.mine[this.mine.length - 1].t + 1 : 0);
-    const lastSnap = [...this.mine].reverse().find(e => e.type === EV.SNAP) || timeline.lastSnap(net.origin);
-    // (the first this session too: without an anchor a button can't join it on to what it has)
-    if (!lastSnap || t - lastSnap.t > 30 * 60e3 || (!this.anchor && !this.mine.length)) {
-      this.mine.push({ t, type: EV.SNAP, body: Uint8Array.of(SNAP_ADMIN) });
-      t++;
-    }
-    this.mine.push({ t, type, body });
-    timeline.addOwn(t, type, body);  // (shown at once; the button's echo confirms it)
+    const lastSnap = timeline.lastSnap(net.origin);
+    const add = (type, body) => { this.mine.push({ t, type, body }); timeline.addOwn(t, type, body); t++; };  // (shown at once; the button's echo confirms it)
+    if (!lastSnap || t - lastSnap.t > 30 * 60e3) add(EV.SNAP, Uint8Array.of(SNAP_ADMIN));
+    add(type, body);
     this.send(true);
   },
-  // An event of this page's came back from the network: it's in.
+  // An event of this page's came back from the node on the active link: it has it, and every one before it.
   back(t) {
-    const done = this.mine.filter(e => e.t <= t);
-    if (!done.length) return;
-    this.anchor = done[done.length - 1];
+    const link = net.active;
+    if (!link || link.has !== null && link.has >= t) return;
+    link.has = t;
     this.mine = this.mine.filter(e => e.t > t);
     timeline.changed();
-    if (this.mine.length && !this.soon) {  // (the rest, if they didn't all fit in one frame)
+    if (!this.soon) {  // (the rest, if there are any: after a missed run, or when they didn't all fit in one frame)
       this.soon = true;
       setTimeout(() => { this.soon = false; this.send(true); }, 50);
     }
   },
   pending() { return this.mine.length; },
+  // What the node on this link hasn't got, from the last it has. Null while that isn't known yet: a new active link sends
+  // what it has within moments, among the other events it's bringing. If it has none, from the snapshot the first one not
+  // yet back can be placed from (at once when no node has ever had one: there's nothing before it to miss).
+  rest(link) {
+    const all = timeline.ev.get(net.origin) || [], first = this.mine[0], t = performance.now();
+    if (!first && t - link.lastItems < 1000) return null;  // (still bringing what it has)
+    let i = all.length - 1;
+    if (link.has !== null) {
+      while (i >= 0 && all[i].t > link.has) i--;
+      return i === all.length - 1 ? [] : all.slice(Math.max(i, 0));
+    }
+    if (!first) return [];
+    if (all.length && all[0].t === first.t) return all;
+    if (t - link.since < OWN_WAIT_MS || t - link.lastItems < OWN_QUIET_MS && t - link.since < OWN_MOST_MS) return null;
+    while (i > 0 && !(all[i].type === EV.SNAP && all[i].t <= first.t)) i--;
+    return all.slice(i);
+  },
   send(now) {
     const link = net.active && net.active.up ? net.active : null;
-    if (!link || !this.mine.length) return;
-    if (!now && performance.now() - this.lastSent < ADMIN_RESEND_MS) return;
+    if (!link || !now && performance.now() - this.lastSent < ADMIN_RESEND_MS) return;
+    const items = this.rest(link), out = [];
+    if (!items || !items.length) return;
     this.lastSent = performance.now();
-    const items = [...(this.anchor ? [this.anchor] : []), ...this.mine], out = [];
     let size = 6;
     for (const e of items) {
-      const len = 1 + (e.type === EV.SNAP ? 5 : 0) + e.body.length;
+      const len = 1 + (e.type === EV.SNAP ? 5 : 0) + e.d.length;
       if (size + 8 + len > FRAME_MAX) break;
       out.push(e);
       size += 8 + len;
@@ -1243,11 +1267,11 @@ const admin = {
     const [f, dv] = frame(F_ITEMS, size - 6);
     let o = 6;
     for (const e of out) {
-      const snap = e.type === EV.SNAP, len = 1 + (snap ? 5 : 0) + e.body.length;
+      const snap = e.type === EV.SNAP, len = 1 + (snap ? 5 : 0) + e.d.length;
       dv.setUint16(o, net.origin, true); dv.setUint8(o + 2, S_EV); dv.setUint32(o + 3, e.t >>> 0, true); dv.setUint8(o + 7, len);
       f[o + 8] = e.type;
       if (snap) { let hi = Math.floor(e.t / 2 ** 24); for (let k = 0; k < 5; k++) { f[o + 9 + k] = hi & 255; hi = Math.floor(hi / 256); } }
-      f.set(e.body, o + 9 + (snap ? 5 : 0));
+      f.set(e.d, o + 9 + (snap ? 5 : 0));
       o += 8 + len;
     }
     link.write(f).catch(e => console.warn("admin events:", e.message));
@@ -1981,6 +2005,8 @@ class Link {
     this.lastRx = 0;
     this.info = null;
     this.error = "";
+    this.has = null;     // the newest of this page's own events the node has, as far as it has said while active (admin)
+    this.since = this.lastItems = 0;  // when it became the active link, and its last events
     device.addEventListener("gattserverdisconnected", () => this.onDisconnect());
     net.links.add(this);
     this.connect();
@@ -2070,6 +2096,7 @@ class Link {
         }
         break;
       case F_ITEMS:
+        this.lastItems = performance.now();
         if (this === net.active) net.onItems(dv);
         break;
       case F_SCAN:
@@ -2200,6 +2227,39 @@ const icon = k => { const [t, c, d] = IC[k]; return d ? `<svg class="${c}" viewB
 document.getElementById("ic-key").innerHTML = [["Your connection to it", ["act", "pass", "gone", "again", "none"]], ["How you hear it", ["direct", "mesh", "wait", "quiet", "out", "lost", "alone"]],
   ["Its mode, as last heard", ["on", "half", "dim", "auto", "off", "peek"]]].map(([h, ks]) => `<b>${h}</b>` + ks.map(k => `${icon(k)}<span>${IC[k][0]}</span>`).join("")).join("");
 
+// ---- the nodes in the top bar -------------------------------------------------------
+// Those of a line together, in its order, on a pill of its colours that goes to the next row as one; the others fill the
+// rows' ends, before the lines or after them, so they take as few rows as they can.
+const navBar = {
+  key: "",
+  place() {
+    const box = document.getElementById("nav-nodes"), all = [...buttons.values()], W = box.clientWidth;
+    const groups = typeof lines === "undefined" || !all.length ? new Map() : lines.groups();
+    const units = [...groups].filter(([, g]) => g.length > 1).map(([id, g]) => ({ id, ids: g.map(b => b.id) }));
+    const inLine = new Set(units.flatMap(u => u.ids)), rest = all.filter(b => !inLine.has(b.id)).map(b => ({ id: 0, ids: [b.id] }));
+    const key = JSON.stringify([W, units, rest]);
+    if (key === this.key || !W) return;
+    this.key = key;
+    const wide = u => u.ids.length * 50 - 4 + (u.id ? 6 : 0), rows = [];
+    const fit = u => {
+      const r = rows.find(r => r.w + 4 + wide(u) <= W);
+      if (r) { r.u.push(u); r.w += 4 + wide(u); }
+      else rows.push({ u: [u], w: wide(u) });
+    };
+    units.sort((a, b) => b.ids.length - a.ids.length || a.id - b.id).forEach(fit);
+    rest.forEach(fit);
+    box.replaceChildren(...rows.flatMap(r => r.u).map(u => {
+      if (!u.id) return buttons.get(u.ids[0]).nav;
+      const p = document.createElement("span");
+      p.className = "pill";
+      p.title = `Line ${lineNo(u.id)}`;
+      p.style.background = lineCol(u.id);
+      p.append(...u.ids.map(i => buttons.get(i).nav));
+      return p;
+    }));
+  },
+};
+
 // ---- one button in the network ------------------------------------------------------
 class Btn {
   constructor(id) {
@@ -2225,7 +2285,8 @@ class Btn {
     this.nav = document.createElement("button");
     this.nav.innerHTML = `<span class="nv"></span><span class="nt"></span>`;
     this.nav.addEventListener("click", show);
-    document.getElementById("nav-nodes").append(this.nav);
+    this.nav.className = "nn off";
+    navBar.place();
     document.getElementById("ov").append(this.row);
     const sel = $(this.el, ".sound");
     SOUNDS.forEach((n, i) => sel.add(new Option(n, i)));
@@ -2341,7 +2402,7 @@ class Btn {
         case "meshon": return this.send(OP.MESH_ON);
         case "meshoff": if (confirm(`Mesh off for ${this.label()}? It drops its links to the other nodes.`)) this.send(OP.MESH_OFF); return;
         case "factoryoff":
-          if (confirm(`Shipping mode for ${this.label()}? Deep sleep with Bluetooth off, so it leaves the network and this page can't reach it. To turn it on: hold its lid 5 s until it says LEt gO, let go, then tap three times.`)) { this.send(OP.FACTORY_OFF); closeLinksSoon(this.link() ? [this.link()] : []); }
+          if (confirm(`Shipping mode for ${this.label()}? Deep sleep with Bluetooth off, so it leaves the network and this page can't reach it. To turn it on: hold its lid 7 s until it says LEt gO, let go, then tap three times.`)) { this.send(OP.FACTORY_OFF); closeLinksSoon(this.link() ? [this.link()] : []); }
           return;
         case "reboot": if (confirm(`Reboot ${this.label()}? The game state is lost; settings are kept.`)) this.send(OP.REBOOT); return;
         case "copyall": return this.copyToAll();
@@ -2553,22 +2614,30 @@ class Btn {
 
   // Its name for the top bar, cut where it doesn't fit; a default name is its id.
   shortName() { return this.label().trim().replace(/^Button-(?=[0-9A-F]{4}$)/i, ""); }
-  renderNav(live) {
-    const s = this.state, c = this.cfg, b = this.nav, known = s && c, who = known ? (s.won ? s.winner : s.owner) : -1;
-    // The count that's ticking: in a line, the sooner of the teams' waits to take it; else its owner's clock.
-    let t = "";
-    if (known && live && !s.won) {
-      const w = this.line && this.line.id ? [0, 1].map(k => lineRule(this, k)).filter(r => r.enabled && r.wait > 0).map(r => r.wait) : [];
-      if (w.length) t = fmtMs(Math.min(...w), true);
-      else if (s.running && s.owner >= 0 && this.gameMode() !== MODE_TEAMS) t = fmtMs(this.liveTime(s.owner), !c.countUp);
+  // Its timer there, as the overview has it: in a line, the sooner of the teams' waits to take it; else its owner's clock,
+  // running or not, or with no owner the shared one, or the nearer of the two.
+  navTime(live) {
+    const s = this.state, c = this.cfg;
+    if (!s || !c || !live) return "";
+    if (this.line && this.line.id && !s.won) {
+      const w = [0, 1].map(k => lineRule(this, k)).filter(r => r.enabled && r.wait > 0).map(r => r.wait);
+      return w.length ? fmtMs(Math.min(...w), true) : "";
     }
-    const held = known && live && s.held && s.holdStage === 0 && !s.won && !s.gamePaused && s.target >= 0;
-    b.className = "nn" + (held ? " held" : who >= 0 ? " own" : "") + (this.tapped() && !held ? " lid" : "") + (live ? "" : " off");
+    const m = this.gameMode();
+    if (m !== MODE_ONE && m !== MODE_TWO) return "";
+    const who = s.won ? s.winner : s.owner, t = who >= 0 ? this.liveTime(who) : (c.countUp ? Math.max : Math.min)(this.liveTime(0), this.liveTime(1));
+    return fmtMs(t, !c.countUp);
+  }
+  renderNav(live) {
+    const s = this.state, c = this.cfg, b = this.nav, known = s && c, who = known ? (s.won ? s.winner : s.owner) : -1, lk = this.link();
+    const taking = known && live && s.held && s.holdStage === 0 && !s.won && !s.gamePaused && s.target >= 0;
+    b.className = "nn" + (who >= 0 ? " own" : "") + (this.tapped() ? " lid" : "") + (live ? "" : " off") +
+      (!lk || !lk.up ? "" : lk === net.active ? " lk-act" : " lk-pass");
     $(b, ".nv").textContent = this.shortName();
-    $(b, ".nt").textContent = t;
+    $(b, ".nt").textContent = this.navTime(live);
     b.title = this.label();
     const base = who >= 0 ? c.colour[who] : "#2d2738";
-    b.style.background = held ? `conic-gradient(${c.colour[s.target]} ${Math.min(360, 360 * s.heldMs / c.holdMs)}deg, ${base} 0)` : who >= 0 ? base : "";
+    b.style.background = taking ? `conic-gradient(${c.colour[s.target]} ${Math.min(360, 360 * s.heldMs / c.holdMs)}deg, ${base} 0)` : who >= 0 ? base : "";
   }
 
   render() {
@@ -2823,7 +2892,7 @@ document.getElementById("game").addEventListener("click", ev => {
       if (!confirm(`Power off all ${live.length} nodes?`)) return;
       data = cmd(OP.POWER_OFF); closeLinksSoon([...net.links]); break;
     case "ship":
-      if (!confirm("Shipping for every node? Deep sleep with Bluetooth off: this page can't turn them on again. Each takes a 5 s hold of its lid, let go when it says so, then three taps.")) return;
+      if (!confirm("Shipping for every node? Deep sleep with Bluetooth off: this page can't turn them on again. Each takes a 7 s hold of its lid, let go when it says so, then three taps.")) return;
       data = cmd(OP.FACTORY_OFF); closeLinksSoon([...net.links]); break;
     case "disconnect": for (const l of [...net.links]) l.close(); return;
     case "meshon": case "meshoff": {
@@ -2921,7 +2990,10 @@ function tick() {
   reach.update();
   const all = [...buttons.values()], live = all.filter(x => x.live());
   document.getElementById("game").hidden = document.getElementById("det-title").hidden = !net.links.size && !all.length;
-  document.getElementById("nav").hidden = document.getElementById("game").hidden;
+  const none = document.getElementById("game").hidden;
+  document.getElementById("nav-nodes").hidden = none;
+  for (const b of document.querySelectorAll("#nav [data-to]")) b.hidden = none;
+  navBar.place();
   document.getElementById("all-count").textContent = `(${live.length} in network)`;
   renderLinks();
   const gp = live.filter(x => x.state.gamePaused).length;

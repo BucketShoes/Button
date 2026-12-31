@@ -29,6 +29,7 @@ const notes = (() => {
   function render() {
     document.getElementById("notes-b").classList.toggle("has", all.length > 0);
     if (!dlg.open) return;
+    dlg.querySelector(".nt-clear").disabled = !all.length;
     list.replaceChildren(...[...all].reverse().map(n => {
       const e = document.createElement("div");
       if (n.id !== editing) {
@@ -75,6 +76,11 @@ const notes = (() => {
     add(input.value, typed || Date.now());
     input.value = "";
     typed = 0;
+  });
+  dlg.querySelector(".nt-clear").addEventListener("click", () => {
+    if (!all.length || !confirm(`Delete all ${all.length} note${all.length === 1 ? "" : "s"} from this browser? The timeline's Export and Save recording keep a copy, if you've used them.`)) return;
+    all = []; editing = null;
+    save();
   });
   dlg.querySelector(".nt-close").addEventListener("click", () => dlg.close());
   dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });  // (outside it)
