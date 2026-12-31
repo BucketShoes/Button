@@ -307,12 +307,12 @@ The payload is u8 type, then its data. The time is the item's version (the low 3
 origin); a snapshot's data starts with the high 40 bits of its time, and every other event is placed as the first
 time at or after the one before it from the same origin. So a receiver takes an origin's events only in order, and
 from a snapshot; a sender starts each origin at a snapshot when the receiver has nothing it can join on to. Every button keeps every button's events
-(`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line and the status, so
-it's a whole place to start reading from.
+(`design/lines-timeline.md`, "Timeline"). Each snapshot is followed by the settings, the line, the status, the
+connections and the place, so it's a whole place to start reading from.
 
 | Type | Event | Data |
 |---|---|---|
-| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset, 3 settings, 4 line, 5 hold to pause, 6 rewind, 7 a page's own: nothing else follows), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms, moved on by the time it wasn't running, so now minus this is how long it has been owned by its owner, running; 0 unknown), u16 admin |
+| 0 | snapshot | u8[5] time high bits, u8 cause (0 start, 1 every 30 min, 2 reset (until 2026-12-31, now event 20), 3 settings, 4 line, 5 hold to pause, 6 rewind, 7 a page's own: nothing else follows), u8 flags (bit0 running, bit1 game paused, bit2 was running before it, bit3 fresh, bit4 counts up, bit5 in a line), i8 owner, i8 winner, i32 ×2 clocks, u8 mode, u8 power, u32 owner changed at (network ms, moved on by the time it wasn't running, so now minus this is how long it has been owned by its owner, running; 0 unknown), u16 admin |
 | 1 | captured (a hold) | i8 team, u16 ms since it was taken (logged at the hold's result); also running, and out of any game pause |
 | 2 | owner set by an admin | i8 owner, u16 admin |
 | 3 | clock set by an admin | u8 team, i32 the value after it, u16 admin |
@@ -327,11 +327,13 @@ it's a whole place to start reading from.
 | 12 | hold stage reached | u8 stage (as type 8), u16 ms held, u8 flags (from 2026-12-25; bit0 a line says no): shown as it goes, not final until the result. Stage 0 with bit0: locked out part way, by a neighbour's capture |
 | 13 | settings | `config_t` (67 bytes, as characteristic 3; 62 in version 10, 60 in 9, 51 before version 9, 50 before version 8, 48 before 7, 46 before 6) |
 | 14 | line | u16 id (0: none), u8 type, u8 ends, u16 retake s, u16 advance s, u8 its team after a reset in the line (0 uncaptured, 1, 2), u8 n, n × u16 node ids in order |
-| 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low, bits 4-5 from 2026-12-24 its FTM ranging, for the radio schedule's list: 0 not stated, 1 not ranging, 2 ranging fixed, 3 ranging mobile), posted on any change and at least every 29.5 min of network time, i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 n, n × (u16 node id, i8 RSSI, u8 PHY) for each button it has a working link to (10 at most), then (from 2026-12-21) i8 chip temperature in °C (−128: no reading; missing from older firmware) |
+| 15 | status | u8 flags (bit0 USB, bit1 dimmed, bit2 half the LEDs, bit3 battery low, bits 4-5 from 2026-12-24 its FTM ranging, for the radio schedule's list: 0 not stated, 1 not ranging, 2 ranging fixed, 3 ranging mobile), posted on any change and at least every 29.5 min of network time, i8 battery %, u16 battery mV (the estimate), u16 VSYS mV, u16 VBUS mV, u16 time awake per mille, u8 phone connections, u8 255 (until 2026-12-31: u8 n, then n × its links as in event 21), then (from 2026-12-21) i8 chip temperature in °C (−128: no reading; missing from older firmware) |
 | 16 | admin action (a page's) | u16 target node (0xFFFF all), u8 kind (0: a command, as for characteristic 4; 1: settings, 62 bytes), then the data |
 | 17 | line proposal (forming) | u16 id, u8 n, n × u16 node ids |
 | 18 | line confirmed (forming) | u16 id, u8 n, n × u16 node ids: from the proposer whose proposal won, the line as it has it (latecomers included), final; every member takes it as it is |
 | 19 | place | u8 mode (0 free, 1 locked, 2 mobile), u8 flags (bit0 a position given, bit1 can range with FTM, bit2 the position is x, y; before 2026-12-09 it was a latitude and longitude in 1e-7 degrees, now ignored), i32 x, i32 y (cm east and north of the map's origin), u8[6] its Wi-Fi SoftAP MAC (the FTM responder): logged at each start, on change and after every snapshot |
+| 20 | reset (from 2026-12-31) | i8 owner, u8 flags (as a snapshot's), i32 ×2 clocks, u32 owner changed at (as a snapshot's), u16 admin (0: a hold, whose result comes just before it). A reset by a settings or line change is in that snapshot instead |
+| 21 | connections (from 2026-12-31) | u8 n, n × (u16 node id, i8 RSSI, u8 PHY), by node id: each node it has a working link to (10 at most), when one comes or goes |
 
 Admin: the origin id of the page whose action it was, 0xFFFF for a page connected straight to the button's
 characteristics, 0 for something done on the button.
@@ -341,7 +343,10 @@ When each is logged:
 - **Game state:** by comparing it with what was last logged, after anything that may change it; a hold's at its
   result (it's played and shown as it goes, but only final when it's let go). Held on to power off, nothing of the
   hold happened: the game is as it was at the press, still running, and the result is logged before it goes off.
-- **Status:** when the flags, the phones or the links change, and the battery when its percent has moved 2 or more
+- **Connections:** when a link to another node comes or goes.
+- **An event a snapshot brings with it** (settings, line, status, connections, place), when it's what makes a 30 min
+  snapshot due, is only in the snapshot.
+- **Status:** when the flags or the phones change, and the battery when its percent has moved 2 or more
   (at most once a minute).
 - **Settings and line:** on every change, and after every snapshot.
 

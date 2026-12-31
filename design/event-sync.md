@@ -24,8 +24,9 @@ are gone. "As built" at the end has the values and the choices made while buildi
 - **Snapshots** stay as now: the occasional full state (at a start, a reset, a settings or line change, a rewind,
   every 30 min of activity), so a reader can start from one.
 - **Accepted late:** an event changes things whenever it arrives, in its origin's order (order across origins can't
-  be relied on). No deadlines, playing a sound included, except identifying one button: a button that flashes
-  several seconds after it was asked for can be taken for the wrong one, so that has a deadline of a few seconds.
+  be relied on). (As first built there were no deadlines, playing a sound included, except identifying one button; from 2026-12-31 they
+  all have one, below.) A button that flashes
+  several seconds after it was asked for can be taken for the wrong one, so that has the shortest, a few seconds.
   Identify all is a check of how well the clocks agree: late, it flashes out of step, which shows that.
 - **Durations are measured on the button's own clock.** Network time only places events in the timeline; it can
   jump (an off button joins with a later time, or the slow crystals catch up), so nothing a button times uses it.
@@ -171,15 +172,22 @@ are gone. "As built" at the end has the values and the choices made while buildi
 - **A page's events** enter at the active link, joined on to the newest of them that node has sent back, so a button takes
   them only in order; the page sends the rest again every 2 s until they come back too (below). Its origin id and its own
   events are kept across reloads; the first, and one every half hour, is a snapshot (cause 7), so any button can place them.
-- **Deadlines:** none, except identifying one button: 3 s. An action from before a button's current start (less a
+- **Deadlines** (from 2026-12-31; none before, but identifying one button): an action that arrives later than this isn't
+  carried out. 2 min for what takes a button out of the game or is only for the moment (Power off, Shipping, Mesh off,
+  Reboot, Defaults, erasing the scan log, sounds, identify, battery); 30 min for the rest (owners, clocks, pauses,
+  settings, lines, places); 3 s for identifying one button. The button checks, so it's the same for one that comes from
+  another button and one the page sends again. An action from before a button's current start (less a
   minute, moved on with its network time jumps) is history and isn't carried out: a button that joins mid-game
   doesn't replay the evening's actions, while one that was out of range (still running) or restarted gets what it
   missed.
-- **Status:** logged when the flags (USB, dimmed, half the LEDs, low battery), the phone count or the links change;
+- **Status:** logged when the flags (USB, dimmed, half the LEDs, low battery) or the phone count change;
   the battery when it has moved 2 % (at most once a minute); the chip temperature when it has moved 5 °C (at most
   every 3 min), and in every status logged anyway. Uptime, the restart counts and the deep-sleep wake
   details went: the start event has the restart reason and count, and the wake log (characteristic 7) the wakes.
-- **Snapshots** are followed by the settings, the line and the status, so a reader starting at one has everything.
+- **Connections** (from 2026-12-31 an event of their own; before, in the status): logged when a link comes or goes.
+- **Snapshots** are followed by the settings, the line, the status, the connections and the place, so a reader starting at
+  one has everything. When one of those is what makes a 30 min snapshot due, it's only in the snapshot. A reset is a
+  small event of its own (from 2026-12-31; before, a snapshot).
 - **Holds:** the game state of a hold is logged at its result (the snapshot it would have written waits too); the
   capture event says how long ago it was taken, so the line lockouts still count from the capture point. A hold that
   ended some other way (it went off) gets its result logged then.

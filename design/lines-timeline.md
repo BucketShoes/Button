@@ -108,7 +108,7 @@ items replaced.
 - **Snapshots** carry their whole time; every other record carries the low 24 bits (a 4.66 h window), placed as
   the first time at or after the record before it from the same origin. A button writes a snapshot before an event
   when its last one is 30 min old, so its records are never far apart. Snapshots are also written at every start,
-  reset, settings change, line change and hold-to-pause, so the page never rebuilds across a mode change.
+  settings change, line change and hold-to-pause, so the page never rebuilds across a mode change.
 - **Catch-up has no time limit:** a sender looks through its own log and sends what's missing, for each origin
   starting at one of its snapshots. A button's catch-up goes back as far as the other's log does (64 KB at most until
   2026-12-29).

@@ -65,7 +65,10 @@
     function putEv(type, bytes) {
       let t = netMs();
       if (t <= evLast) t = evLast + 1;
-      if (type !== EV.SNAP && (!evSnap || t - evSnap > 30 * 60000)) { snapshot(1); t = Math.max(t, evLast + 1); }
+      if (type !== EV.SNAP && (!evSnap || t - evSnap > 30 * 60000)) {
+        snapshot(1);
+        if ([EV.SETTINGS, EV.LINE, EV.STATUS, EV.CONNS, EV.PLACE].includes(type)) return;  // (the snapshot has just said it)
+        t = Math.max(t, evLast + 1); }
       evLast = t;
       if (type === EV.SNAP) evSnap = t;
       ev.push({ t, type, bytes: Uint8Array.from(bytes) });
@@ -80,11 +83,14 @@
       return 4960 + (d.id * 37) % 180 - (pct < 90 ? 110 : 30) + Math.round(10 * Math.sin(t / 7e5 + d.id));
     }
     function statusBytes(pct, flags, t = netMs(), railsOn = s.power <= 1) {
-      const nb = LINKS[d.id], mv = mvOf(pct), usb = flags & 1;
+      const mv = mvOf(pct), usb = flags & 1;
       const ftm = railsOn && cfg.scan & 4 ? 2 : 1;  // (its ranging, bits 4-5: fixed, or not ranging)
       return [flags | (mv < 3500 ? 8 : 0) | ftm << 4, Math.round(pct) & 255, ...u16(mv), ...u16(usb ? 4150 : mv - 15), ...u16(vbusOf(pct, t, usb, railsOn)),
-        ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, nb.length,
-        ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3]), 30 + d.id % 12];
+        ...u16(usb ? 1000 : 25 + (d.id * 13) % 20), d.direct ? 1 : 0, 255, 30 + d.id % 12];
+    }
+    function connsEv() {
+      const nb = LINKS[d.id];
+      putEv(EV.CONNS, [nb.length, ...nb.flatMap(id => [...u16(id), (-55 - ((id * 7 + d.id) % 30)) & 255, 3])]);
     }
     function status() { putEv(EV.STATUS, statusBytes(s.batt, 0)); }
     function lineEv() {
@@ -98,7 +104,13 @@
       putEv(EV.SETTINGS, [...new Uint8Array(encodeConfig(cfg))]);
       lineEv();
       status();
+      connsEv();
       placeEv();
+    }
+    function resetEv(admin = 0) {
+      Object.assign(lg, { owner: s.owner, winner: s.winner, gp: s.gamePaused, running: s.running });
+      putEv(EV.RESET, [s.owner & 255, s.running | s.gamePaused << 1 | s.wasRunning << 2 | cfg.countUp << 4 | (line.id ? 32 : 0),
+        ...i32(Math.round(s.time[0])), ...i32(Math.round(s.time[1])), 0, 0, 0, 0, ...u16(admin)]);
     }
     // Where the map has it (the place event): u8 mode, u8 flags (bit0 a position, bit1 can range, bit2 it's x, y), i32 x, i32 y
     // (cm from the map's origin), SoftAP MAC.
@@ -159,7 +171,7 @@
       switch (op) {
         case OP.START: s.running = s.winner < 0; s.gamePaused = false; break;
         case OP.PAUSE: s.running = false; break;
-        case OP.RESET: reset(); snapshot(2, admin); break;
+        case OP.RESET: reset(); resetEv(admin); break;
         case OP.SET_TIME: s.time[v.getUint8(1)] = v.getInt32(2, true); share(v.getUint8(1)); break;
         case OP.ADD_TIME: { const t = v.getUint8(1); s.time[t] = Math.max(0, s.time[t] + v.getInt32(2, true)); share(t); break; }
         case OP.SET_OWNER: s.owner = v.getInt8(1); if (s.owner >= 0 && !timed() && !s.gamePaused) s.running = true; break;
@@ -285,7 +297,7 @@
       reset();
       Object.assign(s, { owner: d.owner, running: d.running, time: d.time.slice(), gamePaused: false });
       s.target = d.owner >= 0 ? 1 - d.owner : d.fav;
-      snapshot(2);
+      resetEv();
     };
     history();
     snapshot(0);
