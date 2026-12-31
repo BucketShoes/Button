@@ -4507,8 +4507,11 @@ static void render_leds(uint32_t now)
     rgb_t ring[6] = {0};  // clockwise from north
     bool ring_line = false, centre_line = false;  // in a line's colours: full brightness, whatever the setting
 
-    // The team LEDs: medium, but while a capture builds as bright as the ring's lit LEDs.
-    int centre = capture_building() ? 255 : CENTRE_LEVEL;
+    // The team LEDs: medium, but while a capture builds as faint as the ring's unlit LEDs, so the team it's for is the
+    // only colour that stands out. (Relative to the overall level then, capture_level, as the ring's.)
+    const bool building = capture_building();
+    const int faint = (FILL_DIM_ABS * 255 + capture_level() / 2) / capture_level();
+    int centre = building ? faint : CENTRE_LEVEL;
     // In a line, its colours in place of the teams', so which line it's in can always be seen.
     frame[LED_IDX_TEAM1] = rgb_scale(in_line() ? line_colour(s_line.id, 0) : team_colour(0), centre);
     frame[LED_IDX_TEAM2] = rgb_scale(in_line() ? line_colour(s_line.id, 1) : team_colour(1), centre);
@@ -4552,8 +4555,7 @@ static void render_leds(uint32_t now)
             // (a line said no: the ring stays as it is)
         } else if (s_hold_stage == HS_BUILD) {
             rgb_t c = s_hold_target >= 0 ? team_colour(s_hold_target) : WHITE;
-            int cl = capture_level();  // (dim is absolute: relative to the overall level here)
-            ring_fill(ring, c, 255, s_hold_slow ? (uint32_t)s_hold_prog : held, h1, (FILL_DIM_ABS * 255 + cl / 2) / cl);
+            ring_fill(ring, c, 255, s_hold_slow ? (uint32_t)s_hold_prog : held, h1, faint);
         } else if (s_hold_stage == HS_CAPTURED) {
             uint32_t c0 = hold_count_ms();  // (until then the call plays over the normal display)
             if (held >= c0) ring_fill(ring, WHITE, 70, held - c0, h2 - c0, 0);
@@ -4586,7 +4588,7 @@ static void render_leds(uint32_t now)
     // button lit in turn (checks the order at a glance); from four taps, the ring stays as it is, a bit brighter so it
     // can still be seen beside the centre at full (beside_line_level).
     bool ring_beside = false;
-    if (line_showing(now) && in_line()) {
+    if (line_showing(now) && in_line() && !building) {
         bool sweep = line_joining(now);
         bool lit = (net_now() / 150) % s_line.n == (uint32_t)(s_line.index - 1);
         for (int i = 0; i < 6 && sweep; i++) ring[i] = rgb_scale(line_colour(s_line.id, ring_half(i)), lit ? 255 : 30);
@@ -4619,7 +4621,7 @@ static void render_leds(uint32_t now)
     }
     if (capture_dark()) memset(frame, 0, sizeof frame);
     int level = identifying(now) ? 255 : led_level();
-    if (capture_building()) level = capture_level();
+    if (building) level = capture_level();
     // (A line's colours at full, but for the cap while BOOT is held; the strip follows the setting.)
     int line_level = led_curve(s_in[IN_BOOT].state ? BOOT_CAP_LED : 255);
     int beside = ring_beside ? beside_line_level(level) : level;
@@ -5577,6 +5579,13 @@ void app_main(void)
             int ident_now = identifying(now) ? 1 + ident_lit(now) : 0;
             if (ident_now != ident_was) {
                 ident_was = ident_now;
+                next_disp = next_led = now;
+            }
+            // The blinks' edges: a pass a little before one (a BLE event, a ranging turn) used to put the displays' next
+            // turn after it, so that edge showed up to 60 ms late (seen as an uneven colon, 2026-12-31).
+            static uint32_t half_was;
+            if (now / BLINK_HALF_MS != half_was) {
+                half_was = now / BLINK_HALF_MS;
                 next_disp = next_led = now;
             }
             static bool blank_was;  // (the distance mode's dark after a ranging window: on its edges too)

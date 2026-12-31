@@ -75,7 +75,8 @@ Agreed design, 2026-11-25. Stages 1 and 2 built. The map is out of scope for now
 - **The line's colours** are split top and bottom: LED1 and the top half of the ring, LED2 and the bottom half, and the
   page's dots the same way up. While a button is in a line the two centre LEDs are in them instead of the team colours,
   at the usual centre brightness; at full while "LinE" shows, the ring then a bit brighter than its setting so it can
-  still be seen beside them.
+  still be seen beside them. While a capture builds they're as faint as the ring's unlit LEDs, so only the new team's
+  colour stands out (the same for the team colours, out of a line).
 - **The letters** are in the case that reads best on 7 segments (A b c d E F G h i J L n o P Q r t U Y), on the page
   too. (The page was first asked to have them always upper case; seen like this, the user liked it better, 2026-12-29.)
 
