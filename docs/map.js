@@ -43,7 +43,8 @@ const map = (() => {
   const TRIES = 20;
   const pos = new Map();     // node id -> {x, y} (the layout, metres)
   let origin = ls("mapOrigin", null);  // {lat, lon, at (Date.now() it was set), how}
-  let view = { cx: 0, cy: 0, scale: 4, fit: true };  // scale: pixels per metre
+  // scale: pixels per metre. fit: shows every node, until it's first moved or zoomed; from then on only that and Fit change the zoom.
+  let view = { cx: 0, cy: 0, scale: 4, fit: true };
   let sat = ls("mapSat", false), offsetM = ls("mapOffset", 0), sel = null;
   let linkMode = ls("mapLink", "plain");  // what the lines between nodes show (map-link)
   let me = null, heading = null, watchId = null, perm = "unknown";  // this phone: {lat, lon, acc}, degrees from north
@@ -164,7 +165,6 @@ const map = (() => {
   function setOrigin(o) {
     origin = { lat: o.lat, lon: o.lon, how: o.how, at: Date.now() };
     lsSet("mapOrigin", origin);
-    view.fit = true;
     render();
   }
   // Due (none yet, or older than ORIGIN_KEEP_MS): worked out again once connected to a button and its places are in
@@ -1044,13 +1044,13 @@ const map = (() => {
       heldAt.set(id, { ...q, until: performance.now() + 60000 });
       setPlace(id, (pl.get(id) || {}).mode || PLACE_FREE, q);
     });
-    view.fit = true;
+    if (!view.fit) view = { ...view, cx: m.x, cy: m.y };  // (there, at the zoom it has)
     render();
   }
   async function showMe() {
     if (!me) try { await askLocation(); } catch (e) { return alert("No location: " + e.message); }
     const p = toXY(me.lat, me.lon);
-    view = { ...view, cx: p.x, cy: p.y, scale: Math.max(view.scale, 1), fit: false };
+    view = { ...view, cx: p.x, cy: p.y, fit: false };
     render();
   }
   // Every node on the map by name, to select one that can't be tapped.
@@ -1172,7 +1172,7 @@ const map = (() => {
     const off = el("map-offset");
     off.value = offsetM;
     off.addEventListener("change", () => { offsetM = +off.value || 0; lsSet("mapOffset", offsetM); render(); });
-    el("map-d").addEventListener("toggle", () => { view.fit = true; watch(wanted()); render(); });
+    el("map-d").addEventListener("toggle", () => { watch(wanted()); render(); });
     const rp = el("rec-pos");
     rp.checked = ls("recPos", true);
     rp.addEventListener("change", () => lsSet("recPos", rp.checked));

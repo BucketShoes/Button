@@ -25,16 +25,16 @@
   /* One per node: a short name over the count that's ticking, in its owner's colour, faint when it isn't heard; being
      taken, that team's colour fills it clockwise. */
   #nav-nodes { display: contents; }
-  #nav button.nn { min-width: 46px; height: 36px; padding: 0 2px; font: 700 12px/1.15 system-ui, sans-serif; border-width: 2px; }
+  #nav button.nn { width: 46px; height: 36px; padding: 0 2px; overflow: hidden; font: 700 12px/1.15 system-ui, sans-serif; border-width: 2px; }
   #nav button.nn span { display: block; }
-  #nav button.nn .nv { max-width: 58px; overflow: hidden; white-space: nowrap; }
+  #nav button.nn .nv { overflow: hidden; white-space: nowrap; }  /* (cut at the edge: the name never changes the size) */
   #nav button.nn .nt { font: 700 11px/1.15 ui-monospace, Consolas, monospace; }
   #nav button.nn .nt:empty { display: none; }
   #nav button.nn.held { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   #nav button.nn.own { color: #111; }
   #nav button.nn.off { opacity: .45; }
   #wall { font: 700 26px/1 ui-monospace, Consolas, monospace; letter-spacing: 1px; }
-  .clk { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .clk { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-left: auto; }
   #notes-b { padding: 5px; line-height: 0; }
   #notes-b svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
   #notes-b.has { color: var(--accent); }
@@ -79,7 +79,7 @@
   .lkb.none { border: 1.5px dashed #d8d2e2; color: #d8d2e2; opacity: .6; position: relative; }
   .lkb.none::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; border-top: 2px solid #d8d2e2; transform: rotate(-45deg); }
   .lkb.again { opacity: 1; border-style: solid; cursor: pointer; }
-  .tb .pie.lid { background: none !important; border-color: #fff; }
+  .tb .pie.lid, .tb.own .pie.lid { background: none !important; border-color: #fff; }
   #nav button.nn.lid { border-color: #fff; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 3px #000; }
   .lkb.gone { background: none; border-color: var(--warn); color: var(--warn); }
   /* How this page hears it, and its mode: small line icons (IC). */
@@ -260,7 +260,7 @@
   footer .logo { display: block; width: 120px; margin: 0 auto 8px; }
   footer .logo img { width: 120px; height: auto; display: block; }
   footer a, .note a { color: var(--accent); }
-  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } .clk { flex-direction: column; align-items: flex-end; gap: 3px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
+  @media (max-width: 420px) { .clock .v { font-size: 28px; } #wall { font-size: 22px; } header { padding: 6px 12px; } #nav svg { width: 22px; height: 22px; } #nav button.nn { height: 34px; padding: 0 1px; } .tb { font-size: 19px; } .tb .pie { width: 11px; height: 11px; top: 2px; right: 2px; border-width: 1.5px; } }
 </style>
 </head>
 <body>
@@ -272,8 +272,8 @@
     <span id="nav-nodes"></span>
   </nav>
   <div class="clk">
-    <button id="notes-b" title="Notes" aria-label="Notes"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19z"/><path d="M14 6l4 4"/></svg></button>
     <div id="wall" title="Wall clock">--:--:--</div>
+    <button id="notes-b" title="Notes" aria-label="Notes"><svg viewBox="0 0 24 24"><path d="M4 20l1-5L16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19z"/><path d="M14 6l4 4"/></svg></button>
   </div>
 </header>
 <dialog id="notes">
@@ -2528,7 +2528,8 @@ class Btn {
         pie.style.display = "block";
         pie.classList.remove("lid");
       } else {
-        const at = s && s.target >= 0 ? s.target : s && s.owner >= 0 ? s.owner : 0, lid = t === at && this.tapped();
+        const h = this.r && this.r.holds[this.r.holds.length - 1];  // (on the side the press was for, let go or not)
+        const lid = !!h && t === (h.team === 1 ? 1 : 0) && this.tapped();
         pie.classList.toggle("lid", lid);
         pie.style.display = lid ? "block" : "none";
       }
