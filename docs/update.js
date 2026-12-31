@@ -26,7 +26,7 @@ const APP_WINDOW = 4096;   // the same for the app writing its loader (src/updat
 const STALL_MS = 2000;     // nothing taken for this long: ask where it is and go on from there
 // Why the loader started (esp_reset_reason), where that says what ended an app's trial.
 const RESET = { 1: "it lost power", 3: "it restarted itself", 4: "it crashed", 5: "it hung", 6: "it hung", 7: "it hung", 9: "its supply dipped (brown-out)", 11: "USB reset it" };
-const FR = { DATA: 0x80, END: 0x81, BLANK: 0x82 };  // what a read sends back (loader/src/main.c)
+const FR = { DATA: 0x80, END: 0x81, BLANK: 0x82, PACKED: 0x83 };  // what a read sends back (loader/src/main.c)
 const SCANLOG = 0x42, AUDIO = 0x40, TIMELINE = 0x41, NVS = 0x02, COREDUMP = 0x03, WDTDUMP = 0x43;  // partition subtypes
 const FLASH = 0xF0, RTC = 0xF1;                    // and the loader's own: the whole flash, the RTC memory
 const READ_AT_ONCE = 128 * 1024;  // asked for at a time
@@ -81,6 +81,26 @@ function parseClip(name, buf) {
   return { name, bytes: new Uint8Array(buf), secs: n / 32000 };
 }
 const isClip = buf => buf.byteLength > 16 && text(new DataView(buf, 0, 4)) === "PCM1";
+// A packed block (src/lz.h: LZ4's block format): n bytes, or null when it doesn't come out right.
+function unpack(p, n) {
+  const out = new Uint8Array(n);
+  let i = 0, o = 0;
+  const len = v => { if (v === 15) { let x; do { x = p[i++]; v += x; } while (x === 255); } return v; };
+  while (i < p.length) {
+    const t = p[i++], lit = len(t >> 4);
+    if (!(i + lit <= p.length && o + lit <= n)) return null;
+    out.set(p.subarray(i, i + lit), o);
+    i += lit; o += lit;
+    if (i === p.length) break;
+    const back = p[i] | p[i + 1] << 8;
+    i += 2;
+    let m = len(t & 15) + 4;
+    if (!(back && back <= o && o + m <= n)) return null;
+    for (; m > 0; m--, o++) out[o] = out[o - back];  // (one at a time: it may run into what it's making)
+  }
+  return o === n ? out : null;
+}
+const PACK_BLOCK = 16384;    // as the loader's
 const CRC = Uint32Array.from({ length: 256 }, (_, c) => { for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xEDB88320 : 0); return c; });
 const crc32 = b => {
   let c = ~0;
@@ -408,22 +428,36 @@ class Node {
   async readPart(sub, what) {
     let l = await this.inside();
     const size = l.parts[sub].size, out = new Uint8Array(size).fill(0xFF), t0 = Date.now();
-    let at = 0, tries = 0;
+    let at = 0, tries = 0, sent = 0;
     while (at < size) {
       this.check();
-      const from = at, end = Math.min(size, at + READ_AT_ONCE);
-      let over = false, last = Date.now(), refused = false;
+      at -= at % 4;  // (it reads whole words: a frame that went missing can leave it between)
+      const from = at, end = Math.min(size, at - at % PACK_BLOCK + READ_AT_ONCE);
+      let over = false, last = Date.now(), refused = false, pk = null;  // pk: the packed block coming in: { b, got }
       l.onFrame = dv => {
         const k = dv.getUint8(0), off = dv.getUint32(1, true);
         last = Date.now();
+        sent += dv.byteLength;
         if (k === FR.END) { over = true; refused = off === 0xffffffff; }
+        else if (off === at && k === FR.PACKED) {
+          const p = dv.getUint16(7, true);
+          if (!p) pk = { b: new Uint8Array(dv.getUint16(5, true)), got: 0 };
+          if (!pk || pk.got !== p) return;  // (one went missing)
+          pk.b.set(new Uint8Array(dv.buffer, dv.byteOffset + 9, dv.byteLength - 9), p);
+          pk.got += dv.byteLength - 9;
+          if (pk.got < pk.b.length) return;
+          const u = unpack(pk.b, Math.min(end, at - at % PACK_BLOCK + PACK_BLOCK) - at);
+          pk = null;
+          if (u) { out.set(u, at); at += u.length; }
+        }
         else if (off === at) {  // (else one went missing: asked for again from there)
           if (k === FR.DATA) { out.set(new Uint8Array(dv.buffer, dv.byteOffset + 5, dv.byteLength - 5), at); at += dv.byteLength - 5; }
           else at += dv.getUint32(5, true);
         }
         if (over && this.wake) this.wake();
       };
-      const q = new DataView(new ArrayBuffer(10));
+      const q = new DataView(new ArrayBuffer(l.packs ? 11 : 10));
+      if (l.packs) q.setUint8(10, 1);
       q.setUint8(0, CTL.READ); q.setUint8(1, sub); q.setUint32(2, at, true); q.setUint32(6, end - at, true);
       try {
         await l.ctl.writeValueWithResponse(q);
@@ -441,6 +475,7 @@ class Node {
       tries = at > from ? 0 : tries + 1;
       if (tries > 5) throw new Error("Its answers stopped coming.");
     }
+    this.sentFor = [size, sent];  // (bytes, and what came over the air for them)
     return out;
   }
 
@@ -773,6 +808,7 @@ async function readLoader(l) {
   l.same = t[8] === "1";
   l.built = t[9] || "";
   l.at = Date.parse(l.built);
+  l.packs = /\blz\b/.test(t[10] || "");  // it can send what's read packed
   l.parts = {};  // by subtype: what it reads and writes, and its size
   for (const m of (t[10] || "").matchAll(/([0-9a-f]{2})(r?)(w?):(\d+)/g)) l.parts[parseInt(m[1], 16)] = { r: !!m[2], w: !!m[3], size: +m[4] };
   l.status = parseStatus(await l.ctl.readValue());
@@ -985,6 +1021,15 @@ function demoNode(id, fault) {
             await sleep(15);
             if (!dev.gatt.connected) return;
             if (src[a] === 0xFF) { fr(FR.BLANK, a, [0, 16, 0, 0]); continue; }
+            if (v[10] && !(a % PACK_BLOCK) && a + PACK_BLOCK <= end) {  // (packed as one run of literals)
+              const n = PACK_BLOCK, b = src.subarray(a, a + n), x = [0xF0];
+              let l = n - 15;
+              for (; l >= 255; l -= 255) x.push(255);
+              x.push(l, ...b);
+              for (let k = 0; k < x.length; k += 486) if (!(fault === "lost" && Math.random() < 0.02)) fr(FR.PACKED, a, [x.length & 255, x.length >> 8, k & 255, k >> 8, ...x.slice(k, k + 486)]);
+              a += n - 4096;
+              continue;
+            }
             if (cuts && a > 60000) { cuts--; dev.gatt.disconnect(); return; }
             for (let k = 0; k < 4096; k += 490) if (!(fault === "lost" && Math.random() < 0.02)) fr(FR.DATA, a + k, src.subarray(a + k, Math.min(a + k + 490, a + 4096)));
           }
@@ -995,7 +1040,7 @@ function demoNode(id, fault) {
     } });
     let asked = false;
     return {
-      [LDR.info]: new Chr({ read: () => enc([board, id, "c2507fa078", st.appOk ? version : "-", !st.appOk ? "none" : crashed ? "crashed" : "ok", 0x250000, 517, crashed ? 4 : 3, +same, "Dec 24 2026 15:04:05", ldrVer === "abcdef0123" || fault !== "noparts" ? "42r:131072 40w:1048576 41r:16384 02r:4096 03r:4096 43r:4096 f0r:196608 f1r:16384" : ""].join("\n")) }),
+      [LDR.info]: new Chr({ read: () => enc([board, id, "c2507fa078", st.appOk ? version : "-", !st.appOk ? "none" : crashed ? "crashed" : "ok", 0x250000, 517, crashed ? 4 : 3, +same, "Dec 24 2026 15:04:05", ldrVer === "abcdef0123" || fault !== "noparts" ? "42r:131072 40w:1048576 41r:16384 02r:4096 03r:4096 43r:4096 f0r:196608 f1r:16384 lz" : ""].join("\n")) }),
       [LDR.ctl]: ctl,
       [LDR.data]: new Chr({ write: v => {
         const off = new DataView(v.buffer).getUint32(0, true);

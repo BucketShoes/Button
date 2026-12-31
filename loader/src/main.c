@@ -35,6 +35,7 @@
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "lz.h"
 #include "nvs_flash.h"
 #include "sense.h"
 #include "services/gap/ble_svc_gap.h"
@@ -86,8 +87,11 @@ static const struct {
 #define RTC_LEN 16384
 // What's sent back for a read, notified on the control characteristic beside the status (whose first byte is its state,
 // under 0x80): u8 FR_DATA, u32 offset, bytes; u8 FR_BLANK, u32 offset, u32 bytes that are all 0xFF; u8 FR_END, u32
-// offset reached (all ones: refused).
-enum { FR_DATA = 0x80, FR_END = 0x81, FR_BLANK = 0x82 };
+// offset reached (all ones: refused). When asked for packed (READ_PACKED), each PACK_BLOCK of it, where that's shorter: u8
+// FR_PACKED, u32 offset, u16 the block packed (lz.h), u16 where these bytes are in that, bytes; the last completes it.
+enum { FR_DATA = 0x80, FR_END = 0x81, FR_BLANK = 0x82, FR_PACKED = 0x83 };
+#define READ_PACKED 1            // OP_READ's flags (u8, from 2026-12-31: a page looks for "lz" in the info first)
+#define PACK_BLOCK (16 * 1024)
 
 typedef struct {
     uint8_t state, err;
@@ -105,6 +109,7 @@ static uint8_t s_req;                  // under s_mu: the last thing asked, for 
 static uint32_t s_req_size;            // under s_mu
 static uint8_t s_req_sub;              // under s_mu: OP_READ, OP_WRITE: which partition
 static uint32_t s_req_arg;             // under s_mu: OP_READ's offset, OP_WRITE's CRC-32
+static uint8_t s_req_flags;            // under s_mu: OP_READ's READ_*
 static bool s_asked;                   // under s_mu: this gap in the data has had its resend
 static volatile uint32_t s_last_ms;    // the last data, command, connection or disconnection
 static StreamBufferHandle_t s_rx;
@@ -188,7 +193,7 @@ static int info_text(uint16_t conn, char *b, size_t max)
     }
     uint32_t flash = 0;
     esp_flash_get_size(NULL, &flash);
-    if (n < (int)max) n += snprintf(b + n, max - n, "%02xr:%lu %02xr:%d", SUB_FLASH, (unsigned long)flash, SUB_RTC, RTC_LEN);
+    if (n < (int)max) n += snprintf(b + n, max - n, "%02xr:%lu %02xr:%d lz", SUB_FLASH, (unsigned long)flash, SUB_RTC, RTC_LEN);
     return n < (int)max ? n : (int)max - 1;
 }
 
@@ -224,12 +229,13 @@ static int on_ctl(struct os_mbuf *om)
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(om, b, sizeof b, &n) || n < 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     uint8_t req = b[0] == OP_BEGIN && n == 5 ? REQ_BEGIN : b[0] == OP_STOP ? REQ_STOP : b[0] == OP_START_APP ? REQ_START_APP
-                  : b[0] == OP_READ && n == 10 ? REQ_READ : b[0] == OP_WRITE && n == 10 ? REQ_WRITE : REQ_NONE;
+                  : b[0] == OP_READ && (n == 10 || n == 11) ? REQ_READ : b[0] == OP_WRITE && n == 10 ? REQ_WRITE : REQ_NONE;
     if (!req) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     s_last_ms = now_ms();
     lock();
     s_req = req;
-    if (req == REQ_READ) {  // u8 subtype, u32 offset, u32 bytes
+    if (req == REQ_READ) {  // u8 subtype, u32 offset, u32 bytes, u8 flags (none: 0)
+        s_req_flags = n > 10 ? b[10] : 0;
         s_req_sub = b[1];
         s_req_arg = get32(b + 2);
         s_req_size = get32(b + 6);
@@ -524,9 +530,12 @@ static void read_out(void)
     lock();
     uint32_t at = s_req_arg, end = s_req_arg + s_req_size;
     uint8_t sub = s_req_sub;
+    bool packed = s_req_flags & READ_PACKED;
     unlock();
     uint32_t size = source_size(sub);
-    static uint8_t f[512];
+    static uint8_t f[512], raw[PACK_BLOCK], pk[LZ_ROOM(PACK_BLOCK)];
+    static uint16_t hash[LZ_HASH_N];
+    size_t block = packed ? PACK_BLOCK : BLOCK;
     int conn = s_conn;
     if (conn < 0) return;
     if (!size || end < at || end > size || at % 4 || s_ota_open) {
@@ -538,29 +547,38 @@ static void read_out(void)
     // 495: with its headers, exactly two full radio packets.
     size_t room = ble_att_mtu((uint16_t)conn) - 3;
     if (room > 495) room = 495;
-    room -= 5;
     while (at < end) {
         tend();
         lock();
         bool other = s_req != REQ_NONE;
         unlock();
         if (other || s_conn != conn) return;  // (stopped, or asked for something else)
-        size_t n = BLOCK - at % BLOCK;
+        size_t n = block - at % block;
         if (n > end - at) n = end - at;
-        if (!source_read(sub, at, s_block, n)) break;
+        if (!source_read(sub, at, raw, n)) break;
         size_t k = 0;
-        while (k < n && s_block[k] == 0xFF) k++;
+        while (k < n && raw[k] == 0xFF) k++;
+        size_t pn = k < n && packed ? lz_pack(raw, n, pk, hash) : n;
+        put32(f + 1, at);
         if (k == n) {
             f[0] = FR_BLANK;
-            put32(f + 1, at);
             put32(f + 5, n);
             if (!send_frame(f, 9)) return;
+        } else if (pn < n) {
+            f[0] = FR_PACKED;
+            f[5] = (uint8_t)pn, f[6] = (uint8_t)(pn >> 8);
+            for (k = 0; k < pn; k += room - 9) {
+                size_t m = pn - k < room - 9 ? pn - k : room - 9;
+                f[7] = (uint8_t)k, f[8] = (uint8_t)(k >> 8);
+                memcpy(f + 9, pk + k, m);
+                if (!send_frame(f, 9 + m)) return;
+            }
         } else {
-            for (k = 0; k < n; k += room) {
-                size_t m = n - k < room ? n - k : room;
-                f[0] = FR_DATA;
+            f[0] = FR_DATA;
+            for (k = 0; k < n; k += room - 5) {
+                size_t m = n - k < room - 5 ? n - k : room - 5;
                 put32(f + 1, at + k);
-                memcpy(f + 5, s_block + k, m);
+                memcpy(f + 5, raw + k, m);
                 if (!send_frame(f, 5 + m)) return;
             }
         }

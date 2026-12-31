@@ -39,7 +39,7 @@ parts = partitions()
 # ---- the loader
 ldr_dir = os.path.join(project, "loader")
 ldr_bin = os.path.join(build, "loader.bin")
-SHARED = ("board.h", "board.c", "sense.h", "sense.c", "display.h", "display.c", "update_desc.h", "gatt_table.h", "Kconfig.projbuild")
+SHARED = ("board.h", "board.c", "sense.h", "sense.c", "display.h", "display.c", "lz.h", "lz.c", "update_desc.h", "gatt_table.h", "Kconfig.projbuild")
 ldr_sources = sorted(
     [p for p in glob.glob(os.path.join(ldr_dir, "src", "*")) if os.path.isfile(p)]
     + [os.path.join(ldr_dir, f) for f in ("CMakeLists.txt", "platformio.ini", "sdkconfig.defaults")]
